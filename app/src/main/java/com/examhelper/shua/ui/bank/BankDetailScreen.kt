@@ -73,6 +73,7 @@ fun BankDetailScreen(
     onStartStudy: (StudyMode, Boolean) -> Unit,
     onGenerate: (List<Long>) -> Unit,
     onEdit: (List<Long>) -> Unit,
+    onOpenKnowledge: (Long) -> Unit = {},
     onOpenGroupChild: (Long) -> Unit = {},
     onOpenGroupAll: () -> Unit = {}
 ) {
@@ -217,6 +218,14 @@ fun BankDetailScreen(
                 item {
                     PaperCard(Modifier.fillMaxWidth()) {
                         Column {
+                            if (!b.isGroup) {
+                                ActionRow(
+                                    title = "提炼为知识库 · 神经图谱 / AI 出题",
+                                    subtitle = "按自定义风格提炼树状知识点与关联图谱，并针对薄弱点出题",
+                                    onClick = { onOpenKnowledge(bankId) }
+                                )
+                                Divider()
+                            }
                             ActionRow(
                                 title = if (noAnswer > 0) "AI 生成答案 · 缺 $noAnswer 题" else "AI 重新生成答案",
                                 subtitle = if (b.isGroup && !allGroup) {

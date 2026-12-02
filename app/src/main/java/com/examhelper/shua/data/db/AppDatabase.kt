@@ -23,7 +23,7 @@ class Converters {
     fun toStudyMode(value: String): StudyMode = StudyMode.valueOf(value)
 }
 
-const val APP_DATABASE_VERSION = 20
+const val APP_DATABASE_VERSION = 21
 
 @Database(
     entities = [
@@ -39,7 +39,13 @@ const val APP_DATABASE_VERSION = 20
         GenerateJob::class,
         BalanceSnapshot::class,
         AiUsageRecord::class,
-        StudyDailyDuration::class
+        StudyDailyDuration::class,
+        KnowledgeBase::class,
+        KnowledgeNode::class,
+        KnowledgeLink::class,
+        KnowledgeStylePreset::class,
+        AiPracticeSession::class,
+        AiPracticeQuestion::class
     ],
     version = APP_DATABASE_VERSION,
     exportSchema = false
@@ -55,6 +61,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun generateJobDao(): GenerateJobDao
     abstract fun balanceSnapshotDao(): BalanceSnapshotDao
     abstract fun aiUsageDao(): AiUsageDao
+    abstract fun knowledgeDao(): KnowledgeDao
+    abstract fun aiPracticeDao(): AiPracticeDao
 
     companion object {
         /** v1 鈫?v2锛氶鍨嬪瓙绫诲瀷/鍏辩敤棰樺共/鍏辩敤閫夐」銆佷綔绛?runId/鐢ㄦ椂銆佹柀棰樿〃銆佸鍏ヤ换鍔¤〃銆佽繘搴︾瓫閫夋寚绾?*/
@@ -411,6 +419,114 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_20_21 = object : Migration(20, 21) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `knowledge_bases` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`description` TEXT NOT NULL, " +
+                        "`sourceBankId` INTEGER, " +
+                        "`sourceFileName` TEXT, " +
+                        "`styleKey` TEXT NOT NULL, " +
+                        "`customStylePrompt` TEXT, " +
+                        "`nodeCount` INTEGER NOT NULL, " +
+                        "`status` TEXT NOT NULL, " +
+                        "`buildProgress` INTEGER NOT NULL, " +
+                        "`buildTotal` INTEGER NOT NULL, " +
+                        "`buildMessage` TEXT, " +
+                        "`createdAt` INTEGER NOT NULL, " +
+                        "`updatedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_knowledge_bases_sourceBankId` ON `knowledge_bases` (`sourceBankId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_knowledge_bases_updatedAt` ON `knowledge_bases` (`updatedAt`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `knowledge_nodes` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`kbId` INTEGER NOT NULL, " +
+                        "`parentId` INTEGER, " +
+                        "`orderIndex` INTEGER NOT NULL, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`summary` TEXT, " +
+                        "`contentMarkdown` TEXT NOT NULL, " +
+                        "`keywordsJson` TEXT, " +
+                        "`sourceQuestionIdsJson` TEXT, " +
+                        "`masteryCorrect` INTEGER NOT NULL, " +
+                        "`masteryTotal` INTEGER NOT NULL, " +
+                        "`lastPracticedAt` INTEGER, " +
+                        "`updatedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_knowledge_nodes_kbId` ON `knowledge_nodes` (`kbId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_knowledge_nodes_kbId_parentId_orderIndex` ON `knowledge_nodes` (`kbId`, `parentId`, `orderIndex`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `knowledge_links` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`kbId` INTEGER NOT NULL, " +
+                        "`fromNodeId` INTEGER NOT NULL, " +
+                        "`toNodeId` INTEGER NOT NULL, " +
+                        "`relationLabel` TEXT NOT NULL, " +
+                        "`weight` REAL NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_knowledge_links_kbId` ON `knowledge_links` (`kbId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_knowledge_links_fromNodeId` ON `knowledge_links` (`fromNodeId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_knowledge_links_toNodeId` ON `knowledge_links` (`toNodeId`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `knowledge_style_presets` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`name` TEXT NOT NULL, " +
+                        "`prompt` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL)"
+                )
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `ai_practice_sessions` (" +
+                        "`id` TEXT NOT NULL, " +
+                        "`kbId` INTEGER, " +
+                        "`kbName` TEXT NOT NULL, " +
+                        "`title` TEXT NOT NULL, " +
+                        "`mode` TEXT NOT NULL, " +
+                        "`difficulty` TEXT NOT NULL, " +
+                        "`configJson` TEXT NOT NULL, " +
+                        "`status` TEXT NOT NULL, " +
+                        "`totalCount` INTEGER NOT NULL, " +
+                        "`answeredCount` INTEGER NOT NULL, " +
+                        "`correctCount` INTEGER NOT NULL, " +
+                        "`durationMs` INTEGER NOT NULL, " +
+                        "`savedBankId` INTEGER, " +
+                        "`createdAt` INTEGER NOT NULL, " +
+                        "`completedAt` INTEGER, " +
+                        "PRIMARY KEY(`id`))"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_practice_sessions_kbId` ON `ai_practice_sessions` (`kbId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_practice_sessions_createdAt` ON `ai_practice_sessions` (`createdAt`)")
+
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `ai_practice_questions` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`sessionId` TEXT NOT NULL, " +
+                        "`orderIndex` INTEGER NOT NULL, " +
+                        "`type` TEXT NOT NULL, " +
+                        "`subtype` TEXT, " +
+                        "`stem` TEXT NOT NULL, " +
+                        "`optionsJson` TEXT, " +
+                        "`answer` TEXT NOT NULL, " +
+                        "`analysis` TEXT NOT NULL, " +
+                        "`difficulty` TEXT NOT NULL, " +
+                        "`knowledgeNodeIdsJson` TEXT, " +
+                        "`knowledgeTagsJson` TEXT, " +
+                        "`userAnswer` TEXT, " +
+                        "`correct` INTEGER, " +
+                        "`durationMs` INTEGER NOT NULL, " +
+                        "`answeredAt` INTEGER)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_practice_questions_sessionId` ON `ai_practice_questions` (`sessionId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_ai_practice_questions_sessionId_orderIndex` ON `ai_practice_questions` (`sessionId`, `orderIndex`)")
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -426,7 +542,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9,
                         MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
                         MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17,
-                        MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20
+                        MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21
                     )
                     .fallbackToDestructiveMigration()
                     .build()

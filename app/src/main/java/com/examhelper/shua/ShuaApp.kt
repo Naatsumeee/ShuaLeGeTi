@@ -5,7 +5,9 @@ import com.examhelper.shua.data.db.AppDatabase
 import com.examhelper.shua.data.llm.BalanceClient
 import com.examhelper.shua.data.llm.AiUsageRecorder
 import com.examhelper.shua.data.llm.LlmClient
+import com.examhelper.shua.data.repo.AiPracticeRepository
 import com.examhelper.shua.data.repo.BankRepository
+import com.examhelper.shua.data.repo.KnowledgeRepository
 import com.examhelper.shua.data.repo.LocalDataRepository
 import com.examhelper.shua.data.repo.StudyRepository
 import com.examhelper.shua.data.settings.SettingsStore
@@ -20,6 +22,8 @@ class AppContainer(app: Application) {
     val bankRepo: BankRepository = BankRepository(database)
     val studyRepo: StudyRepository = StudyRepository(database)
     val localDataRepo: LocalDataRepository = LocalDataRepository(database)
+    val knowledgeRepo: KnowledgeRepository = KnowledgeRepository(database)
+    val aiPracticeRepo: AiPracticeRepository = AiPracticeRepository(database)
 }
 
 class ShuaApp : Application() {

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderCopy
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
@@ -114,6 +115,7 @@ fun BankListScreen(
     onImportFile: (String?) -> Unit,
     onContinueAdd: (Long) -> Unit,
     onSearch: () -> Unit,
+    onOpenKnowledge: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     val vm: BankListViewModel = viewModel()
@@ -182,6 +184,12 @@ fun BankListScreen(
                     )
                     Spacer(Modifier.width(6.dp))
                 }
+                com.examhelper.shua.ui.theme.GlassIconButton(
+                    icon = Icons.Filled.Hub,
+                    contentDescription = "知识库",
+                    onClick = onOpenKnowledge
+                )
+                Spacer(Modifier.width(6.dp))
                 com.examhelper.shua.ui.theme.GlassIconButton(
                     icon = Icons.Filled.Search,
                     contentDescription = "搜索",

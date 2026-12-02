@@ -3,10 +3,16 @@ package com.examhelper.shua.data.repo
 import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
+import com.examhelper.shua.data.db.AiPracticeQuestion
+import com.examhelper.shua.data.db.AiPracticeSession
 import com.examhelper.shua.data.db.AppDatabase
 import com.examhelper.shua.data.db.AttemptRecord
 import com.examhelper.shua.data.db.FavoriteRecord
 import com.examhelper.shua.data.db.KillRecord
+import com.examhelper.shua.data.db.KnowledgeBase
+import com.examhelper.shua.data.db.KnowledgeLink
+import com.examhelper.shua.data.db.KnowledgeNode
+import com.examhelper.shua.data.db.KnowledgeStylePreset
 import com.examhelper.shua.data.db.Question
 import com.examhelper.shua.data.db.QuestionBank
 import com.examhelper.shua.data.db.QuestionType
@@ -16,6 +22,8 @@ import com.examhelper.shua.data.db.WrongRecord
 import com.examhelper.shua.data.export.ShuaArchive
 import com.examhelper.shua.data.model.JsonCodec
 import com.examhelper.shua.data.model.JudgeOptions
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.floatOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
@@ -47,6 +55,8 @@ class LocalDataRepository(
     private val bankDao = db.bankDao()
     private val questionDao = db.questionDao()
     private val progressDao = db.progressDao()
+    private val knowledgeDao = db.knowledgeDao()
+    private val aiPracticeDao = db.aiPracticeDao()
 
     data class ExportSummary(
         val fileName: String,
@@ -95,7 +105,13 @@ class LocalDataRepository(
             }
             val bankShaById = exported.mapNotNull { (file, bytes) -> file.bankId?.let { it to ShuaArchive.sha256(bytes) } }.toMap()
             val recordJson = buildLearningRecordsJson(bankShaById)
-            val bytes = ShuaArchive.build(System.currentTimeMillis(), exported, recordJson.toByteArray(Charsets.UTF_8))
+            val knowledgeJson = buildKnowledgeJson()
+            val bytes = ShuaArchive.build(
+                exportedAt = System.currentTimeMillis(),
+                banks = exported,
+                learningRecordsJson = recordJson.toByteArray(Charsets.UTF_8),
+                knowledgeJson = knowledgeJson?.toByteArray(Charsets.UTF_8)
+            )
             val summary = ExportSummary(
                 fileName = ShuaArchive.suggestedFileName(dateStamp()),
                 attempts = recordDao.allAttempts().size,
@@ -152,6 +168,11 @@ class LocalDataRepository(
                 recordDao.deleteAllKills()
                 recordDao.deleteAllDailyDurations()
                 recordDao.clearAllProgress()
+                aiPracticeDao.deleteAllQuestions()
+                aiPracticeDao.deleteAllSessions()
+                knowledgeDao.deleteAllLinks()
+                knowledgeDao.deleteAllNodes()
+                knowledgeDao.deleteAllBases()
                 questionDao.deleteAll()
                 bankDao.deleteAll()
 
@@ -345,6 +366,10 @@ class LocalDataRepository(
                     durationsToInsert.chunked(500).forEach { recordDao.insertDailyDurations(it) }
                 }
 
+                archive.knowledge?.let { kObj ->
+                    restoreKnowledgeBundle(kObj, oldBankIdToNew, oldQuestionIdToNew, now)
+                }
+
                 ExportSummary(
                     fileName = "",
                     attempts = attemptsToInsert.size,
@@ -508,6 +533,246 @@ class LocalDataRepository(
 
     /** 重置刷题进度（四种模式的游标与乱序队列） */
     suspend fun resetStudyProgress(): Int = withContext(Dispatchers.IO) { recordDao.clearAllProgress() }
+
+    private suspend fun buildKnowledgeJson(): String? {
+        val bases = knowledgeDao.allBases()
+        val nodes = knowledgeDao.allNodes()
+        val links = knowledgeDao.allLinks()
+        val presets = knowledgeDao.allStylePresets()
+        val sessions = aiPracticeDao.allSessions()
+        val questions = aiPracticeDao.allQuestions()
+        if (bases.isEmpty() && presets.isEmpty() && sessions.isEmpty()) return null
+
+        val obj = buildJsonObject {
+            put("schema", "shualegeti.knowledge.v1")
+            put("bases", buildJsonArray {
+                bases.forEach { b ->
+                    add(buildJsonObject {
+                        put("id", b.id); put("name", b.name); put("description", b.description)
+                        b.sourceBankId?.let { put("sourceBankId", it) }
+                        b.sourceFileName?.let { put("sourceFileName", it) }
+                        put("styleKey", b.styleKey)
+                        b.customStylePrompt?.let { put("customStylePrompt", it) }
+                        put("nodeCount", b.nodeCount); put("status", b.status)
+                        put("createdAt", b.createdAt); put("updatedAt", b.updatedAt)
+                    })
+                }
+            })
+            put("nodes", buildJsonArray {
+                nodes.forEach { n ->
+                    add(buildJsonObject {
+                        put("id", n.id); put("kbId", n.kbId)
+                        n.parentId?.let { put("parentId", it) }
+                        put("orderIndex", n.orderIndex); put("title", n.title)
+                        n.summary?.let { put("summary", it) }
+                        put("contentMarkdown", n.contentMarkdown)
+                        n.keywordsJson?.let { put("keywordsJson", it) }
+                        n.sourceQuestionIdsJson?.let { put("sourceQuestionIdsJson", it) }
+                        put("masteryCorrect", n.masteryCorrect); put("masteryTotal", n.masteryTotal)
+                        n.lastPracticedAt?.let { put("lastPracticedAt", it) }
+                        put("updatedAt", n.updatedAt)
+                    })
+                }
+            })
+            put("links", buildJsonArray {
+                links.forEach { l ->
+                    add(buildJsonObject {
+                        put("kbId", l.kbId); put("fromNodeId", l.fromNodeId); put("toNodeId", l.toNodeId)
+                        put("relationLabel", l.relationLabel); put("weight", l.weight)
+                    })
+                }
+            })
+            put("presets", buildJsonArray {
+                presets.forEach { p ->
+                    add(buildJsonObject {
+                        put("name", p.name); put("prompt", p.prompt); put("createdAt", p.createdAt)
+                    })
+                }
+            })
+            put("sessions", buildJsonArray {
+                sessions.forEach { s ->
+                    add(buildJsonObject {
+                        put("id", s.id); s.kbId?.let { put("kbId", it) }; put("kbName", s.kbName)
+                        put("title", s.title); put("mode", s.mode); put("difficulty", s.difficulty)
+                        put("configJson", s.configJson); put("status", s.status)
+                        put("totalCount", s.totalCount); put("answeredCount", s.answeredCount)
+                        put("correctCount", s.correctCount); put("durationMs", s.durationMs)
+                        s.savedBankId?.let { put("savedBankId", it) }
+                        put("createdAt", s.createdAt); s.completedAt?.let { put("completedAt", it) }
+                    })
+                }
+            })
+            put("practiceQuestions", buildJsonArray {
+                questions.forEach { q ->
+                    add(buildJsonObject {
+                        put("sessionId", q.sessionId); put("orderIndex", q.orderIndex)
+                        put("type", q.type.name); q.subtype?.let { put("subtype", it) }
+                        put("stem", q.stem); q.optionsJson?.let { put("optionsJson", it) }
+                        put("answer", q.answer); put("analysis", q.analysis); put("difficulty", q.difficulty)
+                        q.knowledgeNodeIdsJson?.let { put("knowledgeNodeIdsJson", it) }
+                        q.knowledgeTagsJson?.let { put("knowledgeTagsJson", it) }
+                        q.userAnswer?.let { put("userAnswer", it) }
+                        q.correct?.let { put("correct", it) }
+                        put("durationMs", q.durationMs); q.answeredAt?.let { put("answeredAt", it) }
+                    })
+                }
+            })
+        }
+        return Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), obj)
+    }
+
+    private suspend fun restoreKnowledgeBundle(
+        kObj: JsonObject,
+        oldBankIdToNew: Map<Long, Long>,
+        oldQuestionIdToNew: Map<Long, Pair<Long, Long>>,
+        now: Long
+    ) {
+        val oldKbIdToNew = HashMap<Long, Long>()
+        kObj["bases"]?.jsonArray.orEmpty().forEach { el ->
+            val obj = runCatching { el.jsonObject }.getOrNull() ?: return@forEach
+            val oldId = obj["id"]?.jsonPrimitive?.longOrNull ?: return@forEach
+            val oldSourceBank = obj["sourceBankId"]?.jsonPrimitive?.longOrNull
+            val newId = knowledgeDao.insertBase(
+                KnowledgeBase(
+                    name = obj["name"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "恢复的知识库" },
+                    description = obj["description"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    sourceBankId = oldSourceBank?.let { oldBankIdToNew[it] },
+                    sourceFileName = obj["sourceFileName"]?.jsonPrimitive?.contentOrNull,
+                    styleKey = obj["styleKey"]?.jsonPrimitive?.contentOrNull ?: "EXAM_CRAM",
+                    customStylePrompt = obj["customStylePrompt"]?.jsonPrimitive?.contentOrNull,
+                    nodeCount = obj["nodeCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                    status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "READY",
+                    createdAt = obj["createdAt"]?.jsonPrimitive?.longOrNull ?: now,
+                    updatedAt = obj["updatedAt"]?.jsonPrimitive?.longOrNull ?: now
+                )
+            )
+            oldKbIdToNew[oldId] = newId
+        }
+
+        val oldNodeIdToNew = HashMap<Long, Long>()
+        val pendingParents = mutableListOf<Triple<Long, Long, Long?>>() // (newNodeId, oldParentId, oldNodeId)
+        val rawNodes = kObj["nodes"]?.jsonArray.orEmpty().mapNotNull { runCatching { it.jsonObject }.getOrNull() }
+        rawNodes.forEach { obj ->
+            val oldId = obj["id"]?.jsonPrimitive?.longOrNull ?: return@forEach
+            val oldKbId = obj["kbId"]?.jsonPrimitive?.longOrNull ?: return@forEach
+            val newKbId = oldKbIdToNew[oldKbId] ?: return@forEach
+            val oldSrcQIds = JsonCodec.decodeIdList(obj["sourceQuestionIdsJson"]?.jsonPrimitive?.contentOrNull)
+            val mappedSrcQIds = oldSrcQIds.mapNotNull { oldQuestionIdToNew[it]?.first }
+
+            val newNodeId = knowledgeDao.insertNode(
+                KnowledgeNode(
+                    kbId = newKbId,
+                    parentId = null,
+                    orderIndex = obj["orderIndex"]?.jsonPrimitive?.intOrNull ?: 0,
+                    title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty().ifBlank { "知识点" },
+                    summary = obj["summary"]?.jsonPrimitive?.contentOrNull,
+                    contentMarkdown = obj["contentMarkdown"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    keywordsJson = obj["keywordsJson"]?.jsonPrimitive?.contentOrNull,
+                    sourceQuestionIdsJson = if (mappedSrcQIds.isEmpty()) null else JsonCodec.encodeIdList(mappedSrcQIds),
+                    masteryCorrect = obj["masteryCorrect"]?.jsonPrimitive?.intOrNull ?: 0,
+                    masteryTotal = obj["masteryTotal"]?.jsonPrimitive?.intOrNull ?: 0,
+                    lastPracticedAt = obj["lastPracticedAt"]?.jsonPrimitive?.longOrNull,
+                    updatedAt = obj["updatedAt"]?.jsonPrimitive?.longOrNull ?: now
+                )
+            )
+            oldNodeIdToNew[oldId] = newNodeId
+            val oldParentId = obj["parentId"]?.jsonPrimitive?.longOrNull
+            if (oldParentId != null) {
+                pendingParents += Triple(newNodeId, oldParentId, oldId)
+            }
+        }
+
+        pendingParents.forEach { (newNodeId, oldParentId, _) ->
+            val mappedParent = oldNodeIdToNew[oldParentId] ?: return@forEach
+            knowledgeDao.getNode(newNodeId)?.let { n ->
+                knowledgeDao.updateNode(n.copy(parentId = mappedParent))
+            }
+        }
+
+        val linksToInsert = kObj["links"]?.jsonArray.orEmpty().mapNotNull { el ->
+            val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+            val newKbId = oldKbIdToNew[obj["kbId"]?.jsonPrimitive?.longOrNull] ?: return@mapNotNull null
+            val fromId = oldNodeIdToNew[obj["fromNodeId"]?.jsonPrimitive?.longOrNull] ?: return@mapNotNull null
+            val toId = oldNodeIdToNew[obj["toNodeId"]?.jsonPrimitive?.longOrNull] ?: return@mapNotNull null
+            KnowledgeLink(
+                kbId = newKbId,
+                fromNodeId = fromId,
+                toNodeId = toId,
+                relationLabel = obj["relationLabel"]?.jsonPrimitive?.contentOrNull ?: "相关",
+                weight = obj["weight"]?.jsonPrimitive?.floatOrNull ?: 1f
+            )
+        }
+        if (linksToInsert.isNotEmpty()) knowledgeDao.insertLinks(linksToInsert)
+
+        val existingPresets = knowledgeDao.allStylePresets().map { it.name to it.prompt }.toSet()
+        kObj["presets"]?.jsonArray.orEmpty().forEach { el ->
+            val obj = runCatching { el.jsonObject }.getOrNull() ?: return@forEach
+            val name = obj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@forEach
+            val prompt = obj["prompt"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@forEach
+            if ((name to prompt) !in existingPresets) {
+                knowledgeDao.insertStylePreset(
+                    KnowledgeStylePreset(
+                        name = name,
+                        prompt = prompt,
+                        createdAt = obj["createdAt"]?.jsonPrimitive?.longOrNull ?: now
+                    )
+                )
+            }
+        }
+
+        kObj["sessions"]?.jsonArray.orEmpty().forEach { el ->
+            val obj = runCatching { el.jsonObject }.getOrNull() ?: return@forEach
+            val sid = obj["id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@forEach
+            val oldKb = obj["kbId"]?.jsonPrimitive?.longOrNull
+            val oldSavedBank = obj["savedBankId"]?.jsonPrimitive?.longOrNull
+            aiPracticeDao.upsertSession(
+                AiPracticeSession(
+                    id = sid,
+                    kbId = oldKb?.let { oldKbIdToNew[it] },
+                    kbName = obj["kbName"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    title = obj["title"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                    mode = obj["mode"]?.jsonPrimitive?.contentOrNull ?: "INSTANT",
+                    difficulty = obj["difficulty"]?.jsonPrimitive?.contentOrNull ?: "MEDIUM",
+                    configJson = obj["configJson"]?.jsonPrimitive?.contentOrNull ?: "{}",
+                    status = obj["status"]?.jsonPrimitive?.contentOrNull ?: "COMPLETED",
+                    totalCount = obj["totalCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                    answeredCount = obj["answeredCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                    correctCount = obj["correctCount"]?.jsonPrimitive?.intOrNull ?: 0,
+                    durationMs = obj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                    savedBankId = oldSavedBank?.let { oldBankIdToNew[it] },
+                    createdAt = obj["createdAt"]?.jsonPrimitive?.longOrNull ?: now,
+                    completedAt = obj["completedAt"]?.jsonPrimitive?.longOrNull
+                )
+            )
+        }
+
+        val practiceQuestions = kObj["practiceQuestions"]?.jsonArray.orEmpty().mapNotNull { el ->
+            val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+            val sid = obj["sessionId"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val oldNodeIds = JsonCodec.decodeIdList(obj["knowledgeNodeIdsJson"]?.jsonPrimitive?.contentOrNull)
+            val newNodeIds = oldNodeIds.mapNotNull { oldNodeIdToNew[it] }
+            AiPracticeQuestion(
+                sessionId = sid,
+                orderIndex = obj["orderIndex"]?.jsonPrimitive?.intOrNull ?: 0,
+                type = runCatching { QuestionType.valueOf(obj["type"]?.jsonPrimitive?.contentOrNull.orEmpty()) }.getOrDefault(QuestionType.SINGLE),
+                subtype = obj["subtype"]?.jsonPrimitive?.contentOrNull,
+                stem = obj["stem"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                optionsJson = obj["optionsJson"]?.jsonPrimitive?.contentOrNull,
+                answer = obj["answer"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                analysis = obj["analysis"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                difficulty = obj["difficulty"]?.jsonPrimitive?.contentOrNull ?: "MEDIUM",
+                knowledgeNodeIdsJson = if (newNodeIds.isEmpty()) null else JsonCodec.encodeIdList(newNodeIds),
+                knowledgeTagsJson = obj["knowledgeTagsJson"]?.jsonPrimitive?.contentOrNull,
+                userAnswer = obj["userAnswer"]?.jsonPrimitive?.contentOrNull,
+                correct = obj["correct"]?.jsonPrimitive?.booleanOrNull,
+                durationMs = obj["durationMs"]?.jsonPrimitive?.longOrNull ?: 0L,
+                answeredAt = obj["answeredAt"]?.jsonPrimitive?.longOrNull
+            )
+        }
+        if (practiceQuestions.isNotEmpty()) {
+            practiceQuestions.chunked(500).forEach { aiPracticeDao.insertQuestions(it) }
+        }
+    }
 
     /** 建议的导出文件名 */
     fun suggestedFileName(): String = ShuaArchive.suggestedFileName(dateStamp())

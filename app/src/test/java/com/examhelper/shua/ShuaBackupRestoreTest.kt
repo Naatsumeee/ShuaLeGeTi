@@ -305,4 +305,103 @@ class ShuaBackupRestoreTest {
         assertEquals(1, restored.attempts)
         assertEquals(1, restored.favorites)
     }
+
+    @Test
+    fun `shua export and restore preserves knowledge bases, node hierarchy, links, presets, and ai practice`(): Unit = runBlocking {
+        val bankId = db.bankDao().insert(QuestionBank(name = "病理学", questionCount = 1))
+        val qId = db.questionDao().insertAll(
+            listOf(Question(bankId = bankId, orderInBank = 0, type = QuestionType.SINGLE, stem = "炎症中心环节？", answer = "A"))
+        ).first()
+        val kbId = db.knowledgeDao().insertBase(
+            com.examhelper.shua.data.db.KnowledgeBase(
+                name = "病理学知识库",
+                sourceBankId = bankId,
+                styleKey = "COMPARE_TABLE",
+                nodeCount = 2
+            )
+        )
+        val rootId = db.knowledgeDao().insertNode(
+            com.examhelper.shua.data.db.KnowledgeNode(kbId = kbId, parentId = null, orderIndex = 0, title = "炎症")
+        )
+        val childId = db.knowledgeDao().insertNode(
+            com.examhelper.shua.data.db.KnowledgeNode(
+                kbId = kbId,
+                parentId = rootId,
+                orderIndex = 0,
+                title = "渗出",
+                sourceQuestionIdsJson = JsonCodec.encodeIdList(listOf(qId)),
+                masteryCorrect = 2,
+                masteryTotal = 3
+            )
+        )
+        db.knowledgeDao().insertLink(
+            com.examhelper.shua.data.db.KnowledgeLink(kbId = kbId, fromNodeId = rootId, toNodeId = childId, relationLabel = "核心")
+        )
+        db.knowledgeDao().insertStylePreset(
+            com.examhelper.shua.data.db.KnowledgeStylePreset(name = "考前速通", prompt = "只留结论和表格")
+        )
+        db.aiPracticeDao().upsertSession(
+            com.examhelper.shua.data.db.AiPracticeSession(
+                id = "prac-restore-1",
+                kbId = kbId,
+                kbName = "病理学知识库",
+                title = "炎症专练",
+                status = "COMPLETED",
+                totalCount = 1,
+                answeredCount = 1,
+                correctCount = 1
+            )
+        )
+        db.aiPracticeDao().insertQuestions(
+            listOf(
+                com.examhelper.shua.data.db.AiPracticeQuestion(
+                    sessionId = "prac-restore-1",
+                    orderIndex = 0,
+                    type = QuestionType.SINGLE,
+                    stem = "炎症血管反应主要是？",
+                    answer = "A",
+                    knowledgeNodeIdsJson = JsonCodec.encodeIdList(listOf(childId)),
+                    userAnswer = "A",
+                    correct = true
+                )
+            )
+        )
+
+        val (bytes, _) = repo.exportShuaPackageBytes()
+
+        // 模拟全新空库恢复
+        db.aiPracticeDao().deleteAllQuestions()
+        db.aiPracticeDao().deleteAllSessions()
+        db.knowledgeDao().deleteAllLinks()
+        db.knowledgeDao().deleteAllNodes()
+        db.knowledgeDao().deleteAllBases()
+        db.questionDao().deleteAll()
+        db.bankDao().deleteAll()
+
+        repo.importShuaPackageBytes(bytes)
+
+        val restoredBases = db.knowledgeDao().allBases()
+        assertEquals(1, restoredBases.size)
+        val newKbId = restoredBases.first().id
+        assertNotNull(restoredBases.first().sourceBankId)
+
+        val restoredNodes = db.knowledgeDao().nodesOf(newKbId)
+        assertEquals(2, restoredNodes.size)
+        val restoredRoot = restoredNodes.first { it.title == "炎症" }
+        val restoredChild = restoredNodes.first { it.title == "渗出" }
+        assertEquals(restoredRoot.id, restoredChild.parentId)
+        assertEquals(2, restoredChild.masteryCorrect)
+        assertEquals(3, restoredChild.masteryTotal)
+
+        val restoredLinks = db.knowledgeDao().linksOf(newKbId)
+        assertEquals(1, restoredLinks.size)
+        assertEquals(restoredRoot.id, restoredLinks.first().fromNodeId)
+        assertEquals(restoredChild.id, restoredLinks.first().toNodeId)
+
+        val restoredSession = db.aiPracticeDao().getSession("prac-restore-1")
+        assertNotNull(restoredSession)
+        assertEquals(newKbId, restoredSession.kbId)
+        val restoredPq = db.aiPracticeDao().questionsOf("prac-restore-1")
+        assertEquals(listOf(restoredChild.id), JsonCodec.decodeIdList(restoredPq.first().knowledgeNodeIdsJson))
+    }
 }

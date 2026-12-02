@@ -50,7 +50,9 @@ data class AppSettings(
      * 见 [com.examhelper.shua.data.parse.LlmQuestionParser.PARSE_REASONING]。
      */
     val reasoningEffort: ReasoningEffort = ReasoningEffort.LOW,
-    val onboarded: Boolean = false
+    val onboarded: Boolean = false,
+    /** 是否在底部悬浮导航栏固定显示「知识库」Tab（默认关闭） */
+    val showKnowledgeTab: Boolean = false
 )
 
 class SettingsStore(private val context: Context) {
@@ -70,6 +72,7 @@ class SettingsStore(private val context: Context) {
         val CUSTOM_ANSWER_PROMPT = stringPreferencesKey("custom_answer_prompt")
         val REASONING_EFFORT = stringPreferencesKey("reasoning_effort")
         val ONBOARDED = booleanPreferencesKey("onboarded")
+        val SHOW_KNOWLEDGE_TAB = booleanPreferencesKey("show_knowledge_tab")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
@@ -92,7 +95,8 @@ class SettingsStore(private val context: Context) {
             customParsePrompt = p[Keys.CUSTOM_PARSE_PROMPT] ?: "",
             customAnswerPrompt = p[Keys.CUSTOM_ANSWER_PROMPT] ?: "",
             reasoningEffort = ReasoningEffort.fromName(p[Keys.REASONING_EFFORT]),
-            onboarded = p[Keys.ONBOARDED] ?: false
+            onboarded = p[Keys.ONBOARDED] ?: false,
+            showKnowledgeTab = p[Keys.SHOW_KNOWLEDGE_TAB] ?: false
         )
     }
 
@@ -118,4 +122,6 @@ class SettingsStore(private val context: Context) {
     suspend fun setCustomAnswerPrompt(v: String) = context.dataStore.edit { it[Keys.CUSTOM_ANSWER_PROMPT] = v.take(8000) }
     suspend fun setReasoningEffort(v: ReasoningEffort) =
         context.dataStore.edit { it[Keys.REASONING_EFFORT] = v.name }
+    suspend fun setShowKnowledgeTab(v: Boolean) =
+        context.dataStore.edit { it[Keys.SHOW_KNOWLEDGE_TAB] = v }
 }

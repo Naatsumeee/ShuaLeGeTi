@@ -20,9 +20,21 @@ data class NoteItem(val kind: Kind, val text: String) {
 
 val RELEASE_NOTES: List<ReleaseNote> = listOf(
     ReleaseNote(
+        version = "1.5.0",
+        date = "2026-12-02",
+        current = true,
+        items = listOf(
+            NoteItem(NoteItem.Kind.NEW, "新增「知识库」系统：支持从已有题库提炼或上传 docx/PDF/OCR/md/txt 建库，内置 5 种风格预设与自定义风格指令模板，支持树状无限嵌套大纲、手动编辑及 Markdown 导出"),
+            NoteItem(NoteItem.Kind.NEW, "新增 Obsidian 风格「知识点神经图谱」：力导向布局支持双指缩放、拖动画布与单节点位置微调、点击聚焦关联关系，并按练习掌握度动态着色"),
+            NoteItem(NoteItem.Kind.NEW, "新增「AI 定制出题」与「知识点掌握数据报告」：可按树状范围或外部文档（支持临时出题不建库）自定义题量、题型与难度；作答支持即时看解析与整卷交卷，结束后输出薄弱点排行、累计回写节点掌握度并支持一键再出题或转存正式题库"),
+            NoteItem(NoteItem.Kind.NEW, "设置页「显示与反馈」支持自由开关是否在底部悬浮栏固定「知识库」Tab；「关于」卡片新增「支持作者」自愿赞赏入口（微信/支付宝双码）"),
+            NoteItem(NoteItem.Kind.IMPROVE, ".shua 全量备份与一键恢复升级支持完整迁移知识库大纲、概念关联图、风格模板及 AI 定制练习记录，同时向下兼容旧版备份文件")
+        )
+    ),
+    ReleaseNote(
         version = "1.4.2",
         date = "2026-11-22",
-        current = true,
+        current = false,
         items = listOf(
             NoteItem(NoteItem.Kind.NEW, "首页题库组右侧菜单新增「编辑题库组」，支持勾选拆分子题库回首页或调整组成员；修复长标题挤压「题库组」标签问题"),
             NoteItem(NoteItem.Kind.NEW, "统计页顶部常驻「今日刷题数 / 累计刷题数 / 今日时长 / 累计时长（分钟）」，做题页与测试页自动采集停留时长并随 .shua 导出恢复"),

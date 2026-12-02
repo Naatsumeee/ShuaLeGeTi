@@ -327,3 +327,128 @@ data class StudyDailyDuration(
     val durationMs: Long = 0L,
     val updatedAt: Long = System.currentTimeMillis()
 )
+
+/** 知识库主表：可从已有题库提炼，也可由外部文档独立建库 */
+@Entity(
+    tableName = "knowledge_bases",
+    indices = [Index("sourceBankId"), Index("updatedAt")]
+)
+data class KnowledgeBase(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val description: String = "",
+    /** 关联的源题库 ID；null 表示从外部文档独立建库 */
+    val sourceBankId: Long? = null,
+    val sourceFileName: String? = null,
+    /** 内置风格 key（如 EXAM_CRAM / DEEP_TEXTBOOK）或 CUSTOM */
+    val styleKey: String = "EXAM_CRAM",
+    val customStylePrompt: String? = null,
+    val nodeCount: Int = 0,
+    /** READY / BUILDING / FAILED / CANCELED */
+    val status: String = "READY",
+    val buildProgress: Int = 0,
+    val buildTotal: Int = 0,
+    val buildMessage: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/** 知识库树状节点（支持 parentId 无限嵌套大纲 + 长期掌握度回写） */
+@Entity(
+    tableName = "knowledge_nodes",
+    indices = [Index("kbId"), Index(value = ["kbId", "parentId", "orderIndex"])]
+)
+data class KnowledgeNode(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val kbId: Long,
+    val parentId: Long? = null,
+    val orderIndex: Int = 0,
+    val title: String,
+    val summary: String? = null,
+    val contentMarkdown: String = "",
+    /** 考点关键词 JSON 数组 */
+    val keywordsJson: String? = null,
+    /** 关联源题库题目 ID JSON 数组 */
+    val sourceQuestionIdsJson: String? = null,
+    val masteryCorrect: Int = 0,
+    val masteryTotal: Int = 0,
+    val lastPracticedAt: Long? = null,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/** 知识点概念关联边（驱动 Obsidian 风格神经图谱） */
+@Entity(
+    tableName = "knowledge_links",
+    indices = [Index("kbId"), Index("fromNodeId"), Index("toNodeId")]
+)
+data class KnowledgeLink(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val kbId: Long,
+    val fromNodeId: Long,
+    val toNodeId: Long,
+    val relationLabel: String = "相关",
+    val weight: Float = 1f
+)
+
+/** 用户保存的自定义知识库风格模板 */
+@Entity(tableName = "knowledge_style_presets")
+data class KnowledgeStylePreset(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val prompt: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/** AI 定制出题练习会话（独立于正式题库，避免污染首页题库列表） */
+@Entity(
+    tableName = "ai_practice_sessions",
+    indices = [Index("kbId"), Index("createdAt")]
+)
+data class AiPracticeSession(
+    @PrimaryKey val id: String,
+    val kbId: Long? = null,
+    val kbName: String,
+    val title: String,
+    /** INSTANT（逐题即时看解析） / EXAM（整卷交卷判分） */
+    val mode: String = "INSTANT",
+    /** BASIC / MEDIUM / HARD / SPRINT */
+    val difficulty: String = "MEDIUM",
+    /** 出题配置 JSON（范围节点 IDs / 题型配比 / 题量 / 临时来源说明） */
+    val configJson: String = "{}",
+    /** GENERATING / IN_PROGRESS / COMPLETED / FAILED / CANCELED */
+    val status: String = "GENERATING",
+    val totalCount: Int = 0,
+    val answeredCount: Int = 0,
+    val correctCount: Int = 0,
+    val durationMs: Long = 0L,
+    /** 若已转存为正式题库，记录目标 bankId */
+    val savedBankId: Long? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val completedAt: Long? = null
+)
+
+/** AI 定制出题生成的单道练习题 */
+@Entity(
+    tableName = "ai_practice_questions",
+    indices = [Index("sessionId"), Index(value = ["sessionId", "orderIndex"])]
+)
+data class AiPracticeQuestion(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionId: String,
+    val orderIndex: Int = 0,
+    val type: QuestionType,
+    val subtype: String? = null,
+    val stem: String,
+    val optionsJson: String? = null,
+    val answer: String,
+    val analysis: String = "",
+    val difficulty: String = "MEDIUM",
+    /** 关联的 KnowledgeNode ID 列表 JSON */
+    val knowledgeNodeIdsJson: String? = null,
+    /** 关联的知识点名称标签 JSON（同时支持临时文档出题报告聚合） */
+    val knowledgeTagsJson: String? = null,
+    val userAnswer: String? = null,
+    val correct: Boolean? = null,
+    val durationMs: Long = 0L,
+    val answeredAt: Long? = null
+)

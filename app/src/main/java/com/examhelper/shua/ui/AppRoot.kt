@@ -24,8 +24,17 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
+import androidx.compose.runtime.remember
+import com.examhelper.shua.ShuaApp
+import com.examhelper.shua.data.settings.AppSettings
+import com.examhelper.shua.ui.knowledge.KnowledgeDetailScreen
+import com.examhelper.shua.ui.knowledge.KnowledgeListScreen
+import com.examhelper.shua.ui.practice.AiPracticeReportScreen
+import com.examhelper.shua.ui.practice.AiPracticeSessionScreen
+import com.examhelper.shua.ui.practice.AiPracticeSetupScreen
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
@@ -87,6 +96,12 @@ object Routes {
     const val EDITOR = "editor/{bankId}?queueIds={queueIds}&queueIndex={queueIndex}"
     const val MAINTENANCE = "maintenance/{kind}?ids={ids}"
     const val PDF_EXPORT = "pdf_export/{source}"
+    const val KNOWLEDGE_TAB = "knowledge_tab"
+    const val KNOWLEDGE_LIST = "knowledge_list?bankId={bankId}"
+    const val KNOWLEDGE_DETAIL = "knowledge/{kbId}?graph={graph}&highlight={highlight}"
+    const val AI_PRACTICE_SETUP = "ai_practice_setup?kbId={kbId}&nodeIds={nodeIds}"
+    const val AI_PRACTICE_SESSION = "ai_practice_session/{sessionId}"
+    const val AI_PRACTICE_REPORT = "ai_practice_report/{sessionId}"
 
     fun importFile(jobId: String? = null, targetBankId: Long? = null): String {
         val query = buildList {
@@ -109,28 +124,56 @@ object Routes {
     /** 单题查看页；runId 非空表示从测试报告进入（决定底部按钮文案） */
     fun singleQuestion(questionId: Long, runId: String? = null) =
         "single_question/$questionId" + (runId?.let { "?runId=${Uri.encode(it)}" } ?: "")
+
+    fun knowledgeList(bankId: Long? = null) =
+        "knowledge_list" + (bankId?.let { "?bankId=$it" } ?: "")
+
+    fun knowledgeDetail(kbId: Long, graph: Boolean = false, highlightIds: List<Long> = emptyList()): String {
+        val parts = buildList {
+            if (graph) add("graph=true")
+            if (highlightIds.isNotEmpty()) add("highlight=${highlightIds.joinToString(",")}")
+        }
+        return "knowledge/$kbId" + parts.takeIf { it.isNotEmpty() }?.joinToString("&", prefix = "?").orEmpty()
+    }
+
+    fun aiPracticeSetup(kbId: Long? = null, nodeIds: List<Long> = emptyList()): String {
+        val parts = buildList {
+            kbId?.let { add("kbId=$it") }
+            if (nodeIds.isNotEmpty()) add("nodeIds=${nodeIds.joinToString(",")}")
+        }
+        return "ai_practice_setup" + parts.takeIf { it.isNotEmpty() }?.joinToString("&", prefix = "?").orEmpty()
+    }
+
+    fun aiPracticeSession(sessionId: String) = "ai_practice_session/$sessionId"
+    fun aiPracticeReport(sessionId: String) = "ai_practice_report/$sessionId"
 }
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
 
-private val tabs = listOf(
+private val baseTabs = listOf(
     Tab(Routes.BANKS, "题库", Icons.Filled.Folder),
     Tab(Routes.WRONGBOOK, "错题本", Icons.Filled.Warning),
     Tab(Routes.STATS, "统计", Icons.Filled.BarChart),
     Tab(Routes.SETTINGS, "设置", Icons.Filled.Settings)
 )
 
-private val dockTabs = tabs.map { DockTab(it.route, it.label, it.icon) }
+private val withKnowledgeTabs = listOf(
+    Tab(Routes.BANKS, "题库", Icons.Filled.Folder),
+    Tab(Routes.KNOWLEDGE_TAB, "知识库", Icons.Filled.Hub),
+    Tab(Routes.WRONGBOOK, "错题本", Icons.Filled.Warning),
+    Tab(Routes.STATS, "统计", Icons.Filled.BarChart),
+    Tab(Routes.SETTINGS, "设置", Icons.Filled.Settings)
+)
 
 /**
  * 底部 iOS 悬浮 Dock：毛玻璃胶囊 + 阴影 + 舒适圆角，逐项弹性放大选中态。
  * 距屏幕底部留 max(14dp, 手势条安全区)。
  */
 @Composable
-private fun FloatingDock(currentRoute: String?, onSelect: (String) -> Unit) {
+private fun FloatingDock(tabs: List<DockTab>, currentRoute: String?, onSelect: (String) -> Unit) {
     val navInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     LiquidDock(
-        tabs = dockTabs,
+        tabs = tabs,
         currentRoute = currentRoute,
         bottomInset = navInset,
         onSelect = onSelect
@@ -141,13 +184,19 @@ private fun FloatingDock(currentRoute: String?, onSelect: (String) -> Unit) {
 fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
     val density = LocalDensity.current
     val effectiveScale = uiScale.coerceIn(0.8f, 1.25f)
+    val settings by remember { ShuaApp.instance.container.settings.settings }
+        .collectAsState(initial = AppSettings())
+    val activeTabs = if (settings.showKnowledgeTab) withKnowledgeTabs else baseTabs
+    val activeDockTabs = remember(activeTabs) { activeTabs.map { DockTab(it.route, it.label, it.icon) } }
+    val activeRoutes = remember(activeTabs) { activeTabs.map { it.route } }
+
     CompositionLocalProvider(
         LocalDensity provides Density(density.density * effectiveScale, fontScale)
     ) {
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
-        val showBottomBar = currentRoute in tabs.map { it.route }
+        val showBottomBar = currentRoute in activeRoutes
         val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -173,6 +222,7 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                 bottomBar = {
                     if (showBottomBar) {
                         FloatingDock(
+                            tabs = activeDockTabs,
                             currentRoute = currentRoute,
                             onSelect = { route ->
                                 // 目标 tab 若仍在返回栈里，先弹回去（这是「点题库没反应」的根因：
@@ -198,7 +248,7 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                     // 只在一级 tab 之间做横移，进出二级页保持默认快速转场，避免列表页
                     // 与详情页之间来回横滑造成“层级不清”。
                     enterTransition = {
-                        if (!isTabToTab(initialState.destination.route, targetState.destination.route)) {
+                        if (!isTabToTab(initialState.destination.route, targetState.destination.route, activeRoutes)) {
                             slideInHorizontally(
                                 animationSpec = spring(
                                     dampingRatio = Spring.DampingRatioNoBouncy,
@@ -207,8 +257,8 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                                 initialOffsetX = { full -> full / 7 }
                             ) + fadeIn(tween(110))
                         } else {
-                            val from = tabIndex(initialState.destination.route.orEmpty())
-                            val to = tabIndex(targetState.destination.route.orEmpty())
+                            val from = tabIndex(initialState.destination.route.orEmpty(), activeRoutes)
+                            val to = tabIndex(targetState.destination.route.orEmpty(), activeRoutes)
                             val dir = if (to >= from) 1 else -1
                             slideInHorizontally(
                                 animationSpec = tween(
@@ -220,14 +270,14 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                         }
                     },
                     exitTransition = {
-                        if (!isTabToTab(initialState.destination.route, targetState.destination.route)) {
+                        if (!isTabToTab(initialState.destination.route, targetState.destination.route, activeRoutes)) {
                             slideOutHorizontally(
                                 animationSpec = tween(140, easing = androidx.compose.animation.core.FastOutLinearInEasing),
                                 targetOffsetX = { full -> -full / 10 }
                             ) + fadeOut(tween(100))
                         } else {
-                            val from = tabIndex(initialState.destination.route.orEmpty())
-                            val to = tabIndex(targetState.destination.route.orEmpty())
+                            val from = tabIndex(initialState.destination.route.orEmpty(), activeRoutes)
+                            val to = tabIndex(targetState.destination.route.orEmpty(), activeRoutes)
                             val dir = if (to >= from) 1 else -1
                             slideOutHorizontally(
                                 animationSpec = tween(
@@ -239,9 +289,9 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                         }
                     },
                     popEnterTransition = {
-                        if (isTabToTab(initialState.destination.route, targetState.destination.route)) {
-                            val from = tabIndex(initialState.destination.route.orEmpty())
-                            val to = tabIndex(targetState.destination.route.orEmpty())
+                        if (isTabToTab(initialState.destination.route, targetState.destination.route, activeRoutes)) {
+                            val from = tabIndex(initialState.destination.route.orEmpty(), activeRoutes)
+                            val to = tabIndex(targetState.destination.route.orEmpty(), activeRoutes)
                             val dir = if (to >= from) 1 else -1
                             slideInHorizontally(
                                 animationSpec = tween(
@@ -261,9 +311,9 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                         }
                     },
                     popExitTransition = {
-                        if (isTabToTab(initialState.destination.route, targetState.destination.route)) {
-                            val from = tabIndex(initialState.destination.route.orEmpty())
-                            val to = tabIndex(targetState.destination.route.orEmpty())
+                        if (isTabToTab(initialState.destination.route, targetState.destination.route, activeRoutes)) {
+                            val from = tabIndex(initialState.destination.route.orEmpty(), activeRoutes)
+                            val to = tabIndex(targetState.destination.route.orEmpty(), activeRoutes)
                             val dir = if (to >= from) 1 else -1
                             slideOutHorizontally(
                                 animationSpec = tween(
@@ -288,7 +338,16 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                             onImportText = { navController.navigate(Routes.IMPORT_TEXT) },
                             onImportFile = { jobId -> navController.navigate(Routes.importFile(jobId)) },
                             onContinueAdd = { bankId -> navController.navigate(Routes.importFile(targetBankId = bankId)) },
-                            onSearch = { navController.navigate(Routes.SEARCH) }
+                            onSearch = { navController.navigate(Routes.SEARCH) },
+                            onOpenKnowledge = { navController.navigate(Routes.knowledgeList()) }
+                        )
+                    }
+                    composable(Routes.KNOWLEDGE_TAB) {
+                        KnowledgeListScreen(
+                            contentPadding = PaddingValues(top = topInset),
+                            onBack = null,
+                            onOpenKb = { kbId -> navController.navigate(Routes.knowledgeDetail(kbId)) },
+                            onOpenPracticeSetup = { kbId -> navController.navigate(Routes.aiPracticeSetup(kbId)) }
                         )
                     }
                     composable(Routes.WRONGBOOK) {
@@ -348,6 +407,7 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                                 if (ids.size == 1) navController.navigate(Routes.editor(ids.first()))
                                 else navController.navigate(Routes.maintenance("edit", ids))
                             },
+                            onOpenKnowledge = { bId -> navController.navigate(Routes.knowledgeList(bId)) },
                             onOpenGroupChild = { childId -> navController.navigate(Routes.bankDetail(childId)) },
                             onOpenGroupAll = { navController.navigate(Routes.bankDetail(bankId, true)) }
                         )
@@ -465,18 +525,78 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                             }
                         })
                     }
+                    composable(Routes.KNOWLEDGE_LIST) { entry ->
+                        val bankId = entry.arguments?.getString("bankId")?.toLongOrNull()
+                        KnowledgeListScreen(
+                            initialBankId = bankId,
+                            onBack = { navController.popBackStack() },
+                            onOpenKb = { kbId -> navController.navigate(Routes.knowledgeDetail(kbId)) },
+                            onOpenPracticeSetup = { kbId -> navController.navigate(Routes.aiPracticeSetup(kbId)) }
+                        )
+                    }
+                    composable(Routes.KNOWLEDGE_DETAIL) { entry ->
+                        val kbId = entry.arguments?.getString("kbId")?.toLongOrNull() ?: return@composable
+                        val graph = entry.arguments?.getString("graph") == "true"
+                        val highlight = entry.arguments?.getString("highlight").orEmpty()
+                            .split(',').mapNotNull { it.toLongOrNull() }.toSet()
+                        KnowledgeDetailScreen(
+                            kbId = kbId,
+                            initialGraphTab = graph,
+                            highlightIds = highlight,
+                            onBack = { navController.popBackStack() },
+                            onPractice = { id, nodeIds ->
+                                navController.navigate(Routes.aiPracticeSetup(id, nodeIds))
+                            }
+                        )
+                    }
+                    composable(Routes.AI_PRACTICE_SETUP) { entry ->
+                        val kbId = entry.arguments?.getString("kbId")?.toLongOrNull()
+                        val nodeIds = entry.arguments?.getString("nodeIds").orEmpty()
+                            .split(',').mapNotNull { it.toLongOrNull() }
+                        AiPracticeSetupScreen(
+                            initialKbId = kbId,
+                            initialNodeIds = nodeIds,
+                            onBack = { navController.popBackStack() },
+                            onOpenSession = { sid -> navController.navigate(Routes.aiPracticeSession(sid)) },
+                            onOpenReport = { sid -> navController.navigate(Routes.aiPracticeReport(sid)) }
+                        )
+                    }
+                    composable(Routes.AI_PRACTICE_SESSION) { entry ->
+                        val sid = entry.arguments?.getString("sessionId") ?: return@composable
+                        AiPracticeSessionScreen(
+                            sessionId = sid,
+                            onBack = { navController.popBackStack() },
+                            onFinished = { finishedId ->
+                                navController.navigate(Routes.aiPracticeReport(finishedId)) {
+                                    popUpTo(entry.destination.id) { inclusive = true }
+                                }
+                            }
+                        )
+                    }
+                    composable(Routes.AI_PRACTICE_REPORT) { entry ->
+                        val sid = entry.arguments?.getString("sessionId") ?: return@composable
+                        AiPracticeReportScreen(
+                            sessionId = sid,
+                            onBack = { navController.popBackStack() },
+                            onPracticeWeak = { kbId, weakIds ->
+                                navController.navigate(Routes.aiPracticeSetup(kbId, weakIds))
+                            },
+                            onOpenGraph = { kbId, weakIds ->
+                                navController.navigate(Routes.knowledgeDetail(kbId, graph = true, highlightIds = weakIds))
+                            }
+                        )
+                    }
                 }
             }
         }
     }
 }
 
-private fun tabIndex(route: String): Int =
-    listOf(Routes.BANKS, Routes.WRONGBOOK, Routes.STATS, Routes.SETTINGS)
-        .indexOf(route).coerceAtLeast(0)
+private fun tabIndex(route: String, activeRoutes: List<String>): Int =
+    activeRoutes.indexOf(route).coerceAtLeast(0)
 
-private fun isTabRoute(route: String?): Boolean =
-    route == Routes.BANKS || route == Routes.WRONGBOOK || route == Routes.STATS || route == Routes.SETTINGS
+private fun isTabRoute(route: String?, activeRoutes: List<String>): Boolean =
+    route != null && route in activeRoutes
 
-private fun isTabToTab(from: String?, to: String?): Boolean =
-    isTabRoute(from) && isTabRoute(to) && from != to
+private fun isTabToTab(from: String?, to: String?, activeRoutes: List<String>): Boolean =
+    isTabRoute(from, activeRoutes) && isTabRoute(to, activeRoutes) && from != to
