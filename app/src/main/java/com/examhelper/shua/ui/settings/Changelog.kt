@@ -21,14 +21,16 @@ data class NoteItem(val kind: Kind, val text: String) {
 val RELEASE_NOTES: List<ReleaseNote> = listOf(
     ReleaseNote(
         version = "1.5.0",
-        date = "2026-12-02",
+        date = "2026-12-04",
         current = true,
         items = listOf(
-            NoteItem(NoteItem.Kind.NEW, "新增「知识库」系统：支持从已有题库提炼或上传 docx/PDF/OCR/md/txt 建库，内置 5 种风格预设与自定义风格指令模板，支持树状无限嵌套大纲、手动编辑及 Markdown 导出"),
-            NoteItem(NoteItem.Kind.NEW, "新增 Obsidian 风格「知识点神经图谱」：力导向布局支持双指缩放、拖动画布与单节点位置微调、点击聚焦关联关系，并按练习掌握度动态着色"),
-            NoteItem(NoteItem.Kind.NEW, "新增「AI 定制出题」与「知识点掌握数据报告」：可按树状范围或外部文档（支持临时出题不建库）自定义题量、题型与难度；作答支持即时看解析与整卷交卷，结束后输出薄弱点排行、累计回写节点掌握度并支持一键再出题或转存正式题库"),
-            NoteItem(NoteItem.Kind.NEW, "设置页「显示与反馈」支持自由开关是否在底部悬浮栏固定「知识库」Tab；「关于」卡片新增「支持作者」自愿赞赏入口（微信/支付宝双码）"),
-            NoteItem(NoteItem.Kind.IMPROVE, ".shua 全量备份与一键恢复升级支持完整迁移知识库大纲、概念关联图、风格模板及 AI 定制练习记录，同时向下兼容旧版备份文件")
+            NoteItem(NoteItem.Kind.NEW, "新增「知识库」系统：支持从已有题库多批次并发提炼或上传 docx/PDF/OCR/md/txt 建库，风格支持多选下拉与自定义模板；提供树状文档层级大纲、沉浸式节点阅读/编辑弹窗、层级搜索排序、断点续传及 Markdown / PDF 导出"),
+            NoteItem(NoteItem.Kind.NEW, "新增 Obsidian 风格「知识点神经图谱」：力导向物理惯性拖动与跟手双指缩放，支持视口裁剪与缩放分级渲染（防大库卡顿崩溃）、标签自动避让与无衬线小标题加粗，并按掌握度动态着色"),
+            NoteItem(NoteItem.Kind.NEW, "新增「AI 定制出题」与「知识点掌握数据报告」：支持文本框自定义 1–200 题并发生成与实时题目预览；结果按「题库 → AI出题 → 知识库名 → 批次」两级文件夹管理，直接复用全套正常刷题模式与切题动效，作答自动回写节点掌握度并支持菜单置顶、改名、删除与「移动到主页 / 不显示在主页（二次确认）」"),
+            NoteItem(NoteItem.Kind.NEW, "知识库大纲、AI 出题与普通题库均支持导出 PDF（含真实 Markdown 表格线框、行内/行间 LaTeX 矢量公式渲染、中文避头标点排版与分场景命名前缀）"),
+            NoteItem(NoteItem.Kind.NEW, "设置页支持开关是否在底部悬浮栏固定第 5 个「知识库」Tab；「关于」卡片新增「支持作者」自愿赞赏入口（微信/支付宝双码）"),
+            NoteItem(NoteItem.Kind.IMPROVE, ".shua 全量备份与一键恢复升级支持完整迁移知识库、关联图谱、风格模板与 AI 定制出题归类及知识点绑定，同时向下兼容旧版备份"),
+            NoteItem(NoteItem.Kind.FIX, "修复 PDF 删减字库遇到生僻字/符号时阻断整体导出的问题，改为跨字体回退与占位符兜底；修复知识库提炼中断后无法续跑或停止、从题库维护返回重复弹出新建框及图谱暗化背景误触选中节点等问题")
         )
     ),
     ReleaseNote(

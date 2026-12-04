@@ -47,6 +47,7 @@ class ShuaApp : Application() {
             Thread {
                 com.examhelper.shua.data.importjob.ImportPipelineWorker.reviveStale(app)
                 com.examhelper.shua.data.knowledge.KnowledgeBuildWorker.reconcileStaleBuilds(app)
+                com.examhelper.shua.data.knowledge.AiPracticeGenerateWorker.reconcileStaleSessions(app)
             }.start()
         }
         // 余额快照（每天最多一次）：DeepSeek 没有用量查询接口，「近 N 天消费」只能靠

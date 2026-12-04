@@ -91,6 +91,51 @@ class AiPracticeGenerateWorker(
         fun cancel(context: Context, sessionId: String) {
             WorkManager.getInstance(context).cancelUniqueWork(uniqueName(sessionId))
         }
+
+        /** 进程意外被杀重启后，清理卡在 GENERATING 但已无活跃 Worker 的出题任务，保留已落库题目。 */
+        fun reconcileStaleSessions(context: Context) {
+            runCatching {
+                val app = context.applicationContext as? ShuaApp ?: return
+                val wm = WorkManager.getInstance(app)
+                val dao = app.container.database.aiPracticeDao()
+                val questionDao = app.container.database.questionDao()
+                kotlinx.coroutines.runBlocking {
+                    dao.allSessions().filter { it.status == "GENERATING" }.forEach { s ->
+                        val infos = runCatching { wm.getWorkInfosForUniqueWork(uniqueName(s.id)).get() }.getOrDefault(emptyList())
+                        val active = infos.any {
+                            it.state == androidx.work.WorkInfo.State.RUNNING ||
+                                it.state == androidx.work.WorkInfo.State.ENQUEUED ||
+                                it.state == androidx.work.WorkInfo.State.BLOCKED
+                        }
+                        if (!active) {
+                            val savedId = s.savedBankId
+                            val kept = savedId?.let { questionDao.countByBank(it) } ?: 0
+                            if (savedId != null && kept > 0) {
+                                dao.upsertSession(
+                                    s.copy(
+                                        status = "IN_PROGRESS",
+                                        totalCount = kept,
+                                        generatedCount = kept,
+                                        progressMessage = "上次出题因进程退出中断，已保留已生成的 $kept 题"
+                                    )
+                                )
+                            } else {
+                                if (savedId != null) runCatching { app.container.bankRepo.deleteBank(savedId) }
+                                dao.upsertSession(
+                                    s.copy(
+                                        status = "FAILED",
+                                        savedBankId = null,
+                                        totalCount = 0,
+                                        generatedCount = 0,
+                                        progressMessage = "上次出题因进程退出中断，请重新发起"
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private val container by lazy { ShuaApp.instance.container }
