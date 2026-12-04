@@ -61,7 +61,7 @@ class KnowledgeViewModel(application: Application) : AndroidViewModel(applicatio
                 styleKey = styleKey,
                 customStylePrompt = customStylePrompt
             )
-            val concurrency = container.settings.settings.first().parseConcurrency.coerceIn(1, 4)
+            val concurrency = container.settings.settings.first().parseConcurrency.coerceIn(1, 8)
             KnowledgeBuildWorker.enqueue(
                 context = getApplication(),
                 kbId = kbId,
@@ -94,7 +94,7 @@ class KnowledgeViewModel(application: Application) : AndroidViewModel(applicatio
                 styleKey = styleKey,
                 customStylePrompt = customStylePrompt
             )
-            val concurrency = container.settings.settings.first().parseConcurrency.coerceIn(1, 4)
+            val concurrency = container.settings.settings.first().parseConcurrency.coerceIn(1, 8)
             KnowledgeBuildWorker.enqueue(
                 context = getApplication(),
                 kbId = kbId,
@@ -117,7 +117,7 @@ class KnowledgeViewModel(application: Application) : AndroidViewModel(applicatio
             )
             repo.updateBaseMeta(updated)
             val cachedFile = AppStorage.knowledgeSourceFile(getApplication(), kb.id.toString())
-            val concurrency = container.settings.settings.first().parseConcurrency.coerceIn(1, 4)
+            val concurrency = container.settings.settings.first().parseConcurrency.coerceIn(1, 8)
             KnowledgeBuildWorker.enqueue(
                 context = getApplication(),
                 kbId = kb.id,
@@ -128,8 +128,35 @@ class KnowledgeViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /** 断点续跑：保留已提炼节点与已完成批次，接着未完成部分继续提炼 */
+    fun resumeBuild(kb: KnowledgeBase) {
+        viewModelScope.launch {
+            val updated = kb.copy(
+                status = "BUILDING",
+                buildMessage = "正在从断点恢复提炼…"
+            )
+            repo.updateBaseMeta(updated)
+            val cachedFile = AppStorage.knowledgeSourceFile(getApplication(), kb.id.toString())
+            val concurrency = container.settings.settings.first().parseConcurrency.coerceIn(1, 8)
+            KnowledgeBuildWorker.enqueue(
+                context = getApplication(),
+                kbId = kb.id,
+                rawTextPath = cachedFile.takeIf { it.exists() }?.absolutePath,
+                rebuild = false,
+                concurrency = concurrency
+            )
+        }
+    }
+
+    /** 立即停止任务：取消 WorkManager 同时强写 DB 状态，防止 Worker 已死导致界面永远转圈 */
     fun cancelBuild(kbId: Long) {
         KnowledgeBuildWorker.cancel(getApplication(), kbId)
+        viewModelScope.launch {
+            repo.getBase(kbId)?.let { cur ->
+                val msg = if (cur.buildTotal > 0) "已停止（已完成 ${cur.buildProgress}/${cur.buildTotal}，可继续提炼）" else "已停止提炼"
+                repo.updateBaseMeta(cur.copy(status = "CANCELED", buildMessage = msg))
+            }
+        }
     }
 
     fun deleteBase(kbId: Long) {
@@ -225,6 +252,35 @@ class KnowledgeViewModel(application: Application) : AndroidViewModel(applicatio
                 _message.value = "已导出 Markdown 文档"
             }.onFailure {
                 _message.value = "导出失败：${it.message?.take(60)}"
+            }
+        }
+    }
+
+    fun exportPdfTo(context: Context, uri: Uri, kb: KnowledgeBase, nodes: List<KnowledgeNode>, links: List<KnowledgeLink>) {
+        if (nodes.isEmpty()) {
+            _message.value = "当前知识库暂无知识点可导出"
+            return
+        }
+        viewModelScope.launch {
+            _message.value = "正在生成知识库大纲 PDF…"
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(context.applicationContext)
+                    val bytes = com.examhelper.shua.data.pdf.WrongBookPdfRenderer.renderKnowledgeOutline(
+                        kb = kb,
+                        nodes = nodes,
+                        links = links,
+                        sansFont = context.assets.open("pdf/NotoSansSC-Bold.ttf"),
+                        serifFont = context.assets.open("pdf/NotoSerifSC-Regular.ttf")
+                    )
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                    } ?: error("无法写入 PDF 文件")
+                }
+            }.onSuccess {
+                _message.value = "知识库大纲 PDF 已导出"
+            }.onFailure {
+                _message.value = "PDF 导出失败：${it.message?.take(60)}"
             }
         }
     }

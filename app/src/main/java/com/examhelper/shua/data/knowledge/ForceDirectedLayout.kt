@@ -9,8 +9,8 @@ import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
- * Obsidian 神经图谱用的纯 Kotlin 力导向物理布局引擎（Fruchterman-Reingold 变体）。
- * 无 Android UI 依赖，可在纯 JVM 单元测试中直接验证稳定性与收敛性。
+ * 保留静态一次性布局入口（兼容既有单测），并新增 Obsidian 风格的实时速度-阻尼物理引擎
+ * [ForceGraphSimulation] 与屏幕空间文字自动避让器 [LabelCollisionPlacer]。
  */
 class ForceDirectedLayout(
     private val width: Float = 1000f,
@@ -33,7 +33,6 @@ class ForceDirectedLayout(
         val y: Float
     )
 
-    /** 生成确定性黄金角螺旋初始坐标，避免所有节点重叠在原点 */
     fun initialPositions(nodes: List<NodeInput>): MutableMap<Long, NodePos> {
         val map = LinkedHashMap<Long, NodePos>(nodes.size)
         val goldenAngle = (PI * (3.0 - sqrt(5.0))).toFloat()
@@ -42,15 +41,11 @@ class ForceDirectedLayout(
         nodes.forEachIndexed { i, node ->
             val r = scale * sqrt((i + 1f) / n)
             val theta = i * goldenAngle
-            map[node.id] = NodePos(
-                x = r * cos(theta),
-                y = r * sin(theta)
-            )
+            map[node.id] = NodePos(r * cos(theta), r * sin(theta))
         }
         return map
     }
 
-    /** 运行多轮物理迭代直到平衡 */
     fun compute(
         nodes: List<NodeInput>,
         edges: List<EdgeInput>,
@@ -59,98 +54,422 @@ class ForceDirectedLayout(
     ): Map<Long, NodePos> {
         if (nodes.isEmpty()) return emptyMap()
         val pos = initial?.toMutableMap() ?: initialPositions(nodes)
-        nodes.forEach { n ->
-            if (!pos.containsKey(n.id)) pos[n.id] = NodePos(0f, 0f)
-        }
+        nodes.forEach { n -> if (!pos.containsKey(n.id)) pos[n.id] = NodePos(0f, 0f) }
         if (nodes.size == 1) {
             val only = nodes.first()
             return mapOf(only.id to (pos[only.id] ?: NodePos(0f, 0f)))
         }
+        val sim = ForceGraphSimulation.create(
+            nodes = nodes.map {
+                ForceGraphSimulation.BodySpec(
+                    id = it.id,
+                    parentId = null,
+                    depth = 0,
+                    degree = it.degree,
+                    radius = 12f,
+                    pinned = it.pinned,
+                    initialX = pos[it.id]?.x,
+                    initialY = pos[it.id]?.y
+                )
+            },
+            edges = edges.map { ForceGraphSimulation.SpringEdge(it.fromId, it.toId, it.weight, isHierarchy = false) }
+        )
+        sim.warmUp(iterations.coerceIn(20, 140))
+        return sim.snapshotPositions()
+    }
+}
 
-        val n = nodes.size
-        val area = width * height
-        val k = sqrt(area / max(1, n)).coerceIn(75f, 220f)
-        val dispX = HashMap<Long, Float>(n)
-        val dispY = HashMap<Long, Float>(n)
-        val pinnedIds = nodes.filter { it.pinned }.map { it.id }.toSet()
+/**
+ * Obsidian / d3-force 风格实时速度-阻尼物理模拟器：
+ * - 按树层次径向初始化（根章节均匀分布大圆环，子节点围绕父节点展开），从源头消除打结与重叠；
+ * - 拖拽任意节点时局部 reheat，弹簧实时牵引邻居摆动，松手按速度阻尼自然回弹休眠；
+ * - 对大规模节点（数百个）采用空间桶裁剪近似斥力，避免 $O(N^2)$ 卡死主线程。
+ */
+class ForceGraphSimulation private constructor(
+    val bodies: Array<Body>,
+    private val indexById: Map<Long, Int>,
+    private val edges: Array<EdgeIdx>,
+    private val idealDist: Float,
+    private val worldBound: Float
+) {
+    data class BodySpec(
+        val id: Long,
+        val parentId: Long?,
+        val depth: Int,
+        val degree: Int,
+        val radius: Float,
+        val pinned: Boolean = false,
+        val initialX: Float? = null,
+        val initialY: Float? = null
+    )
 
-        var temp = min(width, height) * 0.14f
-        val cooling = temp / max(1, iterations)
+    data class SpringEdge(
+        val fromId: Long,
+        val toId: Long,
+        val weight: Float = 1f,
+        val isHierarchy: Boolean = true
+    )
 
-        repeat(iterations) {
-            nodes.forEach {
-                dispX[it.id] = 0f
-                dispY[it.id] = 0f
-            }
+    class Body(
+        val id: Long,
+        val depth: Int,
+        val degree: Int,
+        val radius: Float,
+        var x: Float,
+        var y: Float,
+        var vx: Float = 0f,
+        var vy: Float = 0f,
+        var pinned: Boolean = false
+    )
 
-            // 1. 库仑斥力（任意两点互相排斥）
-            for (i in 0 until n) {
-                val u = nodes[i].id
-                val pu = pos.getValue(u)
-                for (j in i + 1 until n) {
-                    val v = nodes[j].id
-                    val pv = pos.getValue(v)
-                    var dx = pu.x - pv.x
-                    var dy = pu.y - pv.y
-                    var dist = hypot(dx, dy)
-                    if (dist < 0.5f) {
-                        dx = 0.5f * cos((i + j).toFloat())
-                        dy = 0.5f * sin((i + j).toFloat())
-                        dist = 0.5f
-                    }
-                    val repulse = (k * k) / dist
-                    val fx = (dx / dist) * repulse
-                    val fy = (dy / dist) * repulse
-                    dispX[u] = dispX.getValue(u) + fx
-                    dispY[u] = dispY.getValue(u) + fy
-                    dispX[v] = dispX.getValue(v) - fx
-                    dispY[v] = dispY.getValue(v) - fy
-                }
-            }
+    private class EdgeIdx(val a: Int, val b: Int, val restLen: Float, val strength: Float)
 
-            // 2. 胡克弹簧引力（有边相连节点拉近）
-            for (edge in edges) {
-                val pu = pos[edge.fromId] ?: continue
-                val pv = pos[edge.toId] ?: continue
-                val dx = pu.x - pv.x
-                val dy = pu.y - pv.y
-                val dist = hypot(dx, dy).coerceAtLeast(0.5f)
-                val attract = ((dist * dist) / k) * edge.weight.coerceIn(0.4f, 2.0f)
-                val fx = (dx / dist) * attract
-                val fy = (dy / dist) * attract
-                dispX[edge.fromId] = dispX.getValue(edge.fromId) - fx
-                dispY[edge.fromId] = dispY.getValue(edge.fromId) - fy
-                dispX[edge.toId] = dispX.getValue(edge.toId) + fx
-                dispY[edge.toId] = dispY.getValue(edge.toId) + fy
-            }
+    /** d3-force 能量温度：高于 [alphaMin] 时持续步进，低于后自动休眠零耗电 */
+    var alpha: Float = 1f
+        private set
+    private val alphaMin = 0.008f
+    private val alphaDecay = 0.965f
+    private val velocityDecay = 0.78f
 
-            // 3. 中心微弱向心力（防止孤立子图飞出画布）
-            for (node in nodes) {
-                val p = pos.getValue(node.id)
-                dispX[node.id] = dispX.getValue(node.id) - p.x * 0.055f
-                dispY[node.id] = dispY.getValue(node.id) - p.y * 0.055f
-            }
+    val isSleeping: Boolean get() = alpha < alphaMin
 
-            // 4. 应用退火限幅位移
-            val boundX = width * 1.4f
-            val boundY = height * 1.4f
-            for (node in nodes) {
-                if (node.id in pinnedIds) continue
-                val p = pos.getValue(node.id)
-                val dx = dispX.getValue(node.id)
-                val dy = dispY.getValue(node.id)
-                val d = hypot(dx, dy)
-                if (d > 0.0001f && d.isFinite()) {
-                    val step = min(d, temp)
-                    val nx = (p.x + (dx / d) * step).coerceIn(-boundX, boundX)
-                    val ny = (p.y + (dy / d) * step).coerceIn(-boundY, boundY)
-                    if (nx.isFinite() && ny.isFinite()) {
-                        pos[node.id] = NodePos(nx, ny)
-                    }
-                }
-            }
-            temp = max(0.8f, temp - cooling)
+    fun reheat(targetAlpha: Float = 0.48f) {
+        if (alpha < targetAlpha) alpha = targetAlpha.coerceIn(0.05f, 1f)
+    }
+
+    fun bodyOf(id: Long): Body? = indexById[id]?.let { bodies[it] }
+
+    fun pinNode(id: Long, worldX: Float, worldY: Float) {
+        val b = bodyOf(id) ?: return
+        b.pinned = true
+        b.x = worldX.coerceIn(-worldBound, worldBound)
+        b.y = worldY.coerceIn(-worldBound, worldBound)
+        b.vx = 0f
+        b.vy = 0f
+        reheat(0.42f)
+    }
+
+    fun unpinNode(id: Long, releaseVx: Float = 0f, releaseVy: Float = 0f) {
+        val b = bodyOf(id) ?: return
+        b.pinned = false
+        b.vx = releaseVx.coerceIn(-45f, 45f)
+        b.vy = releaseVy.coerceIn(-45f, 45f)
+        reheat(0.32f)
+    }
+
+    fun warmUp(steps: Int = 90) {
+        alpha = 1f
+        repeat(steps) {
+            if (!step()) return
         }
-        return pos
+    }
+
+    /** 执行单步物理更新；返回 true 表示仍在运动需要重绘 */
+    fun step(): Boolean {
+        val n = bodies.size
+        if (n <= 1 || alpha < alphaMin) return false
+
+        val repulsionStrength = idealDist * idealDist * 0.95f
+        val collisionPad = 54f
+
+        // 1. 节点斥力与防重叠碰撞：小图精确计算，大图（>120）用空间哈希网格避免 O(N^2) 崩溃
+        if (n <= 120) {
+            for (i in 0 until n) {
+                val bi = bodies[i]
+                for (j in i + 1 until n) {
+                    applyRepulsion(bi, bodies[j], repulsionStrength, collisionPad)
+                }
+            }
+        } else {
+            val cellSize = idealDist * 2.4f
+            val grid = HashMap<Long, MutableList<Int>>(n)
+            for (i in 0 until n) {
+                val cx = (bodies[i].x / cellSize).toInt()
+                val cy = (bodies[i].y / cellSize).toInt()
+                val key = (cx.toLong() shl 32) or (cy.toLong() and 0xffffffffL)
+                grid.getOrPut(key) { ArrayList(6) }.add(i)
+            }
+            for (i in 0 until n) {
+                val bi = bodies[i]
+                val cx = (bi.x / cellSize).toInt()
+                val cy = (bi.y / cellSize).toInt()
+                for (dxCell in -1..1) {
+                    for (dyCell in -1..1) {
+                        val key = ((cx + dxCell).toLong() shl 32) or ((cy + dyCell).toLong() and 0xffffffffL)
+                        val bucket = grid[key] ?: continue
+                        for (k in 0 until bucket.size) {
+                            val j = bucket[k]
+                            if (j > i) {
+                                applyRepulsion(bi, bodies[j], repulsionStrength, collisionPad)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. 弹簧边引力（拖拽单节点时拉动整片邻接网络）
+        for (e in edges) {
+            val a = bodies[e.a]
+            val b = bodies[e.b]
+            var dx = b.x - a.x
+            var dy = b.y - a.y
+            var dist = hypot(dx, dy)
+            if (dist < 0.5f) {
+                dx = 0.5f
+                dy = 0.25f
+                dist = 0.56f
+            }
+            val force = (dist - e.restLen) * e.strength * alpha
+            val fx = (dx / dist) * force
+            val fy = (dy / dist) * force
+            if (!a.pinned) {
+                a.vx += fx
+                a.vy += fy
+            }
+            if (!b.pinned) {
+                b.vx -= fx
+                b.vy -= fy
+            }
+        }
+
+        // 3. 轻柔中心引力（防止离散章节簇飞太远）+ 速度阻尼积分
+        val gravity = 0.018f * alpha
+        for (b in bodies) {
+            if (b.pinned) {
+                b.vx = 0f
+                b.vy = 0f
+                continue
+            }
+            b.vx -= b.x * gravity
+            b.vy -= b.y * gravity
+            b.vx *= velocityDecay
+            b.vy *= velocityDecay
+
+            val speed = hypot(b.vx, b.vy)
+            val maxSpeed = 68f
+            if (speed > maxSpeed) {
+                b.vx = (b.vx / speed) * maxSpeed
+                b.vy = (b.vy / speed) * maxSpeed
+            }
+            val nx = (b.x + b.vx).coerceIn(-worldBound, worldBound)
+            val ny = (b.y + b.vy).coerceIn(-worldBound, worldBound)
+            if (nx.isFinite() && ny.isFinite()) {
+                b.x = nx
+                b.y = ny
+            }
+        }
+
+        alpha *= alphaDecay
+        return alpha >= alphaMin
+    }
+
+    private fun applyRepulsion(bi: Body, bj: Body, repulsionStrength: Float, collisionPad: Float) {
+        var dx = bi.x - bj.x
+        var dy = bi.y - bj.y
+        var distSq = dx * dx + dy * dy
+        if (distSq < 1f) {
+            val angle = ((bi.id * 31 + bj.id * 17) % 360) * (PI.toFloat() / 180f)
+            dx = cos(angle)
+            dy = sin(angle)
+            distSq = 1f
+        }
+        val dist = sqrt(distSq)
+        val minDist = bi.radius + bj.radius + collisionPad
+        var force = (repulsionStrength / (distSq + 64f)) * alpha
+        if (dist < minDist) {
+            force += (minDist - dist) * 0.42f
+        }
+        val fx = (dx / dist) * force
+        val fy = (dy / dist) * force
+        if (!bi.pinned) {
+            bi.vx += fx
+            bi.vy += fy
+        }
+        if (!bj.pinned) {
+            bj.vx -= fx
+            bj.vy -= fy
+        }
+    }
+
+    fun snapshotPositions(): Map<Long, ForceDirectedLayout.NodePos> =
+        bodies.associate { it.id to ForceDirectedLayout.NodePos(it.x, it.y) }
+
+    companion object {
+        fun create(
+            nodes: List<BodySpec>,
+            edges: List<SpringEdge>
+        ): ForceGraphSimulation {
+            val n = nodes.size.coerceAtLeast(1)
+            // 针对高 DPI 手机屏大幅扩宽节点理想间距与世界边界，彻底避免节点与文字挤成一团
+            val idealDist = (220f + sqrt(n.toFloat()) * 20f).coerceIn(220f, 440f)
+            val worldBound = (idealDist * sqrt(n.toFloat()) * 2.2f).coerceAtLeast(2200f)
+
+            val specById = nodes.associateBy { it.id }
+            val childrenByParent = nodes.groupBy { it.parentId?.takeIf { p -> p != it.id && specById.containsKey(p) } }
+
+            // 层次径向预布局：顶级章节点分散在大圆环上，子节点在父节点周围按扇形铺开
+            val posX = HashMap<Long, Float>(n)
+            val posY = HashMap<Long, Float>(n)
+
+            val roots = childrenByParent[null].orEmpty()
+            val rootRingR = if (roots.size <= 1) 0f else (idealDist * (1.45f + roots.size * 0.22f)).coerceAtMost(worldBound * 0.62f)
+            val rootAngle = HashMap<Long, Float>()
+
+            roots.forEachIndexed { i, r ->
+                val theta = (2f * PI.toFloat() * i) / roots.size.coerceAtLeast(1)
+                rootAngle[r.id] = theta
+                posX[r.id] = r.initialX ?: (rootRingR * cos(theta))
+                posY[r.id] = r.initialY ?: (rootRingR * sin(theta))
+            }
+
+            // BFS 放置深层子节点
+            val queue = ArrayDeque<Pair<Long, Float>>()
+            roots.forEach { queue.addLast(it.id to (rootAngle[it.id] ?: 0f)) }
+            while (queue.isNotEmpty()) {
+                val (pid, baseAngle) = queue.removeFirst()
+                val px = posX[pid] ?: 0f
+                val py = posY[pid] ?: 0f
+                val kids = childrenByParent[pid].orEmpty()
+                val spread = min(PI.toFloat() * 1.6f, kids.size * 0.55f)
+                val distFromParent = idealDist * 1.08f
+                kids.forEachIndexed { idx, child ->
+                    val offset = if (kids.size == 1) 0f else -spread / 2f + (spread * idx) / (kids.size - 1)
+                    val a = baseAngle + offset
+                    posX[child.id] = child.initialX ?: (px + distFromParent * cos(a))
+                    posY[child.id] = child.initialY ?: (py + distFromParent * sin(a))
+                    queue.addLast(child.id to a)
+                }
+            }
+
+            val goldenAngle = (PI * (3.0 - sqrt(5.0))).toFloat()
+            val bodies = Array(nodes.size) { i ->
+                val s = nodes[i]
+                val fallbackR = idealDist * sqrt((i + 1).toFloat()) * 0.65f
+                val x = posX[s.id] ?: s.initialX ?: (fallbackR * cos(i * goldenAngle))
+                val y = posY[s.id] ?: s.initialY ?: (fallbackR * sin(i * goldenAngle))
+                Body(s.id, s.depth, s.degree, s.radius, x, y, pinned = s.pinned)
+            }
+            val indexById = HashMap<Long, Int>(nodes.size).apply {
+                bodies.forEachIndexed { idx, b -> put(b.id, idx) }
+            }
+            val edgeArr = edges.mapNotNull { e ->
+                val a = indexById[e.fromId] ?: return@mapNotNull null
+                val b = indexById[e.toId] ?: return@mapNotNull null
+                if (a == b) return@mapNotNull null
+                val rest = if (e.isHierarchy) idealDist * 1.05f else idealDist * 1.65f
+                val strength = if (e.isHierarchy) 0.14f else (0.06f * e.weight.coerceIn(0.4f, 1.5f))
+                EdgeIdx(a, b, rest, strength)
+            }.toTypedArray()
+
+            return ForceGraphSimulation(bodies, indexById, edgeArr, idealDist, worldBound)
+        }
+    }
+}
+
+/**
+ * 屏幕空间文字标签自动避让器：
+ * 按优先级放置标签，先试正下方、冲突时试正上方，均冲突则隐藏低优先级标签（放大后自动浮现）。
+ */
+object LabelCollisionPlacer {
+    data class Candidate(
+        val id: Long,
+        val text: String,
+        val anchorX: Float,
+        val anchorY: Float,
+        val nodeRadius: Float,
+        val textWidth: Float,
+        val textHeight: Float,
+        val priority: Int
+    )
+
+    data class PlacedLabel(
+        val id: Long,
+        val text: String,
+        val centerX: Float,
+        val baselineY: Float,
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float
+    )
+
+    fun place(candidates: List<Candidate>, paddingPx: Float = 6f, maxLabels: Int = 60): List<PlacedLabel> {
+        if (candidates.isEmpty()) return emptyList()
+        val sorted = candidates.sortedByDescending { it.priority }
+        val placed = ArrayList<PlacedLabel>(min(sorted.size, maxLabels))
+
+        for (c in sorted) {
+            if (placed.size >= maxLabels) break
+            val halfW = c.textWidth / 2f
+            val h = c.textHeight
+            val gap = c.nodeRadius + 5f
+
+            // 尝试两个候选位置：正下方优先，其次正上方
+            val tryTops = floatArrayOf(
+                c.anchorY + gap,
+                c.anchorY - gap - h
+            )
+            for (top in tryTops) {
+                val left = c.anchorX - halfW
+                val right = c.anchorX + halfW
+                val bottom = top + h
+                val overlaps = placed.any { p ->
+                    left < p.right + paddingPx &&
+                        right + paddingPx > p.left &&
+                        top < p.bottom + paddingPx &&
+                        bottom + paddingPx > p.top
+                }
+                if (!overlaps) {
+                    placed += PlacedLabel(
+                        id = c.id,
+                        text = c.text,
+                        centerX = c.anchorX,
+                        baselineY = top + h * 0.82f,
+                        left = left,
+                        top = top,
+                        right = right,
+                        bottom = bottom
+                    )
+                    break
+                }
+            }
+        }
+        return placed
+    }
+}
+
+/**
+ * 神经图谱节点标签格式化器：
+ * - 按缩放级别与选中态自适应截断长度，避免长句拥挤
+ * - 识别「小标题:内容」或「小标题：内容」格式，拆分出加粗前缀 [boldPrefix] 与正文 [body]
+ */
+object GraphLabelFormatter {
+    data class FormattedLabel(
+        val boldPrefix: String?,
+        val body: String
+    ) {
+        val fullText: String get() = (boldPrefix ?: "") + body
+    }
+
+    fun format(raw: String, scale: Float, emphasized: Boolean = false): FormattedLabel {
+        val clean = raw.trim().replace(Regex("\\s+"), " ")
+        val maxLen = when {
+            emphasized -> 18
+            scale >= 1.25f -> 16
+            scale >= 0.82f -> 11
+            else -> 8
+        }
+        val clipped = if (clean.length > maxLen) clean.take(maxLen - 1) + "…" else clean
+
+        val colonIdx = clipped.indexOfFirst { it == '：' || it == ':' }
+        return if (colonIdx in 1..8 && colonIdx < clipped.lastIndex) {
+            FormattedLabel(
+                boldPrefix = clipped.substring(0, colonIdx + 1),
+                body = clipped.substring(colonIdx + 1)
+            )
+        } else {
+            FormattedLabel(boldPrefix = null, body = clipped)
+        }
     }
 }

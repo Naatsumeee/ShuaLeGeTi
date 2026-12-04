@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckBox
@@ -40,7 +41,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
@@ -51,7 +52,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -60,12 +60,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.examhelper.shua.data.db.AiPracticeSession
 import com.examhelper.shua.data.db.QuestionType
+import com.examhelper.shua.data.knowledge.AiPracticeGenerateWorker
 import com.examhelper.shua.data.knowledge.KnowledgeStyles
 import com.examhelper.shua.data.knowledge.PracticeDifficulty
 import com.examhelper.shua.data.knowledge.PracticeMode
@@ -81,7 +83,6 @@ import com.examhelper.shua.ui.theme.safeBottomPadding
 import com.examhelper.shua.ui.theme.safeTopPadding
 import com.examhelper.shua.ui.theme.serifTitle
 import com.examhelper.shua.ui.theme.shuaColors
-import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -90,7 +91,8 @@ fun AiPracticeSetupScreen(
     initialNodeIds: List<Long> = emptyList(),
     onBack: () -> Unit,
     onOpenSession: (String) -> Unit,
-    onOpenReport: (String) -> Unit
+    onOpenReport: (String) -> Unit,
+    onOpenBank: (Long) -> Unit = {}
 ) {
     val vm: AiPracticeViewModel = viewModel()
     val context = LocalContext.current
@@ -139,12 +141,13 @@ fun AiPracticeSetupScreen(
         }
     }
 
-    var questionCount by remember { mutableIntStateOf(10) }
+    var countText by remember { mutableStateOf("10") }
+    val parsedCount = countText.trim().toIntOrNull()
+    val countValid = parsedCount != null && parsedCount in AiPracticeGenerateWorker.MIN_COUNT..AiPracticeGenerateWorker.MAX_COUNT
     var selectedTypes by remember {
         mutableStateOf(setOf(QuestionType.SINGLE, QuestionType.MULTIPLE, QuestionType.JUDGE))
     }
     var difficulty by remember { mutableStateOf(PracticeDifficulty.MEDIUM) }
-    var practiceMode by remember { mutableStateOf(PracticeMode.INSTANT) }
 
     val treeRows = remember(kbNodes) { KnowledgeRepository.flattenTree(kbNodes, emptySet()) }
     val weakIds = remember(kbNodes) { KnowledgeRepository.summarizeMastery(kbNodes).weakNodeIds.toSet() }
@@ -335,23 +338,46 @@ fun AiPracticeSetupScreen(
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text("2. 题目数量", style = serifTitle(15.sp, FontWeight.Medium), modifier = Modifier.weight(1f))
-                                MonoText("$questionCount 题", color = extra.terracottaDeep)
+                                MonoText(
+                                    if (countValid) "${parsedCount} 题" else "范围 1–200",
+                                    color = if (countValid) extra.terracottaDeep else extra.sage
+                                )
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                listOf(5, 10, 15, 20, 30).forEach { n ->
+                            OutlinedTextField(
+                                value = countText,
+                                onValueChange = { raw ->
+                                    val digits = raw.filter { it.isDigit() }.take(3)
+                                    countText = digits
+                                },
+                                label = { Text("自定义出题数量（1–200）") },
+                                placeholder = { Text("输入 1 到 200 之间的整数") },
+                                singleLine = true,
+                                isError = countText.isNotEmpty() && !countValid,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                supportingText = {
+                                    Text(
+                                        if (countText.isNotEmpty() && !countValid) {
+                                            "请输入 1–200 之间的整数"
+                                        } else {
+                                            "支持自定义 1–200 题，生成后自动存入「题库 → AI出题」并可使用全部刷题模式"
+                                        },
+                                        style = MaterialTheme.typography.labelSmall
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                listOf(10, 20, 50, 100).forEach { n ->
                                     FilterChip(
-                                        selected = questionCount == n,
-                                        onClick = { questionCount = n },
-                                        label = { Text("$n") }
+                                        selected = parsedCount == n,
+                                        onClick = { countText = n.toString() },
+                                        label = { Text("$n 题") }
                                     )
                                 }
                             }
-                            Slider(
-                                value = questionCount.toFloat(),
-                                onValueChange = { questionCount = it.roundToInt().coerceIn(5, 50) },
-                                valueRange = 5f..50f,
-                                modifier = Modifier.fillMaxWidth().height(28.dp)
-                            )
 
                             Text("3. 题型选择（可多选）", style = serifTitle(15.sp, FontWeight.Medium))
                             FlowRow(
@@ -394,31 +420,23 @@ fun AiPracticeSetupScreen(
                             }
                             Text(difficulty.desc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-                            Text("5. 作答方式", style = serifTitle(15.sp, FontWeight.Medium))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                PracticeMode.entries.forEach { m ->
-                                    FilterChip(
-                                        selected = practiceMode == m,
-                                        onClick = { practiceMode = m },
-                                        label = { Text(m.label) }
-                                    )
-                                }
-                            }
-                            Text(practiceMode.desc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-                            val canSubmit = if (useKb) selectedKb != null else docUri != null
+                            val canSubmit = countValid && (if (useKb) selectedKb != null else docUri != null)
                             Button(
                                 onClick = {
                                     Haptics.tap()
+                                    val finalCount = (parsedCount ?: 10).coerceIn(
+                                        AiPracticeGenerateWorker.MIN_COUNT,
+                                        AiPracticeGenerateWorker.MAX_COUNT
+                                    )
                                     if (useKb) {
                                         selectedKb?.let { kb ->
                                             vm.startFromKnowledgeBase(
                                                 kb = kb,
                                                 selectedNodeIds = selectedNodeIds,
-                                                count = questionCount,
+                                                count = finalCount,
                                                 types = selectedTypes,
                                                 difficulty = difficulty,
-                                                mode = practiceMode
+                                                mode = PracticeMode.INSTANT
                                             ) { sid -> onOpenSession(sid) }
                                         }
                                     } else {
@@ -429,10 +447,10 @@ fun AiPracticeSetupScreen(
                                                 saveAsKb = saveDocAsKb,
                                                 styleKey = docStyleKey,
                                                 customStylePrompt = null,
-                                                count = questionCount,
+                                                count = finalCount,
                                                 types = selectedTypes,
                                                 difficulty = difficulty,
-                                                mode = practiceMode
+                                                mode = PracticeMode.INSTANT
                                             ) { sid -> onOpenSession(sid) }
                                         }
                                     }
@@ -443,7 +461,7 @@ fun AiPracticeSetupScreen(
                             ) {
                                 Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
-                                Text("生成 AI 练习题")
+                                Text("开始生成 AI 练习题")
                             }
                         }
                     }
@@ -455,7 +473,12 @@ fun AiPracticeSetupScreen(
                         PaperCard(
                             Modifier.fillMaxWidth(),
                             onClick = {
-                                if (s.status == "COMPLETED") onOpenReport(s.id) else onOpenSession(s.id)
+                                when {
+                                    s.status == "GENERATING" -> onOpenSession(s.id)
+                                    s.savedBankId != null -> onOpenBank(s.savedBankId)
+                                    s.status == "COMPLETED" -> onOpenReport(s.id)
+                                    else -> onOpenSession(s.id)
+                                }
                             }
                         ) {
                             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -468,7 +491,7 @@ fun AiPracticeSetupScreen(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     val tone = when (s.status) {
-                                        "COMPLETED" -> ChipTone.Verdant
+                                        "COMPLETED", "IN_PROGRESS" -> ChipTone.Verdant
                                         "GENERATING" -> ChipTone.Amber
                                         "FAILED", "CANCELED" -> ChipTone.Sage
                                         else -> ChipTone.Brand
@@ -477,23 +500,39 @@ fun AiPracticeSetupScreen(
                                         "COMPLETED" -> "已完成"
                                         "GENERATING" -> "生成中"
                                         "FAILED" -> "失败"
-                                        "CANCELED" -> "已取消"
-                                        else -> "进行中"
+                                        "CANCELED" -> "已停止"
+                                        else -> "已入库"
                                     }
                                     SemanticChip(statusLabel, tone)
                                 }
                                 if (s.status == "GENERATING") {
-                                    LinearProgressIndicator(Modifier.fillMaxWidth())
-                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                                    if (s.totalCount > 0 && s.generatedCount > 0) {
+                                        LinearProgressIndicator(
+                                            progress = { (s.generatedCount.toFloat() / s.totalCount).coerceIn(0f, 1f) },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    } else {
+                                        LinearProgressIndicator(Modifier.fillMaxWidth())
+                                    }
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            s.progressMessage ?: "已生成 ${s.generatedCount}/${s.totalCount} 题",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
                                         TextButton(onClick = { vm.cancelGeneration(s.id) }) { Text("停止", color = extra.sage) }
                                     }
                                 } else {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        val acc = if (s.answeredCount > 0) "${(s.correctCount * 100f / s.answeredCount).toInt()}%" else "—"
+                                        val sub = s.progressMessage?.takeIf { it.isNotBlank() }
+                                            ?: "共 ${s.totalCount} 题 · 点击进入题库刷题"
                                         Text(
-                                            "共 ${s.totalCount} 题 · 已答 ${s.answeredCount} · 正确率 $acc",
+                                            sub,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f)
                                         )
                                         TextButton(onClick = { vm.deleteSession(s.id) }) {

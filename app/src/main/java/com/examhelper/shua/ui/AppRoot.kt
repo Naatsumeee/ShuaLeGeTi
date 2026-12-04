@@ -52,6 +52,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.examhelper.shua.data.db.StudyMode
+import com.examhelper.shua.ui.bank.AiBankFolderScreen
 import com.examhelper.shua.ui.bank.BankDetailScreen
 import com.examhelper.shua.ui.bank.BankListScreen
 import com.examhelper.shua.ui.bank.ImportTextScreen
@@ -102,6 +103,7 @@ object Routes {
     const val AI_PRACTICE_SETUP = "ai_practice_setup?kbId={kbId}&nodeIds={nodeIds}"
     const val AI_PRACTICE_SESSION = "ai_practice_session/{sessionId}"
     const val AI_PRACTICE_REPORT = "ai_practice_report/{sessionId}"
+    const val AI_BANK_FOLDER = "ai_bank_folder?category={category}"
 
     fun importFile(jobId: String? = null, targetBankId: Long? = null): String {
         val query = buildList {
@@ -146,6 +148,8 @@ object Routes {
 
     fun aiPracticeSession(sessionId: String) = "ai_practice_session/$sessionId"
     fun aiPracticeReport(sessionId: String) = "ai_practice_report/$sessionId"
+    fun aiBankFolder(category: String? = null) =
+        "ai_bank_folder" + (category?.let { "?category=${Uri.encode(it)}" } ?: "")
 }
 
 private data class Tab(val route: String, val label: String, val icon: ImageVector)
@@ -339,7 +343,19 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                             onImportFile = { jobId -> navController.navigate(Routes.importFile(jobId)) },
                             onContinueAdd = { bankId -> navController.navigate(Routes.importFile(targetBankId = bankId)) },
                             onSearch = { navController.navigate(Routes.SEARCH) },
-                            onOpenKnowledge = { navController.navigate(Routes.knowledgeList()) }
+                            onOpenKnowledge = { navController.navigate(Routes.knowledgeList()) },
+                            onOpenAiFolder = { navController.navigate(Routes.aiBankFolder()) }
+                        )
+                    }
+                    composable(Routes.AI_BANK_FOLDER) { entry ->
+                        val category = entry.arguments?.getString("category")?.takeIf { it.isNotBlank() }
+                        AiBankFolderScreen(
+                            category = category,
+                            onBack = { navController.popBackStack() },
+                            onOpenCategory = { cat -> navController.navigate(Routes.aiBankFolder(cat)) },
+                            onOpenBank = { bankId -> navController.navigate(Routes.bankDetail(bankId)) },
+                            onOpenSession = { sid -> navController.navigate(Routes.aiPracticeSession(sid)) },
+                            onStartAiPractice = { kbId -> navController.navigate(Routes.aiPracticeSetup(kbId)) }
                         )
                     }
                     composable(Routes.KNOWLEDGE_TAB) {
@@ -408,6 +424,7 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                                 else navController.navigate(Routes.maintenance("edit", ids))
                             },
                             onOpenKnowledge = { bId -> navController.navigate(Routes.knowledgeList(bId)) },
+                            onOpenAiReport = { bId -> navController.navigate(Routes.aiPracticeReport("bank_$bId")) },
                             onOpenGroupChild = { childId -> navController.navigate(Routes.bankDetail(childId)) },
                             onOpenGroupAll = { navController.navigate(Routes.bankDetail(bankId, true)) }
                         )
@@ -472,7 +489,8 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                         StudyScreen(
                             bankId = bankId,
                             modeName = mode,
-                            onBack = { navController.popBackStack() }
+                            onBack = { navController.popBackStack() },
+                            onOpenAiReport = { bId -> navController.navigate(Routes.aiPracticeReport("bank_$bId")) }
                         )
                     }
                     composable(Routes.EXAM) { entry ->
@@ -495,6 +513,9 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                             // 点某一道题 → 单题详情（默认展开解析，底部按钮回报告）
                             onOpenQuestion = { qid ->
                                 navController.navigate(Routes.singleQuestion(qid, runId))
+                            },
+                            onOpenAiReport = { bId ->
+                                navController.navigate(Routes.aiPracticeReport("bank_$bId"))
                             }
                         )
                     }
@@ -558,7 +579,8 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                             initialNodeIds = nodeIds,
                             onBack = { navController.popBackStack() },
                             onOpenSession = { sid -> navController.navigate(Routes.aiPracticeSession(sid)) },
-                            onOpenReport = { sid -> navController.navigate(Routes.aiPracticeReport(sid)) }
+                            onOpenReport = { sid -> navController.navigate(Routes.aiPracticeReport(sid)) },
+                            onOpenBank = { bId -> navController.navigate(Routes.bankDetail(bId)) }
                         )
                     }
                     composable(Routes.AI_PRACTICE_SESSION) { entry ->
@@ -570,7 +592,8 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                                 navController.navigate(Routes.aiPracticeReport(finishedId)) {
                                     popUpTo(entry.destination.id) { inclusive = true }
                                 }
-                            }
+                            },
+                            onOpenBank = { bId -> navController.navigate(Routes.bankDetail(bId)) }
                         )
                     }
                     composable(Routes.AI_PRACTICE_REPORT) { entry ->

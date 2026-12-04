@@ -52,6 +52,14 @@ class BankListViewModel @JvmOverloads constructor(
         }
     }
 
+    /** 首页右键/AI 文件夹菜单：显示或隐藏在主页 */
+    fun setShowOnHome(bankId: Long, showOnHome: Boolean) {
+        viewModelScope.launch {
+            ShuaApp.instance.container.database.bankDao()
+                .setShowOnHome(bankId, showOnHome, System.currentTimeMillis())
+        }
+    }
+
     /** 长按菜单：归档 / 取消归档 */
     fun setArchived(bankId: Long, archived: Boolean) {
         viewModelScope.launch {
@@ -246,6 +254,15 @@ class BankDetailViewModel @JvmOverloads constructor(
         }
     }
 
+    private val _exportMessage = MutableStateFlow<String?>(null)
+    val exportMessage: StateFlow<String?> = _exportMessage
+    private val _pdfExporting = MutableStateFlow(false)
+    val pdfExporting: StateFlow<Boolean> = _pdfExporting
+
+    fun consumeExportMessage() {
+        _exportMessage.value = null
+    }
+
     var lastExport: String? = null
         private set
 
@@ -276,7 +293,70 @@ class BankDetailViewModel @JvmOverloads constructor(
                 } ?: error("无法写入文件")
             }.onSuccess {
                 lastExport = "导出成功（${if (includeAiGenerated) "含" else "不含"}AI答案）"
-            }.onFailure { lastExport = "导出失败：${it.message}" }
+                _exportMessage.value = lastExport
+            }.onFailure {
+                lastExport = "导出失败：${it.message}"
+                _exportMessage.value = lastExport
+            }
+        }
+    }
+
+    /** 导出整本题库为 PDF（复用错题本同一套字形安全 PDF 排版引擎） */
+    fun exportPdfTo(
+        uri: android.net.Uri,
+        bankId: Long,
+        includeAnswers: Boolean,
+        placement: com.examhelper.shua.data.model.PdfAnswerPlacement,
+        context: android.content.Context
+    ) {
+        if (_pdfExporting.value) return
+        _pdfExporting.value = true
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val bank = bankRepo.getBank(bankId) ?: error("题库不存在")
+                val questions = bankRepo.getQuestionsForCard(bank)
+                if (questions.isEmpty()) error("题库暂无可导出的题目")
+                com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(context.applicationContext)
+                val pdfQuestions = questions.map { q ->
+                    val opts = com.examhelper.shua.data.model.JsonCodec.decodeOptions(q.optionsJson)
+                        .ifEmpty { com.examhelper.shua.data.model.JsonCodec.decodeOptions(q.sharedOptionsJson) }
+                    com.examhelper.shua.data.model.PdfQuestion(
+                        id = q.id,
+                        bankId = q.bankId,
+                        chapter = q.chapter,
+                        type = q.type.name,
+                        stem = q.stem,
+                        options = opts.map { "${it.key}. ${it.text}" },
+                        answer = q.answer,
+                        analysis = q.analysis,
+                        deepSolved = !q.analysis.isNullOrBlank(),
+                        minimalSolved = !q.analysis.isNullOrBlank()
+                    )
+                }
+                val bytes = com.examhelper.shua.data.pdf.WrongBookPdfRenderer.render(
+                    title = bank.name,
+                    bankName = bank.name,
+                    export = com.examhelper.shua.data.model.WrongBookExport(
+                        source = com.examhelper.shua.data.model.PdfExportSource.UNMASTERED,
+                        questions = pdfQuestions
+                    ),
+                    options = com.examhelper.shua.data.model.PdfExportOptions(
+                        includeAnswers = includeAnswers,
+                        mode = com.examhelper.shua.data.model.PdfAnswerMode.DEEP,
+                        placement = placement
+                    ),
+                    sansFont = context.assets.open("pdf/NotoSansSC-Bold.ttf"),
+                    serifFont = context.assets.open("pdf/NotoSerifSC-Regular.ttf")
+                )
+                context.contentResolver.openOutputStream(uri)?.use { out -> out.write(bytes) }
+                    ?: error("无法写入 PDF 文件")
+            }.onSuccess {
+                _pdfExporting.value = false
+                _exportMessage.value = "题库 PDF 已导出"
+            }.onFailure {
+                _pdfExporting.value = false
+                _exportMessage.value = "PDF 导出失败：${it.message?.take(60)}"
+            }
         }
     }
 }

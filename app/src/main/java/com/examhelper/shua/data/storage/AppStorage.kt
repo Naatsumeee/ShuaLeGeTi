@@ -75,6 +75,10 @@ object AppStorage {
     fun knowledgeSourceFile(context: Context, key: String): File =
         File(importDir(context), "kb_src_$key.txt")
 
+    /** 知识库分批提炼断点续传文件（崩溃/停止后从已完成批次继续，不归零） */
+    fun knowledgeCheckpointFile(context: Context, kbId: Long): File =
+        File(importDir(context), "kb_cp_$kbId.json")
+
     /** 导入任务的逐题 JSONL（断点续跑依据：已解析分块不重复请求） */
     fun importParsedFile(context: Context, jobId: String): File =
         File(importDir(context), "parsed_$jobId.jsonl")

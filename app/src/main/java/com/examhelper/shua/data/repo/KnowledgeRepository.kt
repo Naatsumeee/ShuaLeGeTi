@@ -22,11 +22,23 @@ class KnowledgeRepository(private val db: AppDatabase) {
         val hasChildren: Boolean,
         val childCount: Int,
         val subtreeCorrect: Int,
-        val subtreeTotal: Int
+        val subtreeTotal: Int,
+        /** 是否为同父级中的最后一个兄弟（用于画树状折线 └ 与 ├） */
+        val isLastSibling: Boolean = false,
+        /** 各祖先层级是否仍有后续兄弟（用于决定左侧是否画连续竖向引导线 │） */
+        val ancestorGuides: List<Boolean> = emptyList()
     ) {
         val subtreeMasteryRate: Float?
             get() = if (subtreeTotal > 0) subtreeCorrect.toFloat() / subtreeTotal else null
     }
+
+    data class SearchResult(
+        val node: KnowledgeNode,
+        val pathTitles: List<String>,
+        val depth: Int,
+        val score: Int,
+        val matchedSnippet: String?
+    )
 
     data class MasterySummary(
         val nodeCount: Int,
@@ -275,9 +287,11 @@ class KnowledgeRepository(private val db: AppDatabase) {
 
             val out = ArrayList<TreeRow>(nodes.size)
             val visited = HashSet<Long>(nodes.size)
-            fun walk(parentId: Long?, depth: Int) {
-                childrenMap[parentId].orEmpty().forEach { node ->
-                    if (!visited.add(node.id)) return@forEach
+            fun walk(parentId: Long?, depth: Int, guides: List<Boolean>) {
+                val siblings = childrenMap[parentId].orEmpty()
+                siblings.forEachIndexed { idx, node ->
+                    if (!visited.add(node.id)) return@forEachIndexed
+                    val isLast = idx == siblings.lastIndex
                     val children = childrenMap[node.id].orEmpty()
                     val (sc, st) = subtreeStats[node.id] ?: (node.masteryCorrect to node.masteryTotal)
                     out += TreeRow(
@@ -286,15 +300,98 @@ class KnowledgeRepository(private val db: AppDatabase) {
                         hasChildren = children.isNotEmpty(),
                         childCount = children.size,
                         subtreeCorrect = sc,
-                        subtreeTotal = st
+                        subtreeTotal = st,
+                        isLastSibling = isLast,
+                        ancestorGuides = guides
                     )
                     if (children.isNotEmpty() && node.id !in collapsedIds) {
-                        walk(node.id, depth + 1)
+                        walk(node.id, depth + 1, guides + !isLast)
                     }
                 }
             }
-            walk(null, 0)
+            walk(null, 0, emptyList())
             return out
+        }
+
+        /**
+         * 知识库节点搜索：匹配标题、关键词、摘要与正文，返回所属层级路径，
+         * 按关联度（标题精确 > 标题包含 > 关键词 > 摘要 > 正文）+ 层级浅优先排序。
+         */
+        fun searchNodes(nodes: List<KnowledgeNode>, rawQuery: String): List<SearchResult> {
+            val q = rawQuery.trim().lowercase()
+            if (q.isEmpty() || nodes.isEmpty()) return emptyList()
+            val byId = nodes.associateBy { it.id }
+
+            fun pathAndDepth(node: KnowledgeNode): Pair<List<String>, Int> {
+                val chain = ArrayList<String>()
+                var cur: KnowledgeNode? = node
+                val seen = HashSet<Long>()
+                while (cur != null && seen.add(cur.id)) {
+                    chain.add(cur.title)
+                    cur = cur.parentId?.let { byId[it] }
+                }
+                chain.reverse()
+                return chain to (chain.size - 1).coerceAtLeast(0)
+            }
+
+            fun extractSnippet(text: String): String {
+                val idx = text.lowercase().indexOf(q)
+                if (idx < 0) return text.take(70)
+                val start = (idx - 18).coerceAtLeast(0)
+                val end = (idx + q.length + 42).coerceAtMost(text.length)
+                val prefix = if (start > 0) "…" else ""
+                val suffix = if (end < text.length) "…" else ""
+                return prefix + text.substring(start, end).replace('\n', ' ').trim() + suffix
+            }
+
+            return nodes.mapNotNull { node ->
+                val titleLower = node.title.lowercase()
+                val keywords = JsonCodec.decodeStringList(node.keywordsJson)
+                val summary = node.summary.orEmpty()
+                val content = node.contentMarkdown
+
+                var score = 0
+                var snippet: String? = null
+                when {
+                    titleLower == q -> score += 200
+                    titleLower.startsWith(q) -> score += 120
+                    titleLower.contains(q) -> score += 90
+                }
+                if (keywords.any { it.lowercase() == q }) score += 50
+                else if (keywords.any { it.lowercase().contains(q) }) score += 35
+
+                if (summary.lowercase().contains(q)) {
+                    score += 25
+                    snippet = extractSnippet(summary)
+                }
+                if (content.lowercase().contains(q)) {
+                    score += 15
+                    if (snippet == null) snippet = extractSnippet(content)
+                }
+
+                if (score == 0) return@mapNotNull null
+                val (path, depth) = pathAndDepth(node)
+                // 浅层节点略微加权，同时最终排序以 score 降序为主、depth 升序为次
+                SearchResult(
+                    node = node,
+                    pathTitles = path,
+                    depth = depth,
+                    score = score,
+                    matchedSnippet = snippet ?: summary.takeIf { it.isNotBlank() }?.take(60)
+                )
+            }.sortedWith(
+                compareByDescending<SearchResult> { it.score }
+                    .thenBy { it.depth }
+                    .thenBy { it.node.orderIndex }
+            )
+        }
+
+        /** 计算默认折叠集合（用于大知识库默认仅展开前 maxExpandedDepth 层，保持阅读与渲染轻快） */
+        fun defaultCollapsedIds(nodes: List<KnowledgeNode>, maxExpandedDepth: Int = 1): Set<Long> {
+            val rows = flattenTree(nodes, emptySet())
+            return rows.filter { it.hasChildren && it.depth >= maxExpandedDepth }
+                .map { it.node.id }
+                .toSet()
         }
 
         /** 给定任意选中节点 ID 集合，递归收集包含其自身及所有后代节点 ID */

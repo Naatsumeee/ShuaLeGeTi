@@ -50,6 +50,16 @@ class AiPracticeRepository(private val db: AppDatabase) {
     suspend fun getSession(sessionId: String): AiPracticeSession? = practiceDao.getSession(sessionId)
     suspend fun questionsOf(sessionId: String): List<AiPracticeQuestion> = practiceDao.questionsOf(sessionId)
 
+    /** 基于独立 AI 题库与正常做题/测试产生的 AttemptRecord 实时聚合知识点掌握数据报告 */
+    suspend fun buildReportForBank(bankId: Long): PracticeReport? {
+        val bank = bankDao.getById(bankId) ?: return null
+        val questions = questionDao.getByBank(bankId)
+        val attempts = db.recordDao().attemptsByBank(bankId)
+        val kbNodes = bank.aiKbId?.let { knowledgeDao.nodesOf(it) }.orEmpty()
+        val linkedSession = practiceDao.getSessionBySavedBankId(bankId)
+        return buildBankReport(bank, questions, attempts, kbNodes, linkedSession)
+    }
+
     suspend fun deleteSession(sessionId: String) {
         db.withTransaction {
             practiceDao.deleteQuestionsBySession(sessionId)
@@ -275,6 +285,59 @@ class AiPracticeRepository(private val db: AppDatabase) {
                 weakNodeIds = weakNodeIds,
                 wrongQuestions = questions.filter { it.correct == false }
             )
+        }
+
+        /** 纯函数：基于普通题库题目与 AttemptRecord 聚合知识点掌握数据报告 */
+        fun buildBankReport(
+            bank: QuestionBank,
+            questions: List<Question>,
+            attempts: List<com.examhelper.shua.data.db.AttemptRecord>,
+            kbNodes: List<KnowledgeNode>,
+            linkedSession: AiPracticeSession? = null
+        ): PracticeReport {
+            val latestByQ = attempts.groupBy { it.questionId }.mapValues { (_, rows) ->
+                rows.maxWith(compareBy<com.examhelper.shua.data.db.AttemptRecord> { it.answeredAt }.thenBy { it.id })
+            }
+            val syntheticSession = linkedSession?.copy(
+                kbId = bank.aiKbId ?: linkedSession.kbId,
+                kbName = bank.aiCategory ?: linkedSession.kbName,
+                title = bank.name,
+                savedBankId = bank.id,
+                totalCount = questions.size
+            ) ?: AiPracticeSession(
+                id = "bank_${bank.id}",
+                kbId = bank.aiKbId,
+                kbName = bank.aiCategory ?: bank.name,
+                title = bank.name,
+                status = "COMPLETED",
+                totalCount = questions.size,
+                savedBankId = bank.id,
+                createdAt = bank.createdAt
+            )
+            val mapped = questions.mapIndexed { idx, q ->
+                val latest = latestByQ[q.id]
+                val tags = JsonCodec.decodeStringList(q.knowledgeTagsJson)
+                    .ifEmpty { listOfNotNull(q.chapter?.takeIf { it.isNotBlank() }) }
+                AiPracticeQuestion(
+                    id = q.id,
+                    sessionId = syntheticSession.id,
+                    orderIndex = idx,
+                    type = q.type,
+                    subtype = q.subtype,
+                    stem = q.stem,
+                    optionsJson = q.optionsJson,
+                    answer = q.answer.orEmpty(),
+                    analysis = q.analysis.orEmpty(),
+                    difficulty = syntheticSession.difficulty,
+                    knowledgeNodeIdsJson = q.knowledgeNodeIdsJson,
+                    knowledgeTagsJson = JsonCodec.encodeStringList(tags),
+                    userAnswer = latest?.userAnswer,
+                    correct = latest?.takeIf { it.correctKnown }?.correct,
+                    durationMs = latest?.durationMs ?: 0L,
+                    answeredAt = latest?.answeredAt
+                )
+            }
+            return buildReport(syntheticSession, mapped, kbNodes)
         }
     }
 }

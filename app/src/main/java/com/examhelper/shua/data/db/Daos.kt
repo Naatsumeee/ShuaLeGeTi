@@ -29,6 +29,12 @@ interface BankDao {
     @Query("UPDATE banks SET archived = :archived, updatedAt = :now WHERE id = :id")
     suspend fun setArchived(id: Long, archived: Boolean, now: Long)
 
+    @Query("UPDATE banks SET showOnHome = :showOnHome, updatedAt = :now WHERE id = :id")
+    suspend fun setShowOnHome(id: Long, showOnHome: Boolean, now: Long)
+
+    @Query("UPDATE banks SET aiKbId = :kbId, updatedAt = :now WHERE id = :id")
+    suspend fun setAiKbId(id: Long, kbId: Long?, now: Long)
+
     @Query("UPDATE banks SET groupId = :groupId, updatedAt = :now WHERE id = :id")
     suspend fun setGroup(id: Long, groupId: Long?, now: Long)
 
@@ -142,6 +148,9 @@ interface QuestionDao {
 
     @Query("UPDATE questions SET askChatJson = :json WHERE id = :questionId")
     suspend fun updateAskChat(questionId: Long, json: String?)
+
+    @Query("UPDATE questions SET knowledgeNodeIdsJson = :json WHERE id = :questionId")
+    suspend fun updateKnowledgeNodeIds(questionId: Long, json: String?)
 
     @Query("DELETE FROM questions WHERE bankId = :bankId")
     suspend fun deleteByBank(bankId: Long)
@@ -290,6 +299,9 @@ interface RecordDao {
     // 筛选用：已作答/做错/收藏/已斩 的题目集合
     @Query("SELECT DISTINCT questionId FROM attempt_records WHERE bankId = :bankId")
     suspend fun answeredIds(bankId: Long): List<Long>
+
+    @Query("SELECT * FROM attempt_records WHERE bankId = :bankId ORDER BY answeredAt ASC, id ASC")
+    suspend fun attemptsByBank(bankId: Long): List<AttemptRecord>
 
     /** 题库组筛选用：一次取出多个子题库的已作答题目 */
     @Query("SELECT DISTINCT questionId FROM attempt_records WHERE bankId IN (:bankIds)")
@@ -766,6 +778,12 @@ interface AiPracticeDao {
 
     @Query("SELECT * FROM ai_practice_sessions WHERE id = :id")
     suspend fun getSession(id: String): AiPracticeSession?
+
+    @Query("SELECT * FROM ai_practice_sessions WHERE savedBankId = :bankId ORDER BY createdAt DESC LIMIT 1")
+    suspend fun getSessionBySavedBankId(bankId: Long): AiPracticeSession?
+
+    @Query("DELETE FROM ai_practice_sessions WHERE savedBankId = :bankId")
+    suspend fun deleteSessionsBySavedBankId(bankId: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSession(session: AiPracticeSession)

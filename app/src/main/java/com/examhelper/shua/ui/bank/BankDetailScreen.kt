@@ -26,8 +26,11 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -74,6 +77,7 @@ fun BankDetailScreen(
     onGenerate: (List<Long>) -> Unit,
     onEdit: (List<Long>) -> Unit,
     onOpenKnowledge: (Long) -> Unit = {},
+    onOpenAiReport: (Long) -> Unit = {},
     onOpenGroupChild: (Long) -> Unit = {},
     onOpenGroupAll: () -> Unit = {}
 ) {
@@ -85,17 +89,35 @@ fun BankDetailScreen(
     val context = LocalContext.current
     var pendingIncludeAi by remember { mutableStateOf(true) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var showPdfExportDialog by remember { mutableStateOf(false) }
+    var pdfIncludeAnswers by remember { mutableStateOf(true) }
+    var pdfPlacement by remember { mutableStateOf(com.examhelper.shua.data.model.PdfAnswerPlacement.AFTER_EACH) }
     var exportStats by remember { mutableStateOf<BankDetailViewModel.ExportStats?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var groupChildren by remember { mutableStateOf<List<com.examhelper.shua.data.db.QuestionBank>>(emptyList()) }
+    val exportMsg by vm.exportMessage.collectAsState()
+    val pdfExporting by vm.pdfExporting.collectAsState()
+    val snackbar = remember { SnackbarHostState() }
     val settings by remember { ShuaApp.instance.container.settings.settings }
         .collectAsState(initial = AppSettings())
     val extra = shuaColors
+
+    LaunchedEffect(exportMsg) {
+        val m = exportMsg ?: return@LaunchedEffect
+        snackbar.showSnackbar(m)
+        vm.consumeExportMessage()
+    }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) vm.exportTo(uri, bankId, pendingIncludeAi, context)
+    }
+
+    val exportPdfLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        if (uri != null) vm.exportPdfTo(uri, bankId, pdfIncludeAnswers, pdfPlacement, context)
     }
 
     LaunchedEffect(bankId) {
@@ -107,7 +129,8 @@ fun BankDetailScreen(
         noAnalysis = vm.countNoAnalysis(bankId)
     }
 
-    Column(Modifier.fillMaxSize().safeTopPadding().safeBottomPadding(minBottom = 6.dp)) {
+    Box(Modifier.fillMaxSize().safeTopPadding().safeBottomPadding(minBottom = 6.dp)) {
+    Column(Modifier.fillMaxSize()) {
         CompactTopBar(title = if (allGroup) "全题库组" else bank?.name ?: "题库", onBack = onBack)
 
         LazyColumn(
@@ -218,7 +241,15 @@ fun BankDetailScreen(
                 item {
                     PaperCard(Modifier.fillMaxWidth()) {
                         Column {
-                            if (!b.isGroup) {
+                            if (!b.isGroup && b.aiCategory != null) {
+                                ActionRow(
+                                    title = "知识点掌握数据报告",
+                                    subtitle = "查看各知识点正确率、薄弱点排行并一键针对薄弱点再出题",
+                                    onClick = { onOpenAiReport(bankId) }
+                                )
+                                Divider()
+                            }
+                            if (!b.isGroup && b.aiCategory == null) {
                                 ActionRow(
                                     title = "提炼为知识库 · 神经图谱 / AI 出题",
                                     subtitle = "按自定义风格提炼树状知识点与关联图谱，并针对薄弱点出题",
@@ -244,6 +275,20 @@ fun BankDetailScreen(
                                     "批量分章或逐题编辑"
                                 },
                                 onClick = { onEdit(if (b.isGroup) groupChildren.map { it.id } else listOf(bankId)) }
+                            )
+                            Divider()
+                            ActionRow(
+                                title = if (pdfExporting) "正在导出 PDF…" else "导出为 PDF",
+                                subtitle = if (b.isGroup && !allGroup) {
+                                    "请进入下方子题库导出"
+                                } else {
+                                    "支持仅题目 / 题后解析 / 文末解析，可打印复习"
+                                },
+                                onClick = {
+                                    if (!b.isGroup && !pdfExporting) {
+                                        showPdfExportDialog = true
+                                    }
+                                }
                             )
                             Divider()
                             ActionRow(
@@ -285,6 +330,64 @@ fun BankDetailScreen(
                 }
             }
         }
+    }
+    SnackbarHost(
+        hostState = snackbar,
+        modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp)
+    )
+    }
+
+    if (showPdfExportDialog) {
+        AlertDialog(
+            onDismissRequest = { showPdfExportDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("导出为 PDF", style = serifTitle(18.sp, FontWeight.Medium)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("包含答案与解析", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                if (pdfIncludeAnswers) "导出题目并附带参考答案及解析" else "仅导出题目，适合打印自测",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = pdfIncludeAnswers,
+                            onCheckedChange = { pdfIncludeAnswers = it },
+                            colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary)
+                        )
+                    }
+                    if (pdfIncludeAnswers) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = pdfPlacement == com.examhelper.shua.data.model.PdfAnswerPlacement.AFTER_EACH,
+                                onClick = { pdfPlacement = com.examhelper.shua.data.model.PdfAnswerPlacement.AFTER_EACH },
+                                label = { Text("题后解析") },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = pdfPlacement == com.examhelper.shua.data.model.PdfAnswerPlacement.AT_END,
+                                onClick = { pdfPlacement = com.examhelper.shua.data.model.PdfAnswerPlacement.AT_END },
+                                label = { Text("文末集中解析") },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showPdfExportDialog = false
+                    val name = bank?.name ?: "题库"
+                    val prefix = if (bank?.aiCategory != null) "AI出题" else "导出题库"
+                    exportPdfLauncher.launch(com.examhelper.shua.data.pdf.PdfExportNaming.fileName(name, prefix = prefix))
+                }) { Text("选择位置并导出") }
+            },
+            dismissButton = { TextButton(onClick = { showPdfExportDialog = false }) { Text("取消") } }
+        )
     }
 
     if (showExportDialog) {

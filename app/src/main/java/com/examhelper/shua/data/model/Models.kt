@@ -69,6 +69,9 @@ data class ShuaBankFile(
     val note: String? = null,
     val sortOrder: Int = 0,
     val mergedFrom: List<Long> = emptyList(),
+    val aiCategory: String? = null,
+    val aiKbId: Long? = null,
+    val showOnHome: Boolean = false,
     val name: String,
     val sourceFileName: String? = null,
     val exportedAt: Long,
@@ -112,7 +115,9 @@ data class ShuaQuestionJson(
     val agreement: String? = null,
     val dissent: List<DissentEntry> = emptyList(),
     val askChat: List<ChatTurn> = emptyList(),
-    val notes: List<QuestionNote> = emptyList()
+    val notes: List<QuestionNote> = emptyList(),
+    val knowledgeNodeIds: List<Long> = emptyList(),
+    val knowledgeTags: List<String> = emptyList()
 )
 
 /** 后台解析 JSONL 行 DTO：带分块索引用于恢复全局顺序 */

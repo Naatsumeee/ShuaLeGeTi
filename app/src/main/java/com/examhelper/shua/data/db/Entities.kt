@@ -60,7 +60,13 @@ data class QuestionBank(
     /** 合并撤销：记录合并前的子题库 id（JSON 数组）；null = 不是合并题库 */
     val mergedFromJson: String? = null,
     /** 合并撤销用的完整快照（原题库元数据 + 每题原 bankId/order） */
-    val mergeSnapshotJson: String? = null
+    val mergeSnapshotJson: String? = null,
+    /** 非空表示 AI 智能出题生成的独立题库，值即「AI出题」下的二级知识库文件夹名 */
+    val aiCategory: String? = null,
+    /** AI 出题关联的知识库 ID（临时文档出题时为 null） */
+    val aiKbId: Long? = null,
+    /** AI 出题库是否在题库主页顶层同时显示（默认仅在「AI出题」文件夹内） */
+    val showOnHome: Boolean = false
 )
 
 /** 题目。选项/分歧等复杂字段以 JSON 字符串存储，由仓库层编解码。 */
@@ -109,7 +115,11 @@ data class Question(
     val createdAt: Long = System.currentTimeMillis(),
     val askChatJson: String? = null,
     /** 用户手写笔记 JSON 数组：[{"id":"...","content":"...","createdAt":123}] */
-    val notesJson: String? = null
+    val notesJson: String? = null,
+    /** 关联的知识库节点 ID 列表 JSON（AI 出题绑定知识点，用于正常做题自动回写掌握度） */
+    val knowledgeNodeIdsJson: String? = null,
+    /** 关联的知识点名称标签 JSON（用于知识点掌握度报告聚合） */
+    val knowledgeTagsJson: String? = null
 )
 
 /** 各模式学习进度（随机巩固的乱序队列持久化在此） */
@@ -424,7 +434,15 @@ data class AiPracticeSession(
     /** 若已转存为正式题库，记录目标 bankId */
     val savedBankId: Long? = null,
     val createdAt: Long = System.currentTimeMillis(),
-    val completedAt: Long? = null
+    val completedAt: Long? = null,
+    /** 后台生成阶段说明（如"正在生成第 2/5 批…"） */
+    val progressMessage: String? = null,
+    /** 当前已实时落库的题目数 */
+    val generatedCount: Int = 0,
+    /** 已完成批次数 */
+    val batchDone: Int = 0,
+    /** 计划总批次数 */
+    val batchTotal: Int = 0
 )
 
 /** AI 定制出题生成的单道练习题 */

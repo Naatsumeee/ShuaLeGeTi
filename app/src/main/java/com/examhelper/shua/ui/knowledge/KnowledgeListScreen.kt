@@ -7,7 +7,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,22 +22,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -54,6 +55,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -97,7 +99,7 @@ fun KnowledgeListScreen(
     val snackbar = remember { SnackbarHostState() }
     val extra = shuaColors
 
-    var showCreate by remember(initialBankId) { mutableStateOf(initialBankId != null) }
+    var showCreate by rememberSaveable(initialBankId) { mutableStateOf(initialBankId != null) }
     var deletingKb by remember { mutableStateOf<KnowledgeBase?>(null) }
 
     LaunchedEffect(message) {
@@ -198,6 +200,7 @@ fun KnowledgeListScreen(
                             kb = kb,
                             onClick = { onOpenKb(kb.id) },
                             onPractice = { onOpenPracticeSetup(kb.id) },
+                            onResume = { vm.resumeBuild(kb) },
                             onCancel = { vm.cancelBuild(kb.id) },
                             onDelete = { deletingKb = kb }
                         )
@@ -259,12 +262,13 @@ private fun KnowledgeBaseCard(
     kb: KnowledgeBase,
     onClick: () -> Unit,
     onPractice: () -> Unit,
+    onResume: () -> Unit,
     onCancel: () -> Unit,
     onDelete: () -> Unit
 ) {
     val extra = shuaColors
     val building = kb.status == "BUILDING"
-    val failed = kb.status == "FAILED"
+    val interrupted = kb.status == "FAILED" || kb.status == "CANCELED"
     PaperCard(
         Modifier.fillMaxWidth(),
         onClick = onClick
@@ -278,37 +282,24 @@ private fun KnowledgeBaseCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        SemanticChip(
-                            if (kb.sourceBankId != null) "题库提炼" else "文档建库",
-                            if (kb.sourceBankId != null) ChipTone.Brand else ChipTone.Amber
-                        )
-                        SemanticChip(KnowledgeStyles.displayLabel(kb.styleKey, kb.customStylePrompt), ChipTone.Neutral)
-                    }
+                    Text(
+                        "${if (kb.sourceBankId != null) "题库提炼" else "文档建库"} · ${KnowledgeStyles.displayLabel(kb.styleKey, kb.customStylePrompt)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
                 MonoText("${kb.nodeCount} 节点", color = extra.terracottaDeep)
             }
 
-            if (kb.description.isNotBlank()) {
-                Text(
-                    kb.description,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
             if (building) {
                 val p = if (kb.buildTotal > 0) (kb.buildProgress.toFloat() / kb.buildTotal).coerceIn(0f, 1f) else null
-                if (p != null) {
-                    LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
-                } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
+                if (p != null) LinearProgressIndicator(progress = { p }, modifier = Modifier.fillMaxWidth())
+                else LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        kb.buildMessage ?: "提炼中…",
+                        kb.buildMessage ?: "并发提炼中…",
                         style = MaterialTheme.typography.labelSmall,
                         color = extra.terracotta,
                         modifier = Modifier.weight(1f)
@@ -316,16 +307,16 @@ private fun KnowledgeBaseCard(
                     TextButton(onClick = onCancel) { Text("停止", color = extra.sage) }
                 }
             } else {
-                if (failed && !kb.buildMessage.isNullOrBlank()) {
+                if (interrupted && !kb.buildMessage.isNullOrBlank()) {
                     Text(
-                        "提炼中断：${kb.buildMessage}",
+                        kb.buildMessage,
                         style = MaterialTheme.typography.labelSmall,
-                        color = extra.sage
+                        color = if (kb.status == "FAILED") extra.sage else extra.amber
                     )
                 }
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.End,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     TextButton(onClick = onDelete) {
@@ -334,17 +325,109 @@ private fun KnowledgeBaseCard(
                         Text("删除", color = MaterialTheme.colorScheme.outline)
                     }
                     Spacer(Modifier.weight(1f))
-                    OutlinedButton(
-                        onClick = onPractice,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) {
-                        Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
-                        Spacer(Modifier.width(4.dp))
-                        Text("AI出题", style = MaterialTheme.typography.labelMedium)
+                    if (interrupted) {
+                        Button(
+                            onClick = onResume,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(3.dp))
+                            Text("继续提炼", style = MaterialTheme.typography.labelMedium)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onPractice,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("AI出题", style = MaterialTheme.typography.labelMedium)
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+/** 风格多选下拉选择器（新建与切换风格重生成共用） */
+@Composable
+internal fun MultiStyleDropdownSelector(
+    selectedKeys: Set<String>,
+    onToggleKey: (String) -> Unit,
+    customPrompt: String,
+    modifier: Modifier = Modifier
+) {
+    val extra = shuaColors
+    var open by remember { mutableStateOf(false) }
+    val summary = KnowledgeStyles.displayLabel(KnowledgeStyles.encodeStyleKeys(selectedKeys), customPrompt)
+
+    Box(modifier.fillMaxWidth()) {
+        Row(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f))
+                .border(1.dp, extra.creamLine, RoundedCornerShape(12.dp))
+                .clickable { open = true }
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    summary,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    "已选 ${selectedKeys.size} 种预设风格（可多选组合）",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            Icon(Icons.Filled.ExpandMore, contentDescription = "展开风格菜单", tint = extra.terracotta)
+        }
+
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            modifier = Modifier.fillMaxWidth(0.76f)
+        ) {
+            KnowledgeStyles.PRESETS.forEach { spec ->
+                val checked = spec.key in selectedKeys
+                DropdownMenuItem(
+                    text = {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Icon(
+                                if (checked) Icons.Filled.CheckBox else Icons.Filled.CheckBoxOutlineBlank,
+                                contentDescription = null,
+                                modifier = Modifier.size(19.dp),
+                                tint = if (checked) extra.terracotta else MaterialTheme.colorScheme.outline
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(spec.label, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                                Text(spec.subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    },
+                    onClick = { onToggleKey(spec.key) }
+                )
+            }
+            DropdownMenuItem(
+                text = {
+                    Text(
+                        "完成选择",
+                        color = extra.terracottaDeep,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                onClick = { open = false }
+            )
         }
     }
 }
@@ -373,8 +456,9 @@ internal fun CreateKnowledgeDialog(
     var kbName by remember(selectedBank) {
         mutableStateOf(selectedBank?.let { "${it.name} · 知识库" } ?: "")
     }
-    var selectedStyleKey by remember { mutableStateOf(KnowledgeStyles.PRESETS.first().key) }
+    var selectedStyleKeys by remember { mutableStateOf(setOf(KnowledgeStyles.PRESETS.first().key)) }
     var customPrompt by remember { mutableStateOf("") }
+    var presetMenuOpen by remember { mutableStateOf(false) }
     var presetName by remember { mutableStateOf("") }
     var showSavePreset by remember { mutableStateOf(false) }
 
@@ -390,172 +474,206 @@ internal fun CreateKnowledgeDialog(
 
     Dialog(onDismissRequest = onDismiss) {
         PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
-            Column(
-                Modifier
-                    .verticalScroll(rememberScrollState())
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
+            Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("新建知识库", style = serifTitle(18.sp, FontWeight.Medium), modifier = Modifier.weight(1f))
                     Icon(Icons.Filled.Close, contentDescription = "关闭", modifier = Modifier.clickable(onClick = onDismiss))
                 }
 
-                // 来源切换
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(
-                        selected = fromBank,
-                        onClick = { fromBank = true },
-                        label = { Text("从已有题库提炼") },
-                        enabled = banks.isNotEmpty()
-                    )
-                    FilterChip(
-                        selected = !fromBank,
-                        onClick = { fromBank = false },
-                        label = { Text("上传文档建库") }
-                    )
-                }
-
-                if (fromBank) {
-                    Box {
+                Column(
+                    Modifier
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    // 1. 来源选择（清晰分段条）
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("1. 选择内容来源", style = MaterialTheme.typography.labelLarge, color = extra.terracottaDeep)
                         Row(
                             Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(12.dp))
-                                .border(1.dp, extra.creamLine, RoundedCornerShape(12.dp))
-                                .clickable { bankMenuOpen = true }
-                                .padding(horizontal = 12.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(
-                                selectedBank?.let { "${it.name}（${it.questionCount} 题）" } ?: "请选择源题库",
-                                style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text("切换", style = MaterialTheme.typography.labelMedium, color = extra.terracotta)
+                            listOf(true to "从已有题库提炼", false to "上传文档建库").forEach { (isB, label) ->
+                                val on = fromBank == isB
+                                val enabled = !isB || banks.isNotEmpty()
+                                Box(
+                                    Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (on) MaterialTheme.colorScheme.surface else Color.Transparent)
+                                        .clickable(enabled = enabled) { fromBank = isB }
+                                        .padding(vertical = 8.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        label,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (!enabled) MaterialTheme.colorScheme.outline else if (on) extra.terracottaDeep else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
                         }
-                        DropdownMenu(expanded = bankMenuOpen, onDismissRequest = { bankMenuOpen = false }) {
-                            banks.forEach { b ->
-                                DropdownMenuItem(
-                                    text = { Text("${b.name}（${b.questionCount} 题）") },
-                                    onClick = {
-                                        selectedBank = b
-                                        kbName = "${b.name} · 知识库"
-                                        bankMenuOpen = false
+
+                        if (fromBank) {
+                            Box {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.32f))
+                                        .border(1.dp, extra.creamLine, RoundedCornerShape(12.dp))
+                                        .clickable { bankMenuOpen = true }
+                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        selectedBank?.let { "${it.name}（${it.questionCount} 题）" } ?: "点击选择源题库",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Icon(Icons.Filled.ExpandMore, contentDescription = null, tint = extra.terracotta)
+                                }
+                                DropdownMenu(expanded = bankMenuOpen, onDismissRequest = { bankMenuOpen = false }) {
+                                    banks.forEach { b ->
+                                        DropdownMenuItem(
+                                            text = { Text("${b.name}（${b.questionCount} 题）") },
+                                            onClick = {
+                                                selectedBank = b
+                                                kbName = "${b.name} · 知识库"
+                                                bankMenuOpen = false
+                                            }
+                                        )
                                     }
+                                }
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = { filePicker.launch(arrayOf("*/*")) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    if (pickedName.isBlank()) "选择 docx / PDF / 图片 / md / txt" else "已选：$pickedName",
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
                     }
-                } else {
-                    OutlinedButton(
-                        onClick = { filePicker.launch(arrayOf("*/*")) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Filled.Description, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(if (pickedName.isBlank()) "选择 docx / PDF / 图片 / md / txt" else "已选：$pickedName", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                }
 
-                OutlinedTextField(
-                    value = kbName,
-                    onValueChange = { kbName = it },
-                    label = { Text("知识库名称") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                Text("知识库风格", style = serifTitle(14.sp, FontWeight.Medium))
-                Row(
-                    Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    KnowledgeStyles.PRESETS.forEach { spec ->
-                        FilterChip(
-                            selected = selectedStyleKey == spec.key,
-                            onClick = { selectedStyleKey = spec.key },
-                            label = { Text(spec.label) }
+                    // 2. 名称
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("2. 知识库名称", style = MaterialTheme.typography.labelLarge, color = extra.terracottaDeep)
+                        OutlinedTextField(
+                            value = kbName,
+                            onValueChange = { kbName = it },
+                            placeholder = { Text("例如：内科学期末复习知识库") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
                         )
                     }
-                    FilterChip(
-                        selected = selectedStyleKey == KnowledgeStyles.CUSTOM_KEY,
-                        onClick = { selectedStyleKey = KnowledgeStyles.CUSTOM_KEY },
-                        label = { Text("纯自定义") }
-                    )
-                }
 
-                KnowledgeStyles.findPreset(selectedStyleKey)?.let {
-                    Text(it.subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-
-                if (presets.isNotEmpty()) {
-                    Text("我的风格模板", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Row(
-                        Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        presets.forEach { p ->
-                            FilterChip(
-                                selected = customPrompt == p.prompt,
-                                onClick = { customPrompt = p.prompt },
-                                label = { Text(p.name) },
-                                trailingIcon = {
-                                    Icon(
-                                        Icons.Filled.Close,
-                                        contentDescription = "删除模板",
-                                        modifier = Modifier.size(14.dp).clickable { onDeletePreset(p.id) }
+                    // 3. 风格多选下拉 + 自定义指令
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("3. 知识库风格", style = MaterialTheme.typography.labelLarge, color = extra.terracottaDeep, modifier = Modifier.weight(1f))
+                            if (presets.isNotEmpty()) {
+                                Box {
+                                    Text(
+                                        "选用模板(${presets.size})",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = extra.terracotta,
+                                        modifier = Modifier.clickable { presetMenuOpen = true }
                                     )
+                                    DropdownMenu(expanded = presetMenuOpen, onDismissRequest = { presetMenuOpen = false }) {
+                                        presets.forEach { p ->
+                                            DropdownMenuItem(
+                                                text = {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Text(p.name, modifier = Modifier.weight(1f))
+                                                        Icon(
+                                                            Icons.Filled.Delete,
+                                                            contentDescription = "删除模板",
+                                                            modifier = Modifier.size(16.dp).clickable { onDeletePreset(p.id) },
+                                                            tint = MaterialTheme.colorScheme.outline
+                                                        )
+                                                    }
+                                                },
+                                                onClick = {
+                                                    customPrompt = p.prompt
+                                                    presetMenuOpen = false
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
-                            )
+                            }
+                        }
+
+                        MultiStyleDropdownSelector(
+                            selectedKeys = selectedStyleKeys,
+                            onToggleKey = { k ->
+                                selectedStyleKeys = if (k in selectedStyleKeys) selectedStyleKeys - k else selectedStyleKeys + k
+                            },
+                            customPrompt = customPrompt
+                        )
+
+                        OutlinedTextField(
+                            value = customPrompt,
+                            onValueChange = { customPrompt = it },
+                            label = { Text("自定义风格补充说明（可选）") },
+                            placeholder = { Text("例如：重点标出鉴别诊断表和数值口诀") },
+                            minLines = 2,
+                            maxLines = 4,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (customPrompt.isNotBlank()) {
+                            if (!showSavePreset) {
+                                TextButton(onClick = { showSavePreset = true }, contentPadding = PaddingValues(0.dp)) {
+                                    Text("存为我的常用模板")
+                                }
+                            } else {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = presetName,
+                                        onValueChange = { presetName = it },
+                                        label = { Text("模板名") },
+                                        singleLine = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Button(onClick = {
+                                        onSavePreset(presetName, customPrompt)
+                                        presetName = ""
+                                        showSavePreset = false
+                                    }) { Text("保存") }
+                                }
+                            }
                         }
                     }
                 }
 
-                OutlinedTextField(
-                    value = customPrompt,
-                    onValueChange = { customPrompt = it },
-                    label = { Text("自定义风格补充说明（可选）") },
-                    placeholder = { Text("例如：用临床思维树梳理，每个重点标出易混对比和口诀") },
-                    minLines = 2,
-                    maxLines = 4,
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (customPrompt.isNotBlank()) {
-                    if (!showSavePreset) {
-                        TextButton(onClick = { showSavePreset = true }) {
-                            Text("将当前指令保存为常用模板")
-                        }
-                    } else {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = presetName,
-                                onValueChange = { presetName = it },
-                                label = { Text("模板名") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Button(onClick = {
-                                onSavePreset(presetName, customPrompt)
-                                presetName = ""
-                                showSavePreset = false
-                            }) { Text("存模板") }
-                        }
-                    }
-                }
-
-                val canStart = if (fromBank) selectedBank != null else pickedUri != null
+                val canStart = (if (fromBank) selectedBank != null else pickedUri != null) &&
+                    (selectedStyleKeys.isNotEmpty() || customPrompt.isNotBlank())
+                val encodedStyle = KnowledgeStyles.encodeStyleKeys(selectedStyleKeys)
                 Button(
                     onClick = {
                         if (fromBank) {
                             selectedBank?.let { b ->
-                                onCreateFromBank(b, kbName, selectedStyleKey, customPrompt.ifBlank { null })
+                                onCreateFromBank(b, kbName, encodedStyle, customPrompt.ifBlank { null })
                             }
                         } else {
                             pickedUri?.let { uri ->
-                                onCreateFromDoc(uri, pickedName, kbName, selectedStyleKey, customPrompt.ifBlank { null })
+                                onCreateFromDoc(uri, pickedName, kbName, encodedStyle, customPrompt.ifBlank { null })
                             }
                         }
                     },
@@ -563,7 +681,7 @@ internal fun CreateKnowledgeDialog(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Text("开始 AI 提炼知识库")
+                    Text("开始并发 AI 提炼")
                 }
             }
         }

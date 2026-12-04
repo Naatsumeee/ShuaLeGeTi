@@ -22,7 +22,6 @@ import com.examhelper.shua.data.db.Question
 import com.examhelper.shua.data.ingest.DocumentIngestor
 import com.examhelper.shua.data.llm.AiUsageCategory
 import com.examhelper.shua.data.llm.AiUsageContext
-import com.examhelper.shua.data.llm.LlmClient
 import com.examhelper.shua.data.llm.LlmException
 import com.examhelper.shua.data.llm.Prompts
 import com.examhelper.shua.data.llm.ReasoningEffort
@@ -33,7 +32,6 @@ import com.examhelper.shua.data.parse.ChunkPlanner
 import com.examhelper.shua.data.settings.OcrEngine
 import com.examhelper.shua.data.storage.AppStorage
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -42,13 +40,21 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.serialization.Serializable
+import java.io.File
 import java.util.UUID
+
+@Serializable
+internal data class KnowledgeBuildCheckpoint(
+    val doneBatchKeys: List<String> = emptyList(),
+    val chapterRootIds: Map<String, Long> = emptyMap()
+)
 
 /**
  * 后台知识库提炼 Worker：
- * 1. 支持从已有题库按章节分批提炼（同一章节自动挂在同一根章节点下，避免重复章节点）；
- * 2. 支持从外部文档（docx / PDF / OCR / md / txt）按文本分块提炼；
- * 3. 首块 warm-up 命中前缀缓存后，按并发池跑其余批次，最后补抽跨章概念神经连线。
+ * - 多批次并发（最高 8 路，≤4 批直接并发，>4 批首块预热后全速并发）
+ * - 按总规模动态约束每批合并节点数，防止超大题库碎片爆炸
+ * - 逐批落盘断点侧车文件，意外崩溃或手动停止后可从断点无缝继续，不归零
  */
 class KnowledgeBuildWorker(
     appContext: Context,
@@ -66,13 +72,21 @@ class KnowledgeBuildWorker(
 
         fun uniqueName(kbId: Long) = "kb_build_$kbId"
 
+        /** 根据总批数估算每批建议生成的合并节点上限，从源头控制大规模题库的图谱密度 */
+        internal fun recommendedNodeCap(totalBatches: Int): Int = when {
+            totalBatches >= 18 -> 3
+            totalBatches >= 10 -> 4
+            totalBatches >= 5 -> 5
+            else -> 7
+        }
+
         fun enqueue(
             context: Context,
             kbId: Long,
             sourceUri: String? = null,
             rawTextPath: String? = null,
             rebuild: Boolean = false,
-            concurrency: Int = 3
+            concurrency: Int = 4
         ) {
             val req = OneTimeWorkRequestBuilder<KnowledgeBuildWorker>()
                 .setInputData(
@@ -81,7 +95,7 @@ class KnowledgeBuildWorker(
                         KEY_SOURCE_URI to sourceUri,
                         KEY_RAW_TEXT_PATH to rawTextPath,
                         KEY_REBUILD to rebuild,
-                        KEY_CONCURRENCY to concurrency.coerceIn(1, 4)
+                        KEY_CONCURRENCY to concurrency.coerceIn(1, 8)
                     )
                 )
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
@@ -92,6 +106,48 @@ class KnowledgeBuildWorker(
 
         fun cancel(context: Context, kbId: Long) {
             WorkManager.getInstance(context).cancelUniqueWork(uniqueName(kbId))
+        }
+
+        /** 进程崩溃重启自愈：若库里停在 BUILDING 但 WorkManager 已无活任务，标记中断以便继续提炼 */
+        fun reconcileStaleBuilds(context: Context) {
+            val app = context.applicationContext
+            val dao = (app as? ShuaApp)?.container?.database?.knowledgeDao() ?: return
+            val wm = WorkManager.getInstance(app)
+            runCatching {
+                val bases = kotlinx.coroutines.runBlocking { dao.allBases() }
+                bases.filter { it.status == "BUILDING" }.forEach { kb ->
+                    val alive = runCatching {
+                        wm.getWorkInfosForUniqueWork(uniqueName(kb.id)).get().any { !it.state.isFinished }
+                    }.getOrDefault(false)
+                    if (!alive) {
+                        val cp = loadCheckpointFile(AppStorage.knowledgeCheckpointFile(app, kb.id))
+                        val done = maxOf(kb.buildProgress, cp.doneBatchKeys.size)
+                        kotlinx.coroutines.runBlocking {
+                            dao.updateBase(
+                                kb.copy(
+                                    status = "CANCELED",
+                                    buildProgress = done,
+                                    buildMessage = if (kb.buildTotal > 0) "提炼曾中断（已完成 $done/${kb.buildTotal}），点「继续提炼」接着跑"
+                                    else "上次提炼意外中断，点「继续提炼」重新开始",
+                                    updatedAt = System.currentTimeMillis()
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        internal fun loadCheckpointFile(file: File): KnowledgeBuildCheckpoint =
+            runCatching {
+                if (!file.exists()) KnowledgeBuildCheckpoint()
+                else JsonCodec.json.decodeFromString(KnowledgeBuildCheckpoint.serializer(), file.readText(Charsets.UTF_8))
+            }.getOrDefault(KnowledgeBuildCheckpoint())
+
+        internal fun saveCheckpointFile(file: File, cp: KnowledgeBuildCheckpoint) {
+            runCatching {
+                file.writeText(JsonCodec.json.encodeToString(KnowledgeBuildCheckpoint.serializer(), cp), Charsets.UTF_8)
+            }
         }
     }
 
@@ -106,7 +162,8 @@ class KnowledgeBuildWorker(
         val kbRepo = container.knowledgeRepo
         val kb = dao.getBase(kbId) ?: return Result.failure()
         val rebuild = inputData.getBoolean(KEY_REBUILD, false)
-        val concurrency = inputData.getInt(KEY_CONCURRENCY, 3).coerceIn(1, 4)
+        val concurrency = inputData.getInt(KEY_CONCURRENCY, 4).coerceIn(1, 8)
+        val cpFile = AppStorage.knowledgeCheckpointFile(applicationContext, kbId)
 
         try {
             runCatching { setForeground(foregroundInfo("准备提炼「${kb.name}」…", 0, 0)) }
@@ -115,44 +172,53 @@ class KnowledgeBuildWorker(
 
             if (rebuild) {
                 kbRepo.clearContentForRebuild(kbId)
+                runCatching { cpFile.delete() }
             }
 
             val styleInstruction = KnowledgeStyles.buildStyleInstruction(kb.styleKey, kb.customStylePrompt)
             val taskId = "kb_${kbId}_${UUID.randomUUID()}"
 
             if (kb.sourceBankId != null) {
-                buildFromBank(kb, provider, styleInstruction, concurrency, taskId)
+                buildFromBank(kb, provider, styleInstruction, concurrency, taskId, cpFile)
             } else {
-                buildFromDocument(kb, provider, styleInstruction, concurrency, taskId)
+                buildFromDocument(kb, provider, styleInstruction, concurrency, taskId, cpFile)
             }
 
-            // 全部节点入库后，补抽跨批/跨章横向神经连线
+            ensureNotCanceled(kbId)
+
             val allNodes = dao.nodesOf(kbId)
             if (allNodes.size in 4..140) {
-                updateProgress(kbId, kb.buildTotal.coerceAtLeast(1), kb.buildTotal.coerceAtLeast(1), "正在建立知识点关联网络…")
+                val cur = dao.getBase(kbId) ?: kb
+                updateProgress(kbId, cur.buildTotal.coerceAtLeast(1), cur.buildTotal.coerceAtLeast(1), "正在建立知识点关联网络…")
                 runCatching { extractCrossLinks(kbId, provider, taskId) }
             }
 
+            runCatching { cpFile.delete() }
             val finalNodes = dao.nodesOf(kbId)
             val finalKb = dao.getBase(kbId) ?: kb
-            dao.updateBase(
-                finalKb.copy(
-                    status = "READY",
-                    nodeCount = finalNodes.size,
-                    buildProgress = finalKb.buildTotal.coerceAtLeast(1),
-                    buildTotal = finalKb.buildTotal.coerceAtLeast(1),
-                    buildMessage = "提炼完成：${finalNodes.size} 个知识点",
-                    updatedAt = System.currentTimeMillis()
+            if (finalKb.status != "CANCELED") {
+                dao.updateBase(
+                    finalKb.copy(
+                        status = "READY",
+                        nodeCount = finalNodes.size,
+                        buildProgress = finalKb.buildTotal.coerceAtLeast(1),
+                        buildTotal = finalKb.buildTotal.coerceAtLeast(1),
+                        buildMessage = "提炼完成：${finalNodes.size} 个知识点",
+                        updatedAt = System.currentTimeMillis()
+                    )
                 )
-            )
-            notifyDone(kb.name, finalNodes.size)
+                notifyDone(kb.name, finalNodes.size)
+            }
             return Result.success()
         } catch (e: CancellationException) {
+            val cp = loadCheckpointFile(cpFile)
             dao.getBase(kbId)?.let { cur ->
+                val done = maxOf(cur.buildProgress, cp.doneBatchKeys.size)
                 dao.updateBase(
                     cur.copy(
                         status = "CANCELED",
-                        buildMessage = "已取消提炼",
+                        buildProgress = done,
+                        buildMessage = if (cur.buildTotal > 0) "已停止（已完成 $done/${cur.buildTotal}，可随时继续）" else "已停止提炼",
                         updatedAt = System.currentTimeMillis()
                     )
                 )
@@ -168,45 +234,52 @@ class KnowledgeBuildWorker(
         provider: LlmProvider,
         styleInstruction: String,
         concurrency: Int,
-        taskId: String
+        taskId: String,
+        cpFile: File
     ) {
         val bankId = kb.sourceBankId ?: return
         val questions = container.database.questionDao().getByBank(bankId)
         if (questions.isEmpty()) error("源题库暂无题目，无法建立知识库")
 
-        // 按章节保序分批（每批最多 24 题）
         val chapterGroups = linkedMapOf<String, MutableList<Question>>()
         questions.forEach { q ->
             val ch = q.chapter?.trim()?.takeIf { it.isNotEmpty() } ?: "综合考点"
             chapterGroups.getOrPut(ch) { mutableListOf() }.add(q)
         }
 
-        data class BankBatch(val chapter: String, val partIndex: Int, val items: List<Question>)
+        data class BankBatch(val key: String, val chapter: String, val items: List<Question>)
         val batches = mutableListOf<BankBatch>()
         chapterGroups.forEach { (chapter, list) ->
-            val chunks = list.chunked(24)
-            chunks.forEachIndexed { idx, sub ->
-                batches += BankBatch(chapter, idx, sub)
+            list.chunked(30).forEachIndexed { idx, sub ->
+                batches += BankBatch(key = "b_${chapter.hashCode()}_$idx", chapter = chapter, items = sub)
             }
         }
 
         val total = batches.size
-        updateProgress(kb.id, 0, total, "正在提炼 0/$total 批…")
+        val nodeCap = recommendedNodeCap(total)
+        val checkpoint = loadCheckpointFile(cpFile)
+        val doneKeys = checkpoint.doneBatchKeys.toMutableSet()
+        val chapterRootIds = checkpoint.chapterRootIds.toMutableMap()
+        val pending = batches.filter { it.key !in doneKeys }
 
-        val chapterRootIds = HashMap<String, Long>()
-        var done = 0
-        var successBatches = 0
+        var done = doneKeys.size
+        var successBatches = doneKeys.size
         var lastError: String? = null
+        updateProgress(kb.id, done, total, "正在并发提炼 $done/$total 批（$concurrency 路）…")
+
+        if (pending.isEmpty()) return
 
         suspend fun processOne(batch: BankBatch) {
-            val prompt = buildBankBatchPrompt(kb.name, batch.chapter, batch.items, styleInstruction)
-            val parsed = callWithRetry(provider, prompt, taskId)
+            ensureNotCanceled(kb.id)
+            val prompt = buildBankBatchPrompt(kb.name, batch.chapter, batch.items, styleInstruction, nodeCap)
+            val parsed = callWithRetry(provider, prompt, taskId, kb.id)
+            ensureNotCanceled(kb.id)
             writeLock.withLock {
-                // 若某章节被拆成多批，保证挂在同一个章根节点下
+                ensureNotCanceled(kb.id)
                 val existingRootId = chapterRootIds[batch.chapter]
                 val targetParentId = if (existingRootId != null) {
                     existingRootId
-                } else if (chapterGroups[batch.chapter]?.size.let { (it ?: 0) > 24 }) {
+                } else if ((chapterGroups[batch.chapter]?.size ?: 0) > 30) {
                     val rootBatch = KnowledgeJsonParser.ParsedKnowledgeBatch(
                         nodes = listOf(
                             KnowledgeJsonParser.NodeDraft(
@@ -228,37 +301,35 @@ class KnowledgeBuildWorker(
                 } else null
 
                 container.knowledgeRepo.insertBatch(kb.id, targetParentId, parsed)
+                doneKeys += batch.key
                 successBatches++
-                done++
-                updateProgress(kb.id, done, total, "正在提炼 $done/$total 批…")
-                runCatching { setForeground(foregroundInfo("正在提炼 $done/$total 批…", done, total)) }
+                done = doneKeys.size
+                saveCheckpointFile(cpFile, KnowledgeBuildCheckpoint(doneKeys.toList(), chapterRootIds.toMap()))
+                updateProgress(kb.id, done, total, "已完成 $done/$total 批（$concurrency 路并发）…")
+                runCatching { setForeground(foregroundInfo("已完成 $done/$total 批…", done, total)) }
             }
         }
 
-        // Warm-up 第一批（利于命中前缀缓存）
-        runCatching { processOne(batches.first()) }.onFailure {
-            if (it is CancellationException) throw it
-            lastError = it.message
-            writeLock.withLock {
-                done++
-                updateProgress(kb.id, done, total, "正在提炼 $done/$total 批…")
+        // ≤4 批直接全速并发；>4 批先跑 1 批预热前缀缓存再全速并发
+        val toRunParallel = if (pending.size <= 4) {
+            pending
+        } else {
+            runCatching { processOne(pending.first()) }.onFailure {
+                if (it is CancellationException) throw it
+                lastError = it.message
             }
+            pending.drop(1)
         }
 
-        val remaining = batches.drop(1)
-        if (remaining.isNotEmpty()) {
+        if (toRunParallel.isNotEmpty()) {
             val sem = Semaphore(concurrency)
             coroutineScope {
-                remaining.map { b ->
+                toRunParallel.map { b ->
                     launch {
                         sem.withPermit {
                             runCatching { processOne(b) }.onFailure {
                                 if (it is CancellationException) throw it
                                 lastError = it.message
-                                writeLock.withLock {
-                                    done++
-                                    updateProgress(kb.id, done, total, "正在提炼 $done/$total 批…")
-                                }
                             }
                         }
                     }
@@ -276,12 +347,14 @@ class KnowledgeBuildWorker(
         provider: LlmProvider,
         styleInstruction: String,
         concurrency: Int,
-        taskId: String
+        taskId: String,
+        cpFile: File
     ) {
         val cachedPath = inputData.getString(KEY_RAW_TEXT_PATH)?.takeIf { it.isNotBlank() }
+        val defaultCache = AppStorage.knowledgeSourceFile(applicationContext, kb.id.toString())
         val text = when {
-            cachedPath != null && java.io.File(cachedPath).exists() ->
-                java.io.File(cachedPath).readText(Charsets.UTF_8)
+            cachedPath != null && File(cachedPath).exists() -> File(cachedPath).readText(Charsets.UTF_8)
+            defaultCache.exists() -> defaultCache.readText(Charsets.UTF_8)
             else -> {
                 val uriStr = inputData.getString(KEY_SOURCE_URI)?.takeIf { it.isNotBlank() }
                     ?: error("缺少源文档内容，请重新选择文件")
@@ -298,71 +371,81 @@ class KnowledgeBuildWorker(
                     updateProgress(kb.id, p.current, p.total, p.message)
                     runCatching { setForeground(foregroundInfo(p.message, p.current, p.total)) }
                 }
-                // 缓存提取文本以便后续切换风格重生成直接复用，不再重复 OCR
-                runCatching {
-                    AppStorage.knowledgeSourceFile(applicationContext, kb.id.toString())
-                        .writeText(extracted, Charsets.UTF_8)
-                }
+                runCatching { defaultCache.writeText(extracted, Charsets.UTF_8) }
                 extracted
             }
         }
 
         if (text.isBlank()) error("文档未提取到有效文字内容")
-        val chunks = ChunkPlanner.plan(text, 4200, overlapLines = 6)
+        val chunks = ChunkPlanner.plan(text, 4800, overlapLines = 6)
         if (chunks.isEmpty()) error("文档分块为空")
 
         val total = chunks.size
-        updateProgress(kb.id, 0, total, "正在提炼 0/$total 段…")
+        val nodeCap = recommendedNodeCap(total)
+        val checkpoint = loadCheckpointFile(cpFile)
+        val doneKeys = checkpoint.doneBatchKeys.toMutableSet()
+        val pending = chunks.mapIndexed { idx, ch -> "d_$idx" to (idx to ch) }.filter { it.first !in doneKeys }
 
-        var done = 0
-        var successChunks = 0
+        var done = doneKeys.size
+        var successChunks = doneKeys.size
         var lastError: String? = null
+        updateProgress(kb.id, done, total, "正在并发提炼 $done/$total 段（$concurrency 路）…")
 
-        suspend fun processChunk(idx: Int, chunkText: String, section: String?) {
-            val prompt = buildDocChunkPrompt(kb.name, idx + 1, total, section, chunkText, styleInstruction)
-            val parsed = callWithRetry(provider, prompt, taskId)
+        if (pending.isEmpty()) return
+
+        suspend fun processChunk(key: String, idx: Int, chunkText: String, section: String?) {
+            ensureNotCanceled(kb.id)
+            val prompt = buildDocChunkPrompt(kb.name, idx + 1, total, section, chunkText, styleInstruction, nodeCap)
+            val parsed = callWithRetry(provider, prompt, taskId, kb.id)
+            ensureNotCanceled(kb.id)
             writeLock.withLock {
+                ensureNotCanceled(kb.id)
                 container.knowledgeRepo.insertBatch(kb.id, null, parsed)
+                doneKeys += key
                 successChunks++
-                done++
-                updateProgress(kb.id, done, total, "正在提炼 $done/$total 段…")
-                runCatching { setForeground(foregroundInfo("正在提炼 $done/$total 段…", done, total)) }
+                done = doneKeys.size
+                saveCheckpointFile(cpFile, KnowledgeBuildCheckpoint(doneKeys.toList()))
+                updateProgress(kb.id, done, total, "已完成 $done/$total 段（$concurrency 路并发）…")
+                runCatching { setForeground(foregroundInfo("已完成 $done/$total 段…", done, total)) }
             }
         }
 
-        runCatching { processChunk(0, chunks.first().text, chunks.first().section) }.onFailure {
-            if (it is CancellationException) throw it
-            lastError = it.message
-            writeLock.withLock {
-                done++
-                updateProgress(kb.id, done, total, "正在提炼 $done/$total 段…")
+        val toRunParallel = if (pending.size <= 4) {
+            pending
+        } else {
+            val first = pending.first()
+            runCatching { processChunk(first.first, first.second.first, first.second.second.text, first.second.second.section) }.onFailure {
+                if (it is CancellationException) throw it
+                lastError = it.message
             }
+            pending.drop(1)
         }
 
-        val rest = chunks.drop(1)
-        if (rest.isNotEmpty()) {
+        if (toRunParallel.isNotEmpty()) {
             val sem = Semaphore(concurrency)
             coroutineScope {
-                rest.forEachIndexed { offset, chunk ->
+                toRunParallel.map { (key, pair) ->
                     launch {
                         sem.withPermit {
-                            runCatching { processChunk(offset + 1, chunk.text, chunk.section) }.onFailure {
+                            runCatching { processChunk(key, pair.first, pair.second.text, pair.second.section) }.onFailure {
                                 if (it is CancellationException) throw it
                                 lastError = it.message
-                                writeLock.withLock {
-                                    done++
-                                    updateProgress(kb.id, done, total, "正在提炼 $done/$total 段…")
-                                }
                             }
                         }
                     }
-                }
+                }.forEach { it.join() }
             }
         }
 
         if (successChunks == 0) {
             error(lastError ?: "文档知识提炼全部失败")
         }
+    }
+
+    private suspend fun ensureNotCanceled(kbId: Long) {
+        if (isStopped) throw CancellationException("Worker stopped")
+        val status = container.database.knowledgeDao().getBase(kbId)?.status
+        if (status == "CANCELED") throw CancellationException("User canceled")
     }
 
     private suspend fun extractCrossLinks(kbId: Long, provider: LlmProvider, taskId: String) {
@@ -389,12 +472,14 @@ class KnowledgeBuildWorker(
     private suspend fun callWithRetry(
         provider: LlmProvider,
         userPrompt: String,
-        taskId: String
+        taskId: String,
+        kbId: Long
     ): KnowledgeJsonParser.ParsedKnowledgeBatch {
         val delays = longArrayOf(0L, 1200L, 2600L)
         var lastErr: Throwable? = null
         for (wait in delays) {
             if (wait > 0L) delay(wait)
+            ensureNotCanceled(kbId)
             try {
                 val res = container.llmClient.chatWithUsage(
                     provider = provider,
@@ -421,24 +506,26 @@ class KnowledgeBuildWorker(
         kbName: String,
         chapter: String,
         items: List<Question>,
-        styleInstruction: String
+        styleInstruction: String,
+        nodeCap: Int
     ): String {
         val sb = StringBuilder()
         sb.appendLine("知识库名称：$kbName")
         sb.appendLine("当前章节：$chapter")
+        sb.appendLine("节点规模控制：本批请高度合并同类考点，输出总节点数控制在 2~$nodeCap 个（宁精勿碎）。")
         sb.appendLine(styleInstruction)
         sb.appendLine()
-        sb.appendLine("请基于以下题目提炼本章节的结构化知识点（注意合并同考点题目、保留公式与易错点）：")
+        sb.appendLine("请基于以下题目提炼本章节的结构化知识点：")
         items.forEach { q ->
             sb.appendLine("- 题目ID=${q.id} [${q.type.name}${q.subtype?.let { "/$it" } ?: ""}]")
-            if (!q.sharedStem.isNullOrBlank()) sb.appendLine("  共用材料：${q.sharedStem.take(220)}")
+            if (!q.sharedStem.isNullOrBlank()) sb.appendLine("  共用材料：${q.sharedStem.take(180)}")
             sb.appendLine("  题干：${q.stem}")
             val opts = JsonCodec.decodeOptions(q.optionsJson)
             if (opts.isNotEmpty()) {
                 sb.appendLine("  选项：${opts.joinToString(" | ") { "${it.key}.${it.text}" }}")
             }
             if (!q.answer.isNullOrBlank()) sb.appendLine("  答案：${q.answer}")
-            if (!q.analysis.isNullOrBlank()) sb.appendLine("  原解析：${q.analysis.take(260)}")
+            if (!q.analysis.isNullOrBlank()) sb.appendLine("  原解析：${q.analysis.take(200)}")
         }
         return sb.toString()
     }
@@ -449,13 +536,15 @@ class KnowledgeBuildWorker(
         totalChunks: Int,
         section: String?,
         chunkText: String,
-        styleInstruction: String
+        styleInstruction: String,
+        nodeCap: Int
     ): String = buildString {
         appendLine("知识库名称：$kbName（第 $chunkIndex/$totalChunks 段）")
         if (!section.isNullOrBlank()) appendLine("所属章节上下文：$section")
+        appendLine("节点规模控制：本段请高度浓缩合并，输出总节点数控制在 2~$nodeCap 个（宁精勿碎）。")
         appendLine(styleInstruction)
         appendLine()
-        appendLine("请把以下学习资料提炼为树状知识点（如果包含多个并列概念，请建立合适的父章节与子知识点并标出概念关联边）：")
+        appendLine("请把以下学习资料提炼为树状知识点并标出概念关联边：")
         appendLine(chunkText)
     }
 
@@ -467,6 +556,7 @@ class KnowledgeBuildWorker(
     private suspend fun updateProgress(kbId: Long, done: Int, total: Int, msg: String) {
         val dao = container.database.knowledgeDao()
         dao.getBase(kbId)?.let { cur ->
+            if (cur.status == "CANCELED") return
             dao.updateBase(
                 cur.copy(
                     status = "BUILDING",
@@ -482,13 +572,15 @@ class KnowledgeBuildWorker(
     private suspend fun fail(kbId: Long, message: String): Result {
         val dao = container.database.knowledgeDao()
         dao.getBase(kbId)?.let { cur ->
-            dao.updateBase(
-                cur.copy(
-                    status = "FAILED",
-                    buildMessage = message.take(180),
-                    updatedAt = System.currentTimeMillis()
+            if (cur.status != "CANCELED") {
+                dao.updateBase(
+                    cur.copy(
+                        status = "FAILED",
+                        buildMessage = message.take(180),
+                        updatedAt = System.currentTimeMillis()
+                    )
                 )
-            )
+            }
         }
         return Result.failure()
     }

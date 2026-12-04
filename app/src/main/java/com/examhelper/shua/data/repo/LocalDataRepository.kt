@@ -194,7 +194,10 @@ class LocalDataRepository(
                             isGroup = bankFile.isGroup,
                             accentColor = bankFile.accentColor,
                             note = bankFile.note,
-                            sortOrder = if (bankFile.sortOrder != 0) bankFile.sortOrder else idx
+                            sortOrder = if (bankFile.sortOrder != 0) bankFile.sortOrder else idx,
+                            aiCategory = bankFile.aiCategory,
+                            aiKbId = bankFile.aiKbId,
+                            showOnHome = bankFile.showOnHome
                         )
                     )
                     bankFile.bankId?.let { oldBankIdToNew[it] = newBankId }
@@ -250,7 +253,9 @@ class LocalDataRepository(
                             dissentJson = q.dissent.takeIf { it.isNotEmpty() }?.let(JsonCodec::encodeDissent),
                             createdAt = now,
                             askChatJson = q.askChat.takeIf { it.isNotEmpty() }?.let(JsonCodec::encodeChat),
-                            notesJson = JsonCodec.encodeNotes(q.notes)
+                            notesJson = JsonCodec.encodeNotes(q.notes),
+                            knowledgeNodeIdsJson = q.knowledgeNodeIds.takeIf { it.isNotEmpty() }?.let(JsonCodec::encodeIdList),
+                            knowledgeTagsJson = JsonCodec.encodeStringList(q.knowledgeTags)
                         )
                     }
                     val newIds = questionDao.insertAll(entities)
@@ -367,7 +372,27 @@ class LocalDataRepository(
                 }
 
                 archive.knowledge?.let { kObj ->
-                    restoreKnowledgeBundle(kObj, oldBankIdToNew, oldQuestionIdToNew, now)
+                    val (oldKbIdToNew, oldNodeIdToNew) = restoreKnowledgeBundle(kObj, oldBankIdToNew, oldQuestionIdToNew, now)
+                    // 回填 AI 出题库的 aiKbId 与题目的 knowledgeNodeIdsJson 新 ID 映射
+                    insertedBanks.forEach { (bankFile, newBankId) ->
+                        val oldKb = bankFile.aiKbId
+                        if (oldKb != null) {
+                            bankDao.setAiKbId(newBankId, oldKbIdToNew[oldKb], now)
+                        }
+                        if (!bankFile.isGroup && bankFile.questions.any { it.knowledgeNodeIds.isNotEmpty() }) {
+                            val qs = questionDao.getByBank(newBankId)
+                            qs.forEach { q ->
+                                val oldIds = JsonCodec.decodeIdList(q.knowledgeNodeIdsJson)
+                                if (oldIds.isNotEmpty()) {
+                                    val mapped = oldIds.mapNotNull { oldNodeIdToNew[it] }
+                                    questionDao.updateKnowledgeNodeIds(
+                                        q.id,
+                                        mapped.takeIf { it.isNotEmpty() }?.let(JsonCodec::encodeIdList)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
 
                 ExportSummary(
@@ -626,7 +651,7 @@ class LocalDataRepository(
         oldBankIdToNew: Map<Long, Long>,
         oldQuestionIdToNew: Map<Long, Pair<Long, Long>>,
         now: Long
-    ) {
+    ): Pair<Map<Long, Long>, Map<Long, Long>> {
         val oldKbIdToNew = HashMap<Long, Long>()
         kObj["bases"]?.jsonArray.orEmpty().forEach { el ->
             val obj = runCatching { el.jsonObject }.getOrNull() ?: return@forEach
@@ -772,6 +797,7 @@ class LocalDataRepository(
         if (practiceQuestions.isNotEmpty()) {
             practiceQuestions.chunked(500).forEach { aiPracticeDao.insertQuestions(it) }
         }
+        return oldKbIdToNew to oldNodeIdToNew
     }
 
     /** 建议的导出文件名 */

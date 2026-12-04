@@ -1,5 +1,7 @@
 package com.examhelper.shua.ui.practice
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Hub
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -79,17 +82,30 @@ fun AiPracticeReportScreen(
     onOpenGraph: (Long, List<Long>) -> Unit
 ) {
     val vm: AiPracticeViewModel = viewModel()
+    val context = androidx.compose.ui.platform.LocalContext.current
     val extra = shuaColors
     val banks by vm.banks.collectAsState()
     val message by vm.message.collectAsState()
     val snackbar = remember { SnackbarHostState() }
 
     var report by remember { mutableStateOf<AiPracticeRepository.PracticeReport?>(null) }
+    var reportQuestions by remember { mutableStateOf<List<AiPracticeQuestion>>(emptyList()) }
     var wrongOnlyFilter by remember { mutableStateOf(false) }
     var showExportDialog by remember { mutableStateOf(false) }
+    var showPdfDialog by remember { mutableStateOf(false) }
+    var pdfIncludeAnswers by remember { mutableStateOf(true) }
+    var pdfPlacement by remember { mutableStateOf(com.examhelper.shua.data.model.PdfAnswerPlacement.AFTER_EACH) }
+
+    val exportPdfLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        val bid = report?.session?.savedBankId ?: return@rememberLauncherForActivityResult
+        if (uri != null) vm.exportBankToPdf(context, uri, bid, pdfIncludeAnswers, pdfPlacement)
+    }
 
     LaunchedEffect(sessionId) {
         report = vm.loadReport(sessionId)
+        reportQuestions = vm.loadReportQuestions(sessionId)
     }
 
     LaunchedEffect(message) {
@@ -108,15 +124,7 @@ fun AiPracticeReportScreen(
                     CircularProgressIndicator()
                 }
             } else {
-                val questionsToShow = if (wrongOnlyFilter) rep.wrongQuestions else {
-                    remember(rep) { rep.wrongQuestions } // placeholder replaced below
-                    emptyList()
-                }
-                var allQuestions by remember(sessionId) { mutableStateOf<List<AiPracticeQuestion>>(emptyList()) }
-                LaunchedEffect(sessionId) {
-                    allQuestions = vm.observeQuestions(sessionId).let { emptyList() }
-                }
-                val liveQuestions by remember(sessionId) { vm.observeQuestions(sessionId) }.collectAsState(initial = emptyList())
+                val liveQuestions = reportQuestions
                 val displayList = if (wrongOnlyFilter) liveQuestions.filter { it.correct == false } else liveQuestions
 
                 LazyColumn(
@@ -175,14 +183,26 @@ fun AiPracticeReportScreen(
                                     }
                                 }
 
-                                OutlinedButton(
-                                    onClick = { showExportDialog = true },
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("转存为正式题库（全部或仅错题）")
+                                if (rep.session.savedBankId != null) {
+                                    OutlinedButton(
+                                        onClick = { showPdfDialog = true },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Icon(Icons.Filled.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("导出为 PDF（题目 / 答案解析）")
+                                    }
+                                } else {
+                                    OutlinedButton(
+                                        onClick = { showExportDialog = true },
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Save, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(6.dp))
+                                        Text("转存为正式题库（全部或仅错题）")
+                                    }
                                 }
                             }
                         }
@@ -325,6 +345,58 @@ fun AiPracticeReportScreen(
                 showExportDialog = false
                 vm.exportToBank(sessionId, wrongOnly, targetBankId, newName)
             }
+        )
+    }
+
+    if (showPdfDialog && report != null) {
+        AlertDialog(
+            onDismissRequest = { showPdfDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("导出为 PDF", style = serifTitle(18.sp, FontWeight.Medium)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("包含答案与解析", style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                if (pdfIncludeAnswers) "导出题目并附带参考答案及解析" else "仅导出题目，适合打印自测",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = pdfIncludeAnswers,
+                            onCheckedChange = { pdfIncludeAnswers = it },
+                            colors = SwitchDefaults.colors(checkedTrackColor = MaterialTheme.colorScheme.primary)
+                        )
+                    }
+                    if (pdfIncludeAnswers) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(
+                                selected = pdfPlacement == com.examhelper.shua.data.model.PdfAnswerPlacement.AFTER_EACH,
+                                onClick = { pdfPlacement = com.examhelper.shua.data.model.PdfAnswerPlacement.AFTER_EACH },
+                                label = { Text("题后解析") },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = pdfPlacement == com.examhelper.shua.data.model.PdfAnswerPlacement.AT_END,
+                                onClick = { pdfPlacement = com.examhelper.shua.data.model.PdfAnswerPlacement.AT_END },
+                                label = { Text("文末集中解析") },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    showPdfDialog = false
+                    val name = report!!.session.title
+                    exportPdfLauncher.launch(com.examhelper.shua.data.pdf.PdfExportNaming.fileName(name, prefix = "AI出题"))
+                }) { Text("选择位置并导出") }
+            },
+            dismissButton = { TextButton(onClick = { showPdfDialog = false }) { Text("取消") } }
         )
     }
 }

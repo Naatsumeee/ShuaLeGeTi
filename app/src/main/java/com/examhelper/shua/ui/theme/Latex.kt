@@ -152,6 +152,229 @@ object Latex {
     // 行内：压平成 AnnotatedString
     // ------------------------------------------------------------------
 
+    /** PDF / 纯逻辑层行内数学片段（带字号缩放与基线偏移比例，不依赖 Compose） */
+    internal data class FlatSpan(
+        val text: String,
+        val scriptOffset: Float = 0f,
+        val scale: Float = 1f
+    )
+
+    internal sealed interface TextPiece {
+        data class Inline(val text: String) : TextPiece
+        data class Display(val math: String) : TextPiece
+    }
+
+    internal fun symbolText(name: String): String = symbol(name)
+
+    internal fun parseNodes(source: String): List<Node> =
+        parseSeq(Cursor(normalizeSource(source)), stopAtBrace = false, stopAtEnvEnd = null)
+
+    internal fun splitTextAndMath(source: String, allowDisplay: Boolean = true): List<TextPiece> =
+        splitSegments(source, allowDisplay).map { seg ->
+            when (seg) {
+                is Seg.Plain -> TextPiece.Inline(seg.text)
+                is Seg.Display -> TextPiece.Display(seg.math)
+            }
+        }
+
+    /** 将一段纯 LaTeX 源码压平为带上下标偏移信息的 FlatSpan 列表，供 PDF 行内混排使用。 */
+    internal fun flattenToSpans(source: String): List<FlatSpan> {
+        val out = mutableListOf<FlatSpan>()
+        emitFlatSpans(Cursor(source), offset = 0f, scale = 1f, out = out)
+        return out
+    }
+
+    /** 将含行内 `$...$` / `\(...\)`（及零散裸 LaTeX 命令）的混排文本转为 FlatSpan 列表。 */
+    internal fun parseInlineMixed(raw: String): List<FlatSpan> {
+        val text = normalizeSource(raw).replace("$$", "$")
+        val out = mutableListOf<FlatSpan>()
+        var i = 0
+        val plainBuf = StringBuilder()
+
+        fun flushPlain() {
+            if (plainBuf.isNotEmpty()) {
+                val chunk = convertBareLatexCommands(plainBuf.toString())
+                if (chunk.isNotEmpty()) out += FlatSpan(chunk)
+                plainBuf.setLength(0)
+            }
+        }
+
+        while (i < text.length) {
+            val ch = text[i]
+            if (ch == '\\' && i + 1 < text.length && text[i + 1] == '$') {
+                plainBuf.append('$')
+                i += 2
+                continue
+            }
+            if (ch != '$') {
+                plainBuf.append(ch)
+                i++
+                continue
+            }
+            val close = text.indexOf('$', i + 1)
+            if (close < 0) {
+                plainBuf.append(text.substring(i))
+                break
+            }
+            flushPlain()
+            val math = text.substring(i + 1, close)
+            if (math.isNotBlank()) {
+                out += flattenToSpans(math)
+            }
+            i = close + 1
+        }
+        flushPlain()
+        return out
+    }
+
+    private val bareLatexCmdRe = Regex("""\\([A-Za-z]+)""")
+
+    private fun convertBareLatexCommands(s: String): String {
+        if ('\\' !in s) return s
+        // 先处理裸露的 \frac{a}{b} 与 \sqrt{x}，再替换常见符号命令
+        var cur = s
+        if ("\\frac" in cur || "\\dfrac" in cur || "\\tfrac" in cur || "\\sqrt" in cur || "\\text{" in cur) {
+            cur = cur
+                .replace(Regex("""\\[dt]?frac\{([^{}]+)\}\{([^{}]+)\}""")) { m ->
+                    "${wrapOperand(plain(m.groupValues[1], false))}/${wrapOperand(plain(m.groupValues[2], false))}"
+                }
+                .replace(Regex("""\\sqrt\{([^{}]+)\}""")) { m ->
+                    val inner = plain(m.groupValues[1], false)
+                    if (inner.length > 1) "√($inner)" else "√$inner"
+                }
+                .replace(Regex("""\\text\{([^{}]+)\}"""), "$1")
+        }
+        return bareLatexCmdRe.replace(cur) { m ->
+            val name = m.groupValues[1]
+            symbols[name] ?: if (name in functions) name else m.value
+        }
+    }
+
+    private fun emitFlatSpans(
+        c: Cursor,
+        offset: Float,
+        scale: Float,
+        out: MutableList<FlatSpan>
+    ) {
+        val buf = StringBuilder()
+        fun flush() {
+            if (buf.isNotEmpty()) {
+                out += FlatSpan(buf.toString(), scriptOffset = offset, scale = scale)
+                buf.setLength(0)
+            }
+        }
+        while (!c.eof()) {
+            when (val ch = c.peek()!!) {
+                '\\' -> {
+                    c.take()
+                    val name = buildString { while (!c.eof() && c.peek()!!.isLetter()) append(c.take()) }
+                    if (name.isEmpty()) {
+                        if (!c.eof()) {
+                            val raw = c.take()
+                            buf.append(
+                                when (raw) {
+                                    '{', '}', '%', '_', '#', '$' -> raw.toString()
+                                    ',', ':', ';', ' ', '&', '\\' -> " "
+                                    '!' -> ""
+                                    else -> raw.toString()
+                                }
+                            )
+                        }
+                    } else {
+                        when {
+                            name == "frac" || name == "dfrac" || name == "tfrac" -> {
+                                val a = plain(readGroup(c), false)
+                                val b = plain(readGroup(c), false)
+                                buf.append(wrapOperand(a)).append('/').append(wrapOperand(b))
+                            }
+                            name == "binom" || name == "tbinom" || name == "dbinom" -> {
+                                val top = plain(readGroup(c), false)
+                                val bottom = plain(readGroup(c), false)
+                                buf.append("C($top,$bottom)")
+                            }
+                            name == "sqrt" -> {
+                                c.skipSpaces()
+                                var index = ""
+                                if (c.peek() == '[') {
+                                    c.take()
+                                    val sb = StringBuilder()
+                                    while (!c.eof() && c.peek() != ']') sb.append(c.take())
+                                    if (!c.eof()) c.take()
+                                    index = plain(sb.toString(), false)
+                                }
+                                val body = plain(readGroup(c), false)
+                                if (index.isNotEmpty()) buf.append(index)
+                                buf.append('√')
+                                buf.append(if (body.length > 1) "($body)" else body)
+                            }
+                            name == "text" || name == "mathrm" || name == "mbox" ||
+                                name == "operatorname" || name == "textbf" || name == "mathbf" ||
+                                name == "mathit" || name == "mathcal" || name == "mathbb" -> {
+                                buf.append(plain(readGroup(c), false))
+                            }
+                            name == "overline" || name == "bar" || name == "vec" || name == "hat" ||
+                                name == "dot" || name == "tilde" || name == "underline" || name == "widehat" -> {
+                                buf.append(plain(readGroup(c), false))
+                            }
+                            name == "left" || name == "right" || name == "big" || name == "Big" ||
+                                name == "bigg" || name == "Bigg" -> {
+                                c.skipSpaces()
+                                if (!c.eof()) {
+                                    val d = c.take()
+                                    if (d == '\\') {
+                                        val dn = buildString { while (!c.eof() && c.peek()!!.isLetter()) append(c.take()) }
+                                        if (dn.isEmpty() && !c.eof()) buf.append(c.take()) else buf.append(symbol(dn))
+                                    } else if (d != '.') {
+                                        buf.append(d)
+                                    }
+                                }
+                            }
+                            name == "quad" -> buf.append("  ")
+                            name == "qquad" -> buf.append("    ")
+                            name == "space" -> buf.append(' ')
+                            name == "begin" || name == "end" || name == "color" -> { readGroup(c) }
+                            name == "displaystyle" || name == "textstyle" || name == "limits" || name == "nolimits" -> Unit
+                            functions.contains(name) -> buf.append(name)
+                            else -> buf.append(symbol(name))
+                        }
+                    }
+                }
+                '^' -> {
+                    c.take()
+                    flush()
+                    val body = readGroup(c)
+                    val nextScale = (scale * 0.72f).coerceAtLeast(0.55f)
+                    emitFlatSpans(Cursor(body), offset = offset + 0.36f * scale, scale = nextScale, out = out)
+                }
+                '_' -> {
+                    c.take()
+                    flush()
+                    val body = readGroup(c)
+                    val nextScale = (scale * 0.72f).coerceAtLeast(0.55f)
+                    emitFlatSpans(Cursor(body), offset = offset - 0.22f * scale, scale = nextScale, out = out)
+                }
+                '{' -> {
+                    c.take()
+                    flush()
+                    emitFlatSpans(c, offset, scale, out)
+                }
+                '}' -> {
+                    c.take()
+                    flush()
+                    return
+                }
+                '&' -> {
+                    c.take()
+                    buf.append(' ')
+                }
+                else -> {
+                    buf.append(c.take())
+                }
+            }
+        }
+        flush()
+    }
+
     /** 把一段纯公式源码转成带上下标样式的 AnnotatedString（行内用） */
     fun annotate(
         source: String,
@@ -451,7 +674,7 @@ object Latex {
     // 行间：节点树 + 真布局
     // ------------------------------------------------------------------
 
-    private sealed interface Node {
+    internal sealed interface Node {
         /** 普通文字；[roman] 为 true 表示正体（\text、函数名） */
         data class Txt(val text: String, val roman: Boolean = false) : Node
         data class Seq(val items: List<Node>) : Node

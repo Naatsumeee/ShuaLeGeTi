@@ -35,8 +35,8 @@ class DatabaseMigration20To21Test {
     }
 
     @Test
-    fun `in-memory v21 database supports knowledge and ai practice CRUD`(): Unit = runBlocking {
-        assertEquals(21, APP_DATABASE_VERSION)
+    fun `in-memory v22 database supports knowledge, ai bank folders, and mastery write-back`(): Unit = runBlocking {
+        assertEquals(22, APP_DATABASE_VERSION)
         val db = Room.inMemoryDatabaseBuilder(
             RuntimeEnvironment.getApplication(),
             AppDatabase::class.java
@@ -57,29 +57,55 @@ class DatabaseMigration20To21Test {
             assertEquals(2, db.knowledgeDao().nodesOf(kbId).size)
             assertEquals(1, db.knowledgeDao().linksOf(kbId).size)
 
-            db.aiPracticeDao().upsertSession(
-                AiPracticeSession(
-                    id = "s-1",
-                    kbId = kbId,
-                    kbName = "生理学知识库",
-                    title = "稳态专项",
-                    totalCount = 1,
-                    status = "IN_PROGRESS"
+            // 创建独立 AI 出题题库并绑定知识库节点
+            val bankId = db.bankDao().insert(
+                com.examhelper.shua.data.db.QuestionBank(
+                    name = "生理学知识库 · 进阶",
+                    questionCount = 1,
+                    aiCategory = "生理学知识库",
+                    aiKbId = kbId,
+                    showOnHome = false
                 )
             )
-            db.aiPracticeDao().insertQuestions(
+            val qIds = db.questionDao().insertAll(
                 listOf(
-                    AiPracticeQuestion(
-                        sessionId = "s-1",
-                        orderIndex = 0,
+                    com.examhelper.shua.data.db.Question(
+                        bankId = bankId,
+                        orderInBank = 0,
                         type = QuestionType.SINGLE,
                         stem = "内环境是指？",
-                        answer = "A"
+                        answer = "A",
+                        aiGenerated = true,
+                        knowledgeNodeIdsJson = "[$childId]",
+                        knowledgeTagsJson = "[\"内环境稳态\"]"
                     )
                 )
             )
-            assertNotNull(db.aiPracticeDao().getSession("s-1"))
-            assertEquals(1, db.aiPracticeDao().questionsOf("s-1").size)
+            val q = db.questionDao().getById(qIds.first())!!
+
+            // 模拟正常做题提交：应自动回写 KnowledgeNode 掌握度并支持报告聚合
+            val studyRepo = com.examhelper.shua.data.repo.StudyRepository(db)
+            studyRepo.submitAnswer(
+                question = q,
+                mode = com.examhelper.shua.data.db.StudyMode.SEQUENTIAL,
+                userAnswer = "A",
+                correct = true,
+                correctKnown = true
+            )
+            val updatedNode = db.knowledgeDao().getNode(childId)!!
+            assertEquals(1, updatedNode.masteryCorrect)
+            assertEquals(1, updatedNode.masteryTotal)
+
+            val report = com.examhelper.shua.data.repo.AiPracticeRepository(db).buildReportForBank(bankId)!!
+            assertEquals(1, report.answered)
+            assertEquals(100, report.accuracyPercent)
+            assertEquals("内环境稳态", report.knowledgeStats.first().title)
+
+            // 切换到主页显示并再隐藏
+            db.bankDao().setShowOnHome(bankId, true, 200L)
+            assertEquals(true, db.bankDao().getById(bankId)?.showOnHome)
+            db.bankDao().setShowOnHome(bankId, false, 300L)
+            assertEquals(false, db.bankDao().getById(bankId)?.showOnHome)
         } finally {
             db.close()
         }
@@ -124,9 +150,9 @@ class DatabaseMigration20To21Test {
         helper.writableDatabase.close()
         helper.close()
 
-        // 用 AppDatabase 正式迁移打开并验证
+        // 用 AppDatabase 正式迁移打开并验证（v20 → v21 → v22）
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_20_21)
+            .addMigrations(AppDatabase.MIGRATION_20_21, AppDatabase.MIGRATION_21_22)
             .allowMainThreadQueries()
             .build()
         try {

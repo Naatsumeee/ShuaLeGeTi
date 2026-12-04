@@ -356,6 +356,7 @@ class BankRepository(
         recordDao.deleteWrongByBank(bankId)
         recordDao.deleteFavoritesByBank(bankId)
         recordDao.deleteKillsByBank(bankId)
+        db.aiPracticeDao().deleteSessionsBySavedBankId(bankId)
         bankDao.deleteById(bankId)
     }
 
@@ -414,7 +415,9 @@ class BankRepository(
                 agreement = if (stripAi) null else q.agreement,
                 dissent = if (stripAi) emptyList() else JsonCodec.decodeDissent(q.dissentJson),
                 askChat = JsonCodec.decodeChat(q.askChatJson),
-                notes = JsonCodec.decodeNotes(q.notesJson)
+                notes = JsonCodec.decodeNotes(q.notesJson),
+                knowledgeNodeIds = JsonCodec.decodeIdList(q.knowledgeNodeIdsJson),
+                knowledgeTags = JsonCodec.decodeStringList(q.knowledgeTagsJson)
             )
         }
         return ShuaBankFile(
@@ -428,6 +431,9 @@ class BankRepository(
             note = bank.note,
             sortOrder = bank.sortOrder,
             mergedFrom = JsonCodec.decodeIdList(bank.mergedFromJson),
+            aiCategory = bank.aiCategory,
+            aiKbId = bank.aiKbId,
+            showOnHome = bank.showOnHome,
             name = bank.name,
             sourceFileName = bank.sourceFileName,
             exportedAt = System.currentTimeMillis(),
