@@ -1,17 +1,20 @@
-﻿{
+{
     "schema":  1,
-    "versionName":  "1.4.2",
-    "versionCode":  1145,
-    "publishedAt":  1795339551,
+    "versionName":  "1.5.0",
+    "versionCode":  1153,
+    "publishedAt":  1796385327,
     "notes":  [
-                  "首页题库组新增「编辑题库组」支持勾选拆分子题库，修复长名称挤压「题库组」标签问题。",
-                  "统计页顶部常驻今日/累计刷题数与时长（分钟），新增每日数据与「查看当日错题」一键重刷。",
-                  "热力图「近 8 周」格子缩小并支持长按磁吸连续预览；震动适配硬件清脆预设并修正 1-5 档强弱顺序，修复设置页用量查询闪动。"
+                  "新增「知识库」系统：题库多批次并发提炼与多格式建库、风格多选下拉、树状大纲阅读、分层搜索与断点续传",
+                  "新增 Obsidian 风格「知识点神经图谱」：物理惯性拖动、跟手缩放、视口裁剪与分级渲染，按掌握度着色",
+                  "新增「AI 定制出题」：支持 1-200 题并发生成实时预览，按「AI出题→知识库→批次」复用正常刷题 UI 并回写掌握度",
+                  "知识库大纲与 AI 出题支持导出 PDF，新增表格线框、行内/行间 LaTeX 矢量公式渲染、缺字回退与分场景命名",
+                  "设置页支持开关底部第 5 个「知识库」Tab，.shua 全量备份同步覆盖知识库与 AI 出题数据",
+                  "修复提炼中断无法续跑、图谱暗化背景误触选中及题库维护返回重复弹窗等问题"
               ],
     "downloads":  [
-                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.4.2/Shualegeti-arm64-v8a-1.4.2.apk",
-                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.4.2/Shualegeti-arm64-v8a-1.4.2.apk"
+                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.5.0/Shualegeti-arm64-v8a-1.5.0.apk",
+                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.5.0/Shualegeti-arm64-v8a-1.5.0.apk"
                   ],
-    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.4.2",
-    "sha256":  "6F141B59151FA9ECFC2366D61FCFF62421A5703C3A174AC87FFAD67AC50C6BF9"
+    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.5.0",
+    "sha256":  "9D3DF27A6CD7908B6A8A52D1FAF3D503319BCE7D2DE24720F7021FB90475A570"
 }
