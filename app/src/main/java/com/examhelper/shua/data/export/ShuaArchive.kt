@@ -30,6 +30,7 @@ object ShuaArchive {
     const val EXTENSION = ".shua"
     const val MANIFEST = "manifest.json"
     const val RECORDS = "learning-records.json"
+    const val KNOWLEDGE = "knowledge.json"
     private const val BANKS_DIR = "banks/"
 
     data class Entry(val name: String, val bytes: ByteArray)
@@ -43,7 +44,8 @@ object ShuaArchive {
         val attemptCount: Int,
         val wrongCount: Int,
         val favoriteCount: Int,
-        val killCount: Int
+        val killCount: Int,
+        val knowledge: JsonObject? = null
     )
     private data class PreparedBank(
         val bank: ShuaBankFile,
@@ -67,19 +69,21 @@ object ShuaArchive {
     fun build(
         exportedAt: Long,
         banks: List<Pair<ShuaBankFile, ByteArray>>,
-        learningRecordsJson: ByteArray
+        learningRecordsJson: ByteArray,
+        knowledgeJson: ByteArray? = null
     ): ByteArray {
         val prepared = banks.mapIndexed { i, (bank, bytes) ->
             val fileName = "$BANKS_DIR${(bank.bankId ?: i.toLong()).toString().padStart(6, '0')}-${safeFile(bank.name)}.json"
             PreparedBank(bank, fileName, bytes, sha256(bytes))
         }
         val out = ByteArrayOutputStream()
-        write(
-            listOf(Entry(MANIFEST, buildManifest(exportedAt, prepared))) +
-                prepared.map { Entry(it.fileName, it.bytes) } +
-                Entry(RECORDS, learningRecordsJson),
-            out
-        )
+        val entries = buildList {
+            add(Entry(MANIFEST, buildManifest(exportedAt, prepared)))
+            prepared.forEach { add(Entry(it.fileName, it.bytes)) }
+            add(Entry(RECORDS, learningRecordsJson))
+            if (knowledgeJson != null) add(Entry(KNOWLEDGE, knowledgeJson))
+        }
+        write(entries, out)
         return out.toByteArray()
     }
 
@@ -174,6 +178,12 @@ object ShuaArchive {
                 "未知时间"
             }
 
+        val knowledge = entries[KNOWLEDGE]?.let { kBytes ->
+            runCatching {
+                JsonCodec.json.parseToJsonElement(kBytes.toString(Charsets.UTF_8)).jsonObject
+            }.getOrNull()
+        }
+
         return ValidatedArchive(
             schema = schema,
             exportedAt = exportedAt,
@@ -184,7 +194,8 @@ object ShuaArchive {
             attemptCount = attempts.size,
             wrongCount = wrongBook.size,
             favoriteCount = favorites.size,
-            killCount = kills.size
+            killCount = kills.size,
+            knowledge = knowledge
         )
     }
 

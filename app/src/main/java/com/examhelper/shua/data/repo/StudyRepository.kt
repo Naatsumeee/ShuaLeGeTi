@@ -194,6 +194,22 @@ class StudyRepository(
             deferMastered = deferMastered,
             isRebrush = isRebrush
         )
+        // AI 出题绑定知识库节点时，普通做题与测试模式作答后自动累计回写节点掌握度
+        if (correctKnown && !question.knowledgeNodeIdsJson.isNullOrBlank()) {
+            val nodeIds = JsonCodec.decodeIdList(question.knowledgeNodeIdsJson)
+            if (nodeIds.isNotEmpty()) {
+                val now = System.currentTimeMillis()
+                val kDao = db.knowledgeDao()
+                nodeIds.forEach { nid ->
+                    kDao.addNodeMastery(
+                        nodeId = nid,
+                        correctDelta = if (correct) 1 else 0,
+                        totalDelta = 1,
+                        practicedAt = now
+                    )
+                }
+            }
+        }
     }
 
     /** 本轮错题重刷全部完成后，统一将本轮最终答对的错题标注为已掌握 */

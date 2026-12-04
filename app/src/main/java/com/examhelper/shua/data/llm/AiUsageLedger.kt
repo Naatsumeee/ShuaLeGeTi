@@ -11,6 +11,8 @@ enum class AiUsageCategory {
     ASK_AI,
     DEEP_SOLVE,
     MINIMAL_SOLVE,
+    KNOWLEDGE_BUILD,
+    AI_PRACTICE_GENERATE,
     CONNECTION_TEST,
     OTHER
 }

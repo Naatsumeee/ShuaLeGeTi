@@ -60,7 +60,13 @@ data class QuestionBank(
     /** 合并撤销：记录合并前的子题库 id（JSON 数组）；null = 不是合并题库 */
     val mergedFromJson: String? = null,
     /** 合并撤销用的完整快照（原题库元数据 + 每题原 bankId/order） */
-    val mergeSnapshotJson: String? = null
+    val mergeSnapshotJson: String? = null,
+    /** 非空表示 AI 智能出题生成的独立题库，值即「AI出题」下的二级知识库文件夹名 */
+    val aiCategory: String? = null,
+    /** AI 出题关联的知识库 ID（临时文档出题时为 null） */
+    val aiKbId: Long? = null,
+    /** AI 出题库是否在题库主页顶层同时显示（默认仅在「AI出题」文件夹内） */
+    val showOnHome: Boolean = false
 )
 
 /** 题目。选项/分歧等复杂字段以 JSON 字符串存储，由仓库层编解码。 */
@@ -109,7 +115,11 @@ data class Question(
     val createdAt: Long = System.currentTimeMillis(),
     val askChatJson: String? = null,
     /** 用户手写笔记 JSON 数组：[{"id":"...","content":"...","createdAt":123}] */
-    val notesJson: String? = null
+    val notesJson: String? = null,
+    /** 关联的知识库节点 ID 列表 JSON（AI 出题绑定知识点，用于正常做题自动回写掌握度） */
+    val knowledgeNodeIdsJson: String? = null,
+    /** 关联的知识点名称标签 JSON（用于知识点掌握度报告聚合） */
+    val knowledgeTagsJson: String? = null
 )
 
 /** 各模式学习进度（随机巩固的乱序队列持久化在此） */
@@ -326,4 +336,137 @@ data class StudyDailyDuration(
     @PrimaryKey val dayKey: String,
     val durationMs: Long = 0L,
     val updatedAt: Long = System.currentTimeMillis()
+)
+
+/** 知识库主表：可从已有题库提炼，也可由外部文档独立建库 */
+@Entity(
+    tableName = "knowledge_bases",
+    indices = [Index("sourceBankId"), Index("updatedAt")]
+)
+data class KnowledgeBase(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val description: String = "",
+    /** 关联的源题库 ID；null 表示从外部文档独立建库 */
+    val sourceBankId: Long? = null,
+    val sourceFileName: String? = null,
+    /** 内置风格 key（如 EXAM_CRAM / DEEP_TEXTBOOK）或 CUSTOM */
+    val styleKey: String = "EXAM_CRAM",
+    val customStylePrompt: String? = null,
+    val nodeCount: Int = 0,
+    /** READY / BUILDING / FAILED / CANCELED */
+    val status: String = "READY",
+    val buildProgress: Int = 0,
+    val buildTotal: Int = 0,
+    val buildMessage: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/** 知识库树状节点（支持 parentId 无限嵌套大纲 + 长期掌握度回写） */
+@Entity(
+    tableName = "knowledge_nodes",
+    indices = [Index("kbId"), Index(value = ["kbId", "parentId", "orderIndex"])]
+)
+data class KnowledgeNode(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val kbId: Long,
+    val parentId: Long? = null,
+    val orderIndex: Int = 0,
+    val title: String,
+    val summary: String? = null,
+    val contentMarkdown: String = "",
+    /** 考点关键词 JSON 数组 */
+    val keywordsJson: String? = null,
+    /** 关联源题库题目 ID JSON 数组 */
+    val sourceQuestionIdsJson: String? = null,
+    val masteryCorrect: Int = 0,
+    val masteryTotal: Int = 0,
+    val lastPracticedAt: Long? = null,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/** 知识点概念关联边（驱动 Obsidian 风格神经图谱） */
+@Entity(
+    tableName = "knowledge_links",
+    indices = [Index("kbId"), Index("fromNodeId"), Index("toNodeId")]
+)
+data class KnowledgeLink(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val kbId: Long,
+    val fromNodeId: Long,
+    val toNodeId: Long,
+    val relationLabel: String = "相关",
+    val weight: Float = 1f
+)
+
+/** 用户保存的自定义知识库风格模板 */
+@Entity(tableName = "knowledge_style_presets")
+data class KnowledgeStylePreset(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val name: String,
+    val prompt: String,
+    val createdAt: Long = System.currentTimeMillis()
+)
+
+/** AI 定制出题练习会话（独立于正式题库，避免污染首页题库列表） */
+@Entity(
+    tableName = "ai_practice_sessions",
+    indices = [Index("kbId"), Index("createdAt")]
+)
+data class AiPracticeSession(
+    @PrimaryKey val id: String,
+    val kbId: Long? = null,
+    val kbName: String,
+    val title: String,
+    /** INSTANT（逐题即时看解析） / EXAM（整卷交卷判分） */
+    val mode: String = "INSTANT",
+    /** BASIC / MEDIUM / HARD / SPRINT */
+    val difficulty: String = "MEDIUM",
+    /** 出题配置 JSON（范围节点 IDs / 题型配比 / 题量 / 临时来源说明） */
+    val configJson: String = "{}",
+    /** GENERATING / IN_PROGRESS / COMPLETED / FAILED / CANCELED */
+    val status: String = "GENERATING",
+    val totalCount: Int = 0,
+    val answeredCount: Int = 0,
+    val correctCount: Int = 0,
+    val durationMs: Long = 0L,
+    /** 若已转存为正式题库，记录目标 bankId */
+    val savedBankId: Long? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val completedAt: Long? = null,
+    /** 后台生成阶段说明（如"正在生成第 2/5 批…"） */
+    val progressMessage: String? = null,
+    /** 当前已实时落库的题目数 */
+    val generatedCount: Int = 0,
+    /** 已完成批次数 */
+    val batchDone: Int = 0,
+    /** 计划总批次数 */
+    val batchTotal: Int = 0
+)
+
+/** AI 定制出题生成的单道练习题 */
+@Entity(
+    tableName = "ai_practice_questions",
+    indices = [Index("sessionId"), Index(value = ["sessionId", "orderIndex"])]
+)
+data class AiPracticeQuestion(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val sessionId: String,
+    val orderIndex: Int = 0,
+    val type: QuestionType,
+    val subtype: String? = null,
+    val stem: String,
+    val optionsJson: String? = null,
+    val answer: String,
+    val analysis: String = "",
+    val difficulty: String = "MEDIUM",
+    /** 关联的 KnowledgeNode ID 列表 JSON */
+    val knowledgeNodeIdsJson: String? = null,
+    /** 关联的知识点名称标签 JSON（同时支持临时文档出题报告聚合） */
+    val knowledgeTagsJson: String? = null,
+    val userAnswer: String? = null,
+    val correct: Boolean? = null,
+    val durationMs: Long = 0L,
+    val answeredAt: Long? = null
 )

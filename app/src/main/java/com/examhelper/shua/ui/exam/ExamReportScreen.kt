@@ -82,11 +82,17 @@ fun ExamReportScreen(
     onBack: () -> Unit,
     onRedoWrong: ((bankId: Long) -> Unit)? = null,
     /** 点某一道题 → 打开单题详情页（默认展开解析，底部按钮返回本报告） */
-    onOpenQuestion: ((questionId: Long) -> Unit)? = null
+    onOpenQuestion: ((questionId: Long) -> Unit)? = null,
+    onOpenAiReport: ((bankId: Long) -> Unit)? = null
 ) {
     val vm: ExamReportViewModel = viewModel()
     val report by vm.report.collectAsState()
     var onlyWrong by remember { mutableStateOf(true) }
+    var aiBankId by remember { mutableStateOf<Long?>(null) }
+    androidx.compose.runtime.LaunchedEffect(report) {
+        val bid = report?.items?.firstOrNull()?.question?.bankId
+        aiBankId = if (bid != null && ShuaApp.instance.container.bankRepo.getBank(bid)?.aiCategory != null) bid else null
+    }
     val extra = shuaColors
 
     Column(Modifier.fillMaxSize().safeTopPadding().safeBottomPadding(minBottom = 6.dp)) {
@@ -145,6 +151,16 @@ fun ExamReportScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                        val reportBankId = aiBankId
+                        if (reportBankId != null && onOpenAiReport != null) {
+                            androidx.compose.material3.OutlinedButton(
+                                onClick = { onOpenAiReport(reportBankId) },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("查看知识点掌握报告")
+                            }
+                        }
                     }
                 }
             }

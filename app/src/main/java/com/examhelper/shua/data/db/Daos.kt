@@ -29,6 +29,12 @@ interface BankDao {
     @Query("UPDATE banks SET archived = :archived, updatedAt = :now WHERE id = :id")
     suspend fun setArchived(id: Long, archived: Boolean, now: Long)
 
+    @Query("UPDATE banks SET showOnHome = :showOnHome, updatedAt = :now WHERE id = :id")
+    suspend fun setShowOnHome(id: Long, showOnHome: Boolean, now: Long)
+
+    @Query("UPDATE banks SET aiKbId = :kbId, updatedAt = :now WHERE id = :id")
+    suspend fun setAiKbId(id: Long, kbId: Long?, now: Long)
+
     @Query("UPDATE banks SET groupId = :groupId, updatedAt = :now WHERE id = :id")
     suspend fun setGroup(id: Long, groupId: Long?, now: Long)
 
@@ -142,6 +148,9 @@ interface QuestionDao {
 
     @Query("UPDATE questions SET askChatJson = :json WHERE id = :questionId")
     suspend fun updateAskChat(questionId: Long, json: String?)
+
+    @Query("UPDATE questions SET knowledgeNodeIdsJson = :json WHERE id = :questionId")
+    suspend fun updateKnowledgeNodeIds(questionId: Long, json: String?)
 
     @Query("DELETE FROM questions WHERE bankId = :bankId")
     suspend fun deleteByBank(bankId: Long)
@@ -290,6 +299,9 @@ interface RecordDao {
     // 筛选用：已作答/做错/收藏/已斩 的题目集合
     @Query("SELECT DISTINCT questionId FROM attempt_records WHERE bankId = :bankId")
     suspend fun answeredIds(bankId: Long): List<Long>
+
+    @Query("SELECT * FROM attempt_records WHERE bankId = :bankId ORDER BY answeredAt ASC, id ASC")
+    suspend fun attemptsByBank(bankId: Long): List<AttemptRecord>
 
     /** 题库组筛选用：一次取出多个子题库的已作答题目 */
     @Query("SELECT DISTINCT questionId FROM attempt_records WHERE bankId IN (:bankIds)")
@@ -630,4 +642,177 @@ interface AiUsageDao {
 
     @Query("DELETE FROM ai_usage_records WHERE createdAt < :before")
     suspend fun purgeBefore(before: Long)
+}
+
+@Dao
+interface KnowledgeDao {
+    @Query("SELECT * FROM knowledge_bases ORDER BY updatedAt DESC")
+    fun observeAllBases(): Flow<List<KnowledgeBase>>
+
+    @Query("SELECT * FROM knowledge_bases ORDER BY updatedAt DESC")
+    suspend fun allBases(): List<KnowledgeBase>
+
+    @Query("SELECT * FROM knowledge_bases WHERE sourceBankId = :bankId ORDER BY updatedAt DESC")
+    fun observeBySourceBank(bankId: Long): Flow<List<KnowledgeBase>>
+
+    @Query("SELECT * FROM knowledge_bases WHERE sourceBankId = :bankId ORDER BY updatedAt DESC")
+    suspend fun getBySourceBank(bankId: Long): List<KnowledgeBase>
+
+    @Query("SELECT * FROM knowledge_bases WHERE id = :id")
+    fun observeBase(id: Long): Flow<KnowledgeBase?>
+
+    @Query("SELECT * FROM knowledge_bases WHERE id = :id")
+    suspend fun getBase(id: Long): KnowledgeBase?
+
+    @Insert
+    suspend fun insertBase(kb: KnowledgeBase): Long
+
+    @Update
+    suspend fun updateBase(kb: KnowledgeBase)
+
+    @Query("DELETE FROM knowledge_bases WHERE id = :id")
+    suspend fun deleteBase(id: Long)
+
+    @Query("DELETE FROM knowledge_bases")
+    suspend fun deleteAllBases()
+
+    // ---- 知识点节点 ----
+    @Query("SELECT * FROM knowledge_nodes WHERE kbId = :kbId ORDER BY orderIndex ASC, id ASC")
+    fun observeNodes(kbId: Long): Flow<List<KnowledgeNode>>
+
+    @Query("SELECT * FROM knowledge_nodes WHERE kbId = :kbId ORDER BY orderIndex ASC, id ASC")
+    suspend fun nodesOf(kbId: Long): List<KnowledgeNode>
+
+    @Query("SELECT * FROM knowledge_nodes ORDER BY kbId ASC, orderIndex ASC, id ASC")
+    suspend fun allNodes(): List<KnowledgeNode>
+
+    @Query("SELECT * FROM knowledge_nodes WHERE id = :id")
+    suspend fun getNode(id: Long): KnowledgeNode?
+
+    @Insert
+    suspend fun insertNode(node: KnowledgeNode): Long
+
+    @Insert
+    suspend fun insertNodes(nodes: List<KnowledgeNode>): List<Long>
+
+    @Update
+    suspend fun updateNode(node: KnowledgeNode)
+
+    @Query("DELETE FROM knowledge_nodes WHERE id IN (:ids)")
+    suspend fun deleteNodesByIds(ids: List<Long>)
+
+    @Query("DELETE FROM knowledge_nodes WHERE kbId = :kbId")
+    suspend fun deleteNodesByKb(kbId: Long)
+
+    @Query("DELETE FROM knowledge_nodes")
+    suspend fun deleteAllNodes()
+
+    @Query("SELECT COUNT(*) FROM knowledge_nodes WHERE kbId = :kbId")
+    suspend fun countNodes(kbId: Long): Int
+
+    @Query("UPDATE knowledge_bases SET nodeCount = :count, updatedAt = :updatedAt WHERE id = :kbId")
+    suspend fun updateNodeCount(kbId: Long, count: Int, updatedAt: Long = System.currentTimeMillis())
+
+    @Query(
+        "UPDATE knowledge_nodes SET masteryCorrect = masteryCorrect + :correctDelta, " +
+            "masteryTotal = masteryTotal + :totalDelta, lastPracticedAt = :practicedAt, updatedAt = :practicedAt " +
+            "WHERE id = :nodeId"
+    )
+    suspend fun addNodeMastery(nodeId: Long, correctDelta: Int, totalDelta: Int, practicedAt: Long)
+
+    // ---- 知识点关系边 ----
+    @Query("SELECT * FROM knowledge_links WHERE kbId = :kbId ORDER BY id ASC")
+    fun observeLinks(kbId: Long): Flow<List<KnowledgeLink>>
+
+    @Query("SELECT * FROM knowledge_links WHERE kbId = :kbId ORDER BY id ASC")
+    suspend fun linksOf(kbId: Long): List<KnowledgeLink>
+
+    @Query("SELECT * FROM knowledge_links ORDER BY kbId ASC, id ASC")
+    suspend fun allLinks(): List<KnowledgeLink>
+
+    @Insert
+    suspend fun insertLink(link: KnowledgeLink): Long
+
+    @Insert
+    suspend fun insertLinks(links: List<KnowledgeLink>)
+
+    @Query("DELETE FROM knowledge_links WHERE id = :id")
+    suspend fun deleteLink(id: Long)
+
+    @Query("DELETE FROM knowledge_links WHERE kbId = :kbId")
+    suspend fun deleteLinksByKb(kbId: Long)
+
+    @Query("DELETE FROM knowledge_links")
+    suspend fun deleteAllLinks()
+
+    @Query("DELETE FROM knowledge_links WHERE fromNodeId IN (:nodeIds) OR toNodeId IN (:nodeIds)")
+    suspend fun deleteLinksTouchingNodes(nodeIds: List<Long>)
+
+    // ---- 自定义风格模板 ----
+    @Query("SELECT * FROM knowledge_style_presets ORDER BY createdAt DESC")
+    fun observeStylePresets(): Flow<List<KnowledgeStylePreset>>
+
+    @Query("SELECT * FROM knowledge_style_presets ORDER BY createdAt DESC")
+    suspend fun allStylePresets(): List<KnowledgeStylePreset>
+
+    @Insert
+    suspend fun insertStylePreset(preset: KnowledgeStylePreset): Long
+
+    @Query("DELETE FROM knowledge_style_presets WHERE id = :id")
+    suspend fun deleteStylePreset(id: Long)
+}
+
+@Dao
+interface AiPracticeDao {
+    @Query("SELECT * FROM ai_practice_sessions ORDER BY createdAt DESC")
+    fun observeAllSessions(): Flow<List<AiPracticeSession>>
+
+    @Query("SELECT * FROM ai_practice_sessions ORDER BY createdAt DESC")
+    suspend fun allSessions(): List<AiPracticeSession>
+
+    @Query("SELECT * FROM ai_practice_sessions WHERE kbId = :kbId ORDER BY createdAt DESC")
+    fun observeSessionsForKb(kbId: Long): Flow<List<AiPracticeSession>>
+
+    @Query("SELECT * FROM ai_practice_sessions WHERE id = :id")
+    fun observeSession(id: String): Flow<AiPracticeSession?>
+
+    @Query("SELECT * FROM ai_practice_sessions WHERE id = :id")
+    suspend fun getSession(id: String): AiPracticeSession?
+
+    @Query("SELECT * FROM ai_practice_sessions WHERE savedBankId = :bankId ORDER BY createdAt DESC LIMIT 1")
+    suspend fun getSessionBySavedBankId(bankId: Long): AiPracticeSession?
+
+    @Query("DELETE FROM ai_practice_sessions WHERE savedBankId = :bankId")
+    suspend fun deleteSessionsBySavedBankId(bankId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertSession(session: AiPracticeSession)
+
+    @Query("DELETE FROM ai_practice_sessions WHERE id = :id")
+    suspend fun deleteSession(id: String)
+
+    @Query("DELETE FROM ai_practice_sessions")
+    suspend fun deleteAllSessions()
+
+    // ---- 练习题 ----
+    @Query("SELECT * FROM ai_practice_questions WHERE sessionId = :sessionId ORDER BY orderIndex ASC, id ASC")
+    fun observeQuestions(sessionId: String): Flow<List<AiPracticeQuestion>>
+
+    @Query("SELECT * FROM ai_practice_questions WHERE sessionId = :sessionId ORDER BY orderIndex ASC, id ASC")
+    suspend fun questionsOf(sessionId: String): List<AiPracticeQuestion>
+
+    @Query("SELECT * FROM ai_practice_questions ORDER BY sessionId ASC, orderIndex ASC, id ASC")
+    suspend fun allQuestions(): List<AiPracticeQuestion>
+
+    @Insert
+    suspend fun insertQuestions(questions: List<AiPracticeQuestion>): List<Long>
+
+    @Update
+    suspend fun updateQuestion(question: AiPracticeQuestion)
+
+    @Query("DELETE FROM ai_practice_questions WHERE sessionId = :sessionId")
+    suspend fun deleteQuestionsBySession(sessionId: String)
+
+    @Query("DELETE FROM ai_practice_questions")
+    suspend fun deleteAllQuestions()
 }

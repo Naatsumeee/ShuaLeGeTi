@@ -53,7 +53,8 @@ class SettingsViewModel(
         val darkMode: Boolean? = null,
         val customParsePrompt: String = "",
         val customAnswerPrompt: String = "",
-        val reasoningEffort: com.examhelper.shua.data.llm.ReasoningEffort = com.examhelper.shua.data.llm.ReasoningEffort.LOW
+        val reasoningEffort: com.examhelper.shua.data.llm.ReasoningEffort = com.examhelper.shua.data.llm.ReasoningEffort.LOW,
+        val showKnowledgeTab: Boolean = false
     )
 
     private val _ui = MutableStateFlow(UiState())
@@ -97,7 +98,8 @@ class SettingsViewModel(
                     darkMode = it.darkMode,
                     customParsePrompt = it.customParsePrompt,
                     customAnswerPrompt = it.customAnswerPrompt,
-                    reasoningEffort = it.reasoningEffort
+                    reasoningEffort = it.reasoningEffort,
+                    showKnowledgeTab = it.showKnowledgeTab
                 )
                 Haptics.setEnabled(it.hapticEnabled)
                 Haptics.setStrength(it.hapticStrength)
@@ -150,6 +152,7 @@ class SettingsViewModel(
 
     /** null = 跟随系统；true/false = 强制橄榄夜读 / 暖纸 */
     fun setDarkMode(v: Boolean?) = viewModelScope.launch { settingsStore.setDarkMode(v) }
+    fun setShowKnowledgeTab(v: Boolean) = viewModelScope.launch { settingsStore.setShowKnowledgeTab(v) }
 
     // ---- 本地学习数据管理 ----
 

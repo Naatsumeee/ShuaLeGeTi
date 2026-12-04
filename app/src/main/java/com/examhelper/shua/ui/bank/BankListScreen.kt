@@ -39,8 +39,10 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
@@ -48,11 +50,13 @@ import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FolderCopy
+import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.Icons
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
@@ -114,16 +118,21 @@ fun BankListScreen(
     onImportFile: (String?) -> Unit,
     onContinueAdd: (Long) -> Unit,
     onSearch: () -> Unit,
+    onOpenKnowledge: () -> Unit = {},
+    onOpenAiFolder: () -> Unit = {},
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     val vm: BankListViewModel = viewModel()
     val askVm: HomeAskViewModel = viewModel()
     val allBanks by vm.banks.collectAsState()
     val jobs by vm.jobs.collectAsState()
+    val aiSessions by remember { com.examhelper.shua.ShuaApp.instance.container.aiPracticeRepo.observeAllSessions() }
+        .collectAsState(initial = emptyList())
     val askOpen by askVm.open.collectAsState()
     val askState by askVm.state.collectAsState()
     var deleting by remember { mutableStateOf<QuestionBank?>(null) }
     var renaming by remember { mutableStateOf<QuestionBank?>(null) }
+    var hidingFromHome by remember { mutableStateOf<QuestionBank?>(null) }
     var importMenuOpen by remember { mutableStateOf(false) }
     var emptyImportOpen by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
@@ -136,9 +145,13 @@ fun BankListScreen(
     var actionError by remember { mutableStateOf<String?>(null) }
     val extra = shuaColors
     val activeJobs = jobs.filter { it.stage != "FAILED" && it.stage != "CANCELED" }
+    val activeAiSessions = aiSessions.filter { it.status == "GENERATING" }
+    val aiFolderBanks = allBanks.filter { it.aiCategory != null && !it.archived }
+    val aiCategoryCount = aiFolderBanks.mapNotNull { it.aiCategory }.distinct().size
+    val showAiFolder = aiFolderBanks.isNotEmpty() || activeAiSessions.isNotEmpty()
     // 归档的默认收起来，只在最下面留一个小字按钮
-    // 已归组的子题库只从对应题库组进入，不再在首页顶层重复出现。
-    val topLevelBanks = allBanks.filter { it.groupId == null }
+    // 已归组的子题库只从对应题库组进入；AI 出题库默认只在「AI出题」文件夹内，勾选「移动到主页」后在顶层显示。
+    val topLevelBanks = allBanks.filter { it.groupId == null && (it.aiCategory == null || it.showOnHome) }
     val banks = topLevelBanks.filter { !it.archived }
     val archivedBanks = topLevelBanks.filter { it.archived }
     val listState = rememberLazyListState()
@@ -182,6 +195,12 @@ fun BankListScreen(
                     )
                     Spacer(Modifier.width(6.dp))
                 }
+                com.examhelper.shua.ui.theme.GlassIconButton(
+                    icon = Icons.Filled.Hub,
+                    contentDescription = "知识库",
+                    onClick = onOpenKnowledge
+                )
+                Spacer(Modifier.width(6.dp))
                 com.examhelper.shua.ui.theme.GlassIconButton(
                     icon = Icons.Filled.Search,
                     contentDescription = "搜索",
@@ -246,7 +265,7 @@ fun BankListScreen(
                 }
             }
 
-            if (allBanks.isEmpty() && activeJobs.isEmpty()) {
+            if (allBanks.isEmpty() && activeJobs.isEmpty() && !showAiFolder) {
                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -393,6 +412,65 @@ fun BankListScreen(
                             }
                         }
                     }
+                    if (showAiFolder) {
+                        item(key = "ai_practice_folder") {
+                            GlassSurface(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(20.dp),
+                                elevation = 8.dp,
+                                onClick = {
+                                    Haptics.tap()
+                                    onOpenAiFolder()
+                                }
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth().padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        Modifier
+                                            .size(44.dp)
+                                            .clip(RoundedCornerShape(13.dp))
+                                            .background(extra.amberSoft),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            Icons.Filled.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = extra.amber,
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                    }
+                                    Spacer(Modifier.width(12.dp))
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                "AI出题",
+                                                style = serifTitle(16.sp, FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Spacer(Modifier.width(8.dp))
+                                            SemanticChip(
+                                                if (activeAiSessions.isNotEmpty()) "生成中 ${activeAiSessions.size}" else "文件夹",
+                                                if (activeAiSessions.isNotEmpty()) ChipTone.Amber else ChipTone.Brand
+                                            )
+                                        }
+                                        Text(
+                                            "${aiCategoryCount} 个知识库 · ${aiFolderBanks.size} 批题库 · 共 ${aiFolderBanks.sumOf { it.questionCount }} 题",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.outline,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                     itemsIndexed(orderedBanks, key = { _, it -> it.id }) { _, bank ->
                         val dragging = draggingBankId == bank.id
                         val dimmed = editMode && bank.id !in selected
@@ -455,6 +533,9 @@ fun BankListScreen(
                                 onRename = { renaming = bank },
                                 onContinueAdd = { onContinueAdd(bank.id) },
                                 onPin = { vm.setPinned(bank.id, !bank.pinned) },
+                                onHideFromHome = if (bank.aiCategory != null && bank.showOnHome) {
+                                    { hidingFromHome = bank }
+                                } else null,
                                 onArchive = { vm.setArchived(bank.id, true) },
                                 onDelete = { deleting = bank },
                                 onUndoMerge = { confirmUndoMerge = bank },
@@ -637,6 +718,28 @@ fun BankListScreen(
         )
     }
 
+    hidingFromHome?.let { bank ->
+        AlertDialog(
+            onDismissRequest = { hidingFromHome = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            shape = RoundedCornerShape(22.dp),
+            title = { Text("不在主页显示？", style = serifTitle(18.sp, FontWeight.Medium)) },
+            text = {
+                Text(
+                    "确定不在主页显示「${bank.name}」？题库及刷题记录不会被删除，仍可在「AI出题 → ${bank.aiCategory ?: "知识库"}」文件夹内随时查看。",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    vm.setShowOnHome(bank.id, false)
+                    hidingFromHome = null
+                }) { Text("确认隐藏", color = extra.terracottaDeep) }
+            },
+            dismissButton = { TextButton(onClick = { hidingFromHome = null }) { Text("取消") } }
+        )
+    }
+
     deleting?.let { bank ->
         AlertDialog(
             onDismissRequest = { deleting = null },
@@ -804,6 +907,7 @@ private fun BankCard(
     onRename: () -> Unit,
     onContinueAdd: () -> Unit,
     onPin: () -> Unit,
+    onHideFromHome: (() -> Unit)? = null,
     onArchive: () -> Unit,
     onDelete: () -> Unit,
     onUndoMerge: () -> Unit = {},
@@ -880,6 +984,9 @@ private fun BankCard(
                     if (bank.isGroup) {
                         Spacer(Modifier.width(6.dp))
                         SemanticChip("题库组", ChipTone.Verdant)
+                    } else if (bank.aiCategory != null) {
+                        Spacer(Modifier.width(6.dp))
+                        SemanticChip("AI出题", ChipTone.Amber)
                     }
                 }
                 bank.note?.takeIf { it.isNotBlank() }?.let { note ->
@@ -922,17 +1029,24 @@ private fun BankCard(
                                 onClick = { menuOpen = true }
                             )
                             DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                    if (onHideFromHome != null) {
+                        DropdownMenuItem(
+                            text = { Text("不显示在主页") },
+                            leadingIcon = { Icon(Icons.Filled.VisibilityOff, contentDescription = null) },
+                            onClick = { menuOpen = false; onHideFromHome() }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(if (bank.pinned) "取消置顶" else "置顶") },
                         leadingIcon = { Icon(Icons.Filled.PushPin, contentDescription = null) },
                         onClick = { menuOpen = false; onPin() }
                     )
                             DropdownMenuItem(
-                        text = { Text(if (bank.isGroup) "编辑题库组" else "编辑题库名称") },
+                        text = { Text(if (bank.isGroup) "编辑题库组" else "编辑名称") },
                         leadingIcon = { Icon(Icons.Filled.Edit, contentDescription = null) },
                         onClick = { menuOpen = false; onRename() }
                     )
-                            if (!bank.isGroup) {
+                            if (!bank.isGroup && bank.aiCategory == null) {
                         DropdownMenuItem(
                             text = { Text("继续添加题目") },
                             leadingIcon = { Icon(Icons.Filled.Add, contentDescription = null) },
@@ -946,13 +1060,15 @@ private fun BankCard(
                             onClick = { menuOpen = false; onUndoMerge() }
                         )
                     }
+                            if (bank.aiCategory == null) {
+                        DropdownMenuItem(
+                            text = { Text(if (bank.archived) "取消归档" else "归档") },
+                            leadingIcon = { Icon(Icons.Filled.Archive, contentDescription = null) },
+                            onClick = { menuOpen = false; onArchive() }
+                        )
+                    }
                             DropdownMenuItem(
-                        text = { Text(if (bank.archived) "取消归档" else "归档") },
-                        leadingIcon = { Icon(Icons.Filled.Archive, contentDescription = null) },
-                        onClick = { menuOpen = false; onArchive() }
-                    )
-                            DropdownMenuItem(
-                        text = { Text("删除题库", color = extra.sage) },
+                        text = { Text(if (bank.aiCategory != null) "删除" else "删除题库", color = extra.sage) },
                         leadingIcon = { Icon(Icons.Filled.Delete, contentDescription = null, tint = extra.sage) },
                         onClick = { menuOpen = false; onDelete() }
                     )

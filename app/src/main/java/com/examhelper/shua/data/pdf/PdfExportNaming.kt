@@ -8,17 +8,23 @@ import java.util.TimeZone
 object PdfExportNaming {
     fun fileName(
         bankName: String,
+        prefix: String = "导出错题",
         timestamp: Date = Date(),
         timeZone: TimeZone = TimeZone.getDefault()
     ): String {
-        val safeBank = bankName.ifBlank { "错题本" }
+        val safePrefix = prefix.trim()
+            .replace(Regex("""[\\/:*?"<>|\s]+"""), "_")
+            .trim('_')
+            .ifBlank { "导出" }
+        val fallbackName = if (safePrefix == "导出错题") "错题本" else "文档"
+        val safeBank = bankName.ifBlank { fallbackName }
             .replace(Regex("""[\\/:*?"<>|\s]+"""), "_")
             .trim('_')
             .take(60)
-            .ifBlank { "错题本" }
+            .ifBlank { fallbackName }
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault())
             .apply { this.timeZone = timeZone }
             .format(timestamp)
-        return "导出错题-$safeBank-$stamp.pdf"
+        return "$safePrefix-$safeBank-$stamp.pdf"
     }
 }

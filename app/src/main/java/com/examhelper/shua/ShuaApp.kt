@@ -5,7 +5,9 @@ import com.examhelper.shua.data.db.AppDatabase
 import com.examhelper.shua.data.llm.BalanceClient
 import com.examhelper.shua.data.llm.AiUsageRecorder
 import com.examhelper.shua.data.llm.LlmClient
+import com.examhelper.shua.data.repo.AiPracticeRepository
 import com.examhelper.shua.data.repo.BankRepository
+import com.examhelper.shua.data.repo.KnowledgeRepository
 import com.examhelper.shua.data.repo.LocalDataRepository
 import com.examhelper.shua.data.repo.StudyRepository
 import com.examhelper.shua.data.settings.SettingsStore
@@ -20,6 +22,8 @@ class AppContainer(app: Application) {
     val bankRepo: BankRepository = BankRepository(database)
     val studyRepo: StudyRepository = StudyRepository(database)
     val localDataRepo: LocalDataRepository = LocalDataRepository(database)
+    val knowledgeRepo: KnowledgeRepository = KnowledgeRepository(database)
+    val aiPracticeRepo: AiPracticeRepository = AiPracticeRepository(database)
 }
 
 class ShuaApp : Application() {
@@ -40,7 +44,11 @@ class ShuaApp : Application() {
         // 启动时补排一次（已解析分块落盘，重排即断点续跑）。
         runCatching {
             val app = this
-            Thread { com.examhelper.shua.data.importjob.ImportPipelineWorker.reviveStale(app) }.start()
+            Thread {
+                com.examhelper.shua.data.importjob.ImportPipelineWorker.reviveStale(app)
+                com.examhelper.shua.data.knowledge.KnowledgeBuildWorker.reconcileStaleBuilds(app)
+                com.examhelper.shua.data.knowledge.AiPracticeGenerateWorker.reconcileStaleSessions(app)
+            }.start()
         }
         // 余额快照（每天最多一次）：DeepSeek 没有用量查询接口，「近 N 天消费」只能靠
         // 余额下降量反推。不在这里定期采样的话，快照会只散落在任务前后，

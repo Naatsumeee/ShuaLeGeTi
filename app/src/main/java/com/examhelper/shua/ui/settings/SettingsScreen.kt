@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -20,8 +21,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -86,6 +89,8 @@ private const val AUTHOR = "@Natsume"
 private const val CONTACT_EMAIL = "xu.tianhao@outlook.com"
 private const val PROJECT_URL = "https://github.com/Naatsumeee/ShuaLeGeTi"
 internal val ABOUT_ICON_RES = R.drawable.ic_launcher_foreground
+internal val SPONSOR_WECHAT_RES = R.drawable.sponsor_wechat
+internal val SPONSOR_ALIPAY_RES = R.drawable.sponsor_alipay
 
 @Composable
 fun SettingsScreen(contentPadding: PaddingValues = PaddingValues(0.dp)) {
@@ -278,6 +283,13 @@ fun SettingsScreen(contentPadding: PaddingValues = PaddingValues(0.dp)) {
                                 modifier = Modifier.fillMaxWidth().height(28.dp)
                             )
                         }
+                        DividerLine()
+                        SettingSwitchRow(
+                            title = "底部导航显示「知识库」Tab",
+                            subtitle = "开启后底部悬浮栏固定显示知识库入口；关闭时也可从题库页顶栏或题库详情进入",
+                            checked = ui.showKnowledgeTab,
+                            onCheckedChange = vm::setShowKnowledgeTab
+                        )
                     }
                 }
             }
@@ -1142,6 +1154,7 @@ private fun AboutCard(
 ) {
     val extra = shuaColors
     var showChangelog by remember { mutableStateOf(false) }
+    var showSponsor by remember { mutableStateOf(false) }
     PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
         Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1182,6 +1195,11 @@ private fun AboutCard(
                 "查看历次版本改动（共 ${RELEASE_NOTES.size} 个版本）",
                 onClick = { showChangelog = true }
             )
+            AboutLine(
+                "支持作者",
+                "个人开发者开源免费无盈利，自愿赞赏支持维护",
+                onClick = { showSponsor = true }
+            )
 
             Box(Modifier.fillMaxWidth().height(1.dp).background(extra.creamLine))
 
@@ -1209,6 +1227,9 @@ private fun AboutCard(
 
     if (showChangelog) {
         ChangelogDialog(notes = RELEASE_NOTES, onDismiss = { showChangelog = false })
+    }
+    if (showSponsor) {
+        SponsorDialog(onDismiss = { showSponsor = false })
     }
 
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -1376,6 +1397,152 @@ private fun NoteTag(kind: NoteItem.Kind) {
         contentAlignment = Alignment.Center
     ) {
         Text(label, style = MaterialTheme.typography.labelSmall, color = color, fontSize = 10.sp)
+    }
+}
+
+/** 支持作者赞赏弹窗：微信 / 支付宝并排展示，支持点击放大查看 */
+@Composable
+private fun SponsorDialog(onDismiss: () -> Unit) {
+    val extra = shuaColors
+    var zoomTarget by remember { mutableStateOf<Pair<String, Int>?>(null) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        PaperCard(
+            Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(22.dp)
+        ) {
+            Column(
+                Modifier
+                    .verticalScroll(rememberScrollState())
+                    .padding(18.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("支持作者", style = serifTitle(18.sp, FontWeight.Medium))
+                        Text(
+                            "个人开发者开源免费无盈利 · 自愿赞赏支持维护",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    TextButton(onClick = onDismiss) { Text("关闭") }
+                }
+
+                Box(Modifier.fillMaxWidth().height(1.dp).background(extra.creamLine))
+
+                Text(
+                    "「刷了个题」完全离线免费、无广告无商业化。如果这款工具帮到了你的备考或刷题，欢迎自愿请作者喝杯咖啡，鼓励持续迭代。点击二维码可放大查看。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    lineHeight = 19.sp
+                )
+
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    SponsorQrCard(
+                        title = "微信赞赏",
+                        resId = SPONSOR_WECHAT_RES,
+                        accent = Color(0xFF07C160),
+                        modifier = Modifier.weight(1f),
+                        onClick = { zoomTarget = "微信赞赏" to SPONSOR_WECHAT_RES }
+                    )
+                    SponsorQrCard(
+                        title = "支付宝",
+                        resId = SPONSOR_ALIPAY_RES,
+                        accent = Color(0xFF1677FF),
+                        modifier = Modifier.weight(1f),
+                        onClick = { zoomTarget = "支付宝赞赏" to SPONSOR_ALIPAY_RES }
+                    )
+                }
+
+                Text(
+                    "感谢每一位支持与反馈的朋友，项目全部功能始终保持免费开源。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.outline
+                )
+            }
+        }
+    }
+
+    zoomTarget?.let { (label, resId) ->
+        Dialog(onDismissRequest = { zoomTarget = null }) {
+            PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
+                Column(
+                    Modifier.padding(18.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(label, style = serifTitle(17.sp, FontWeight.Medium), modifier = Modifier.weight(1f))
+                        TextButton(onClick = { zoomTarget = null }) { Text("收起") }
+                    }
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Color.White)
+                            .padding(12.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(resId),
+                            contentDescription = label,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Text(
+                        "可截图后在对应 App 中扫一扫识别",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SponsorQrCard(
+    title: String,
+    resId: Int,
+    accent: Color,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            .clickable(onClick = onClick)
+            .padding(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(10.dp))
+                .background(Color.White)
+                .padding(6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Image(
+                painter = painterResource(resId),
+                contentDescription = title,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            Box(Modifier.size(7.dp).clip(CircleShape).background(accent))
+            Text(title, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Medium)
+        }
     }
 }
 

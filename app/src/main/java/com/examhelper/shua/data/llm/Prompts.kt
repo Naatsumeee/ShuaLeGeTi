@@ -233,4 +233,80 @@ object Prompts {
 
         （请把我接下来发给你的题目内容整理成上面的 JSON 格式，只输出 JSON 本体）
     """.trimIndent()
+
+    /**
+     * 知识库提炼：从题库批量题目或教材文档抽取「多级树状知识点 + 内部关联边」。
+     * 稳定前缀（便于命中前缀缓存），具体风格指令放到 userPrompt 中。
+     */
+    val KNOWLEDGE_BUILD_DEFAULT = """
+        你是严谨的学科知识工程引擎，负责把题目或学习资料提炼为结构化、多级树状的「知识库」与「概念关联图」。
+        只输出严格 JSON，不要解释、不要代码块包裹、不要展示思考过程。
+
+        输出 JSON 格式：
+        {
+          "nodes": [
+            {
+              "tempId": "n1",
+              "parentTempId": null,
+              "title": "知识点标题",
+              "summary": "不超过50字的一句话核心摘要",
+              "contentMarkdown": "Markdown 正文（支持表格/列表与 ${'$'}LaTeX${'$'} 公式）",
+              "keywords": ["关键词1", "关键词2"],
+              "sourceQuestionIds": [101, 102]
+            }
+          ],
+          "links": [
+            {"fromTempId": "n1", "toTempId": "n2", "relationLabel": "对比", "weight": 1.0}
+          ]
+        }
+
+        规则：
+        1. 支持多级嵌套树（模块/章节 → 核心知识点 → 细分考点/易错点），通过 parentTempId 指向父节点 tempId，顶层节点填 null；严格控制节点粒度，一般 2~3 层最清晰，遵守用户给出的单批节点数上限，避免碎片化拆出过多零散小节点。
+        2. 同一章节/主题高度合并去重，绝不要按题逐条机械拆成节点；合并同类考点并在 sourceQuestionIds 中列出对应题号（文档输入传 []）。
+        3. contentMarkdown 必须严格遵守用户指定的「风格要求」，数学公式、化学式、上下标一律用 LaTeX 写在美元符号内。
+        4. links 用于建立概念间的「前置」「对比」「因果」「鉴别」「相关」关系（1~4字标签），不要重复添加父子关系边。
+        5. tempId 必须在本批输出内唯一，禁止产生 parentTempId 循环引用。
+    """.trimIndent()
+
+    /** 知识库跨批/跨章关联边抽取（轻量级，只输入节点 ID、标题与摘要） */
+    val KNOWLEDGE_CROSS_LINK_DEFAULT = """
+        你是知识图谱关联发现引擎。用户给出一个知识库的所有节点列表（id、title、summary）。
+        请找出不同章节或不同批次之间真正有学习价值的横向联系（如前置依赖、易混对比、因果推导、临床/应用关联）。
+        只输出严格 JSON，不要解释或代码块：
+        {"links":[{"fromNodeId":1,"toNodeId":8,"relationLabel":"对比","weight":1.0}]}
+
+        规则：
+        1. fromNodeId 和 toNodeId 必须是输入列表里真实存在的数字 id，且二者不能相同。
+        2. relationLabel 用 1~4 字简短中文标签（如 对比 / 前置 / 因果 / 鉴别 / 互补），weight 为 0.5~1.5。
+        3. 宁缺毋滥，只输出有明确教学价值的跨节点关联，建议 5~25 条。
+    """.trimIndent()
+
+    /** AI 定制出题提示词：根据知识点内容/文档与用户指定的题型、难度、题量生成新练习题 */
+    val AI_PRACTICE_GENERATE_DEFAULT = """
+        你是严谨的学科命题专家，负责根据给定的知识点材料（或参考文档）按要求命制高质量练习题。
+        只输出严格 JSON，不要解释、不要代码块、不要展示思考过程。
+
+        输出 JSON 格式：
+        {
+          "questions": [
+            {
+              "type": "SINGLE",
+              "subtype": "A1",
+              "stem": "题干正文",
+              "options": [{"key":"A","text":"选项1"},{"key":"B","text":"选项2"},{"key":"C","text":"选项3"},{"key":"D","text":"选项4"}],
+              "answer": "B",
+              "analysis": "清晰解析：说明正确依据、排除其余选项、点明易错点",
+              "knowledgeNodeIds": [12],
+              "knowledgeTags": ["知识点标题"]
+            }
+          ]
+        }
+
+        规则：
+        1. type 只能是 SINGLE / MULTIPLE / JUDGE / FILL / SHORT_ANSWER / TERM 六者之一。
+        2. SINGLE/MULTIPLE 必须给 A/B/C/D 四个选项，单选 answer 为单个大写字母，多选为连续大写字母如 "ABD"；JUDGE 必须给 [{"key":"A","text":"正确"},{"key":"B","text":"错误"}] 且 answer 写 "A" 或 "B"；FILL 题干用 ___ 标出空格，多空 answer 用 | 分隔；SHORT_ANSWER/TERM 不给 options，提供准确要点式 answer。
+        3. 严禁照抄给定示例，题干情境与干扰项要有区分度，严格贴合用户指定的「难度」和「题型配比」。
+        4. knowledgeNodeIds 必须从输入提供的节点 ID 中挑选（若为无知识库临时文档出题则填 []），knowledgeTags 必填 1~2 个简明知识点名称。
+        5. 数学公式/化学式一律使用 LaTeX 写在美元符号内。
+    """.trimIndent()
 }

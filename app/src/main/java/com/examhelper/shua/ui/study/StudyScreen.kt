@@ -143,10 +143,15 @@ import com.examhelper.shua.ui.theme.shuaColors
 fun StudyScreen(
     bankId: Long,
     modeName: String,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenAiReport: ((Long) -> Unit)? = null
 ) {
     val vm: StudyViewModel = viewModel()
     val state by vm.state.collectAsState()
+    var isAiBank by remember(bankId) { mutableStateOf(false) }
+    LaunchedEffect(bankId) {
+        isAiBank = com.examhelper.shua.ShuaApp.instance.container.bankRepo.getBank(bankId)?.aiCategory != null
+    }
     TrackStudyDuration()
     var showSheet by remember { mutableStateOf(false) }
     var askClosing by remember { mutableStateOf(false) }
@@ -235,7 +240,10 @@ fun StudyScreen(
                     onBack = onBack,
                     onRestart = if (state.mode == StudyMode.RANDOM) vm::resetRandom else vm::restart,
                     onBrushWrong = vm::brushRoundWrong,
-                    onExitWrong = { vm.dismissRoundWrong(); onBack() }
+                    onExitWrong = { vm.dismissRoundWrong(); onBack() },
+                    onOpenAiReport = if (isAiBank && onOpenAiReport != null) {
+                        { onOpenAiReport(bankId) }
+                    } else null
                 )
 
                 else -> {
@@ -1787,7 +1795,8 @@ private fun FinishedView(
     onBack: () -> Unit,
     onRestart: () -> Unit,
     onBrushWrong: () -> Unit,
-    onExitWrong: () -> Unit
+    onExitWrong: () -> Unit,
+    onOpenAiReport: (() -> Unit)? = null
 ) {
     val extra = shuaColors
     Box(
@@ -1838,6 +1847,23 @@ private fun FinishedView(
                     )
                 ) {
                     Text(if (wrongOnly) "完成" else "返回", style = MaterialTheme.typography.labelLarge)
+                }
+                if (!wrongOnly && onOpenAiReport != null) {
+                    OutlinedButton(
+                        onClick = {
+                            com.examhelper.shua.ui.sound.Haptics.done()
+                            onOpenAiReport()
+                        },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 46.dp),
+                        shape = RoundedCornerShape(13.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = extra.amber),
+                        border = BorderStroke(1.dp, extra.amber.copy(alpha = 0.55f))
+                    ) {
+                        Text(
+                            "查看知识点掌握报告",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
                 }
                 if (!wrongOnly && wrongCount > 0) {
                     OutlinedButton(
