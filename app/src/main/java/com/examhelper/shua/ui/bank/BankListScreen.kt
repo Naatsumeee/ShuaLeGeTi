@@ -484,7 +484,7 @@ fun BankListScreen(
                             animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
                             label = "bankEditScale"
                         )
-                        val cardShape = remember { RoundedCornerShape(20.dp) }
+                        val cardShape = remember(extra.cardRadius) { RoundedCornerShape(extra.cardRadius) }
                         val visualOffset by animateFloatAsState(
                             targetValue = if (dragging) dragOffsetY else 0f,
                             animationSpec = if (dragging) {
@@ -923,7 +923,7 @@ private fun BankCard(
     var menuOpen by remember(bank.id) { mutableStateOf(false) }
     val fmt = remember { SimpleDateFormat("MM-dd HH:mm", Locale.getDefault()) }
     val extra = shuaColors
-    val shape = RoundedCornerShape(20.dp)
+    val shape = RoundedCornerShape(extra.cardRadius)
     PaperCard(
         modifier = Modifier
             .fillMaxWidth()

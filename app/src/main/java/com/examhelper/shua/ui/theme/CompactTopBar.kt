@@ -13,7 +13,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -52,26 +54,68 @@ fun CompactTopBar(
     actions: @Composable RowScope.() -> Unit = {}
 ) {
     val extra = shuaColors
+    if (extra.dockedChrome) {
+        Column(Modifier.fillMaxWidth()) {
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .padding(horizontal = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (onBack != null) {
+                    IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "返回",
+                            modifier = Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                } else {
+                    Box(Modifier.size(10.dp))
+                }
+                Text(
+                    title,
+                    style = serifTitle(21.sp, FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                actions()
+                Box(Modifier.size(6.dp))
+            }
+            HorizontalDivider(thickness = extra.borderWidth, color = extra.creamLineStrong)
+        }
+        return
+    }
+    val barShape = RoundedCornerShape(if (extra.style == UiStyle.WARM_PAPER) 16.dp else extra.cardRadius)
+    val barBorder = if (extra.style == UiStyle.WARM_PAPER) extra.creamLine else extra.creamLineStrong
     Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .shadow(
-                    elevation = 3.dp,
-                    shape = BarShape,
+                    elevation = if (extra.style == UiStyle.WARM_PAPER) 3.dp else 2.dp,
+                    shape = barShape,
                     clip = false,
-                    ambientColor = Color(0x143B2E18),
-                    spotColor = Color(0x1A322A1A)
+                    ambientColor = extra.shadowAmbient,
+                    spotColor = extra.shadowSpot
                 )
-                .clip(BarShape)
+                .clip(barShape)
                 .background(MaterialTheme.colorScheme.surface)
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = if (extra.isDark) 0.04f else 0.5f),
-                        1f to Color.Transparent
-                    )
+                .then(
+                    if (extra.useGlass) {
+                        Modifier.background(
+                            Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = if (extra.isDark) 0.04f else 0.5f),
+                                1f to Color.Transparent
+                            )
+                        )
+                    } else Modifier
                 )
-                .border(1.dp, extra.creamLine, BarShape)
+                .border(extra.borderWidth, barBorder, barShape)
                 .height(BarHeight)
                 .padding(horizontal = 6.dp),
             verticalAlignment = Alignment.CenterVertically

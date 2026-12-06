@@ -133,6 +133,7 @@ import com.examhelper.shua.ui.theme.serifTitle
 import com.examhelper.shua.ui.theme.safeBottomPadding
 import com.examhelper.shua.ui.theme.safeTopPadding
 import com.examhelper.shua.ui.theme.shuaColors
+import com.examhelper.shua.ui.theme.UiStyle
 
 /**
  * 做题界面（Mobile-First 紧凑布局）：
@@ -591,10 +592,9 @@ fun StudyScreen(
                         // 旧实现是 abs(drag) > 1f 时直接给 20dp，一离开原位就"啪"地糊上一块黑边；
                         // 现在阴影由 0 平滑长到 4dp（≈ 1 张纸抬起的厚度），并改用 graphicsLayer
                         // 一次性完成平移与阴影，避免每帧重组整棵卡片子树。
-                        val cardShape = remember { RoundedCornerShape(16.dp) }
-                        // 暖褐色投影，比纯黑柔和；暗黑模式下用纯黑以免发灰
-                        val shadowTint = if (MaterialTheme.colorScheme.background.luminance() > 0.5f)
-                            Color(0x38281F17) else Color(0x66000000)
+                        val cardRadius = if (extra.style == UiStyle.WARM_PAPER) 16.dp else extra.cardRadius
+                        val cardShape = remember(cardRadius) { RoundedCornerShape(cardRadius) }
+                        val shadowTint = extra.shadowSpot
                         val currentScroll = remember(q?.id) { ScrollState(0) }
                         Column(
                             Modifier
@@ -602,14 +602,18 @@ fun StudyScreen(
                                 .graphicsLayer {
                                     translationX = drag
                                     val prog = (kotlin.math.abs(drag) / w).coerceIn(0f, 1f)
-                                    // 极轻的一层阴影：只够让卡片"离开纸面"，不抢内容。
-                                    // 旧实现是 20dp 纯黑，一离开原位就糊上一圈黑边，非常突兀。
-                                    shadowElevation = 2.5f * prog * density
+                                    // 极轻的一层阴影：只够让卡片"离开纸面"，不抢内容；极简水墨/包豪斯零阴影
+                                    shadowElevation = if (extra.flatSurface) 0f else 2.5f * prog * density
                                     shape = cardShape
                                     clip = false
                                     ambientShadowColor = shadowTint
                                     spotShadowColor = shadowTint
                                 }
+                                .then(
+                                    if (extra.flatSurface && kotlin.math.abs(drag) > 1f) {
+                                        Modifier.border(extra.borderWidth, extra.creamLineStrong, cardShape)
+                                    } else Modifier
+                                )
                                 .background(MaterialTheme.colorScheme.background)
                                 .verticalScroll(currentScroll)
                                 .padding(horizontal = 14.dp)
