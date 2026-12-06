@@ -69,6 +69,7 @@ import com.examhelper.shua.ui.stats.StatsScreen
 import com.examhelper.shua.ui.study.StudyScreen
 import com.examhelper.shua.ui.study.StudySetupScreen
 import com.examhelper.shua.ui.theme.DockTab
+import com.examhelper.shua.ui.theme.shuaColors
 import com.examhelper.shua.ui.theme.LiquidDock
 import com.examhelper.shua.ui.wrongbook.WrongBookScreen
 import com.examhelper.shua.ui.wrongbook.WrongBookPdfExportScreen
@@ -204,20 +205,22 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
         val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
         Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-            // 顶部暖调晕染：给浮层玻璃提供可感知的底纹，同时避免纯平死板
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(220.dp)
-                    .background(
-                        androidx.compose.ui.graphics.Brush.verticalGradient(
-                            listOf(
-                                MaterialTheme.colorScheme.primary.copy(alpha = 0.07f),
-                                androidx.compose.ui.graphics.Color.Transparent
+                // 顶部氛围晕染：平淡/极简风格 topGlowAlpha == 0 时跳过
+                if (shuaColors.topGlowAlpha > 0f) {
+                    Box(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(220.dp)
+                            .background(
+                                androidx.compose.ui.graphics.Brush.verticalGradient(
+                                    listOf(
+                                        MaterialTheme.colorScheme.primary.copy(alpha = shuaColors.topGlowAlpha),
+                                        androidx.compose.ui.graphics.Color.Transparent
+                                    )
+                                )
                             )
-                        )
                     )
-            )
+                }
 
             Scaffold(
                 containerColor = androidx.compose.ui.graphics.Color.Transparent,

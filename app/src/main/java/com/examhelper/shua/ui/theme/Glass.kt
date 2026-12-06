@@ -74,32 +74,52 @@ fun GlassSurface(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val extra = shuaColors
-    val fill = extra.glassFill.copy(alpha = (extra.glassFill.alpha * fillAlpha).coerceIn(0.35f, 1f))
-    var base = modifier
-        .shadow(
-            elevation = elevation,
-            shape = shape,
-            clip = false,
-            ambientColor = Color(0x2A3B2E18),
-            spotColor = Color(0x33322A1A)
-        )
-        .clip(shape)
-        .background(fill)
-        .background(
-            Brush.verticalGradient(
-                0f to Color.White.copy(alpha = if (extra.isDark) 0.06f else 0.42f),
-                0.45f to Color.Transparent,
-                1f to Color.White.copy(alpha = if (extra.isDark) 0.02f else 0.10f)
+    val resolvedShape = if (extra.style == UiStyle.WARM_PAPER) shape else RoundedCornerShape(extra.cardRadius)
+    var base = if (!extra.useGlass) {
+        val resolvedElevation = if (extra.flatSurface) 0.dp else minOf(elevation, 4.dp)
+        modifier
+            .then(
+                if (resolvedElevation > 0.dp) {
+                    Modifier.shadow(
+                        elevation = resolvedElevation,
+                        shape = resolvedShape,
+                        clip = false,
+                        ambientColor = extra.shadowAmbient,
+                        spotColor = extra.shadowSpot
+                    )
+                } else Modifier
             )
-        )
-        .border(
-            width = 1.dp,
-            brush = Brush.verticalGradient(
-                0f to extra.glassStroke,
-                1f to extra.glassStroke.copy(alpha = 0.18f)
-            ),
-            shape = shape
-        )
+            .clip(resolvedShape)
+            .background(MaterialTheme.colorScheme.surface)
+            .border(extra.borderWidth, extra.creamLineStrong, resolvedShape)
+    } else {
+        val fill = extra.glassFill.copy(alpha = (extra.glassFill.alpha * fillAlpha).coerceIn(0.35f, 1f))
+        modifier
+            .shadow(
+                elevation = elevation,
+                shape = resolvedShape,
+                clip = false,
+                ambientColor = extra.shadowAmbient,
+                spotColor = extra.shadowSpot
+            )
+            .clip(resolvedShape)
+            .background(fill)
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (extra.isDark) 0.06f else 0.42f),
+                    0.45f to Color.Transparent,
+                    1f to Color.White.copy(alpha = if (extra.isDark) 0.02f else 0.10f)
+                )
+            )
+            .border(
+                width = extra.borderWidth,
+                brush = Brush.verticalGradient(
+                    0f to extra.glassStroke,
+                    1f to extra.glassStroke.copy(alpha = 0.18f)
+                ),
+                shape = resolvedShape
+            )
+    }
     if (onClick != null) base = base.clickable(onClick = onClick)
     Column(modifier = base) {
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
@@ -119,11 +139,25 @@ fun PaperCard(
     onClick: (() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val extra = shuaColors
+    val resolvedShape = if (extra.style == UiStyle.WARM_PAPER) shape else RoundedCornerShape(extra.cardRadius)
+    val resolvedElevation = if (extra.flatSurface) 0.dp else elevation
+    val resolvedBorder = if (borderColor == extra.creamLine && extra.flatSurface) extra.creamLineStrong else borderColor
     var base = modifier
-        .shadow(elevation, shape, clip = false, ambientColor = Color(0x1F3B2E18), spotColor = Color(0x1F322A1A))
-        .clip(shape)
+        .then(
+            if (resolvedElevation > 0.dp) {
+                Modifier.shadow(
+                    resolvedElevation,
+                    resolvedShape,
+                    clip = false,
+                    ambientColor = extra.shadowAmbient,
+                    spotColor = extra.shadowSpot
+                )
+            } else Modifier
+        )
+        .clip(resolvedShape)
         .background(container)
-        .border(1.dp, borderColor, shape)
+        .border(extra.borderWidth, resolvedBorder, resolvedShape)
     if (onClick != null) base = base.clickable(onClick = onClick)
     Column(modifier = base) {
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
@@ -170,10 +204,15 @@ fun SemanticChip(
         ChipTone.Amber -> extra.amberSoft to extra.amber
         ChipTone.Verdant -> extra.verdantSoft to extra.verdant
     }
+    val chipShape = RoundedCornerShape(extra.chipRadius)
     Box(
         modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(chipShape)
             .background(bg)
+            .then(
+                if (extra.flatSurface) Modifier.border(0.75.dp, fg.copy(alpha = 0.35f), chipShape)
+                else Modifier
+            )
             .padding(horizontal = 8.dp, vertical = 3.dp)
     ) {
         Text(text, style = MaterialTheme.typography.labelMedium, color = fg, maxLines = 1)
@@ -220,12 +259,14 @@ fun GlassIconButton(
     containerColor: Color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
     borderColor: Color = shuaColors.creamLine
 ) {
+    val extra = shuaColors
+    val btnShape: Shape = if (extra.flatSurface) RoundedCornerShape(extra.cardRadius) else CircleShape
     Box(
         modifier
             .size(36.dp)
-            .clip(CircleShape)
+            .clip(btnShape)
             .background(containerColor)
-            .border(1.dp, borderColor, CircleShape)
+            .border(extra.borderWidth, if (extra.flatSurface && borderColor == extra.creamLine) extra.creamLineStrong else borderColor, btnShape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
@@ -237,17 +278,20 @@ fun GlassIconButton(
 @Composable
 fun ParchmentBackdrop(modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     val extra = shuaColors
-    Box(
+    val bgModifier = if (extra.topGlowAlpha <= 0f) {
+        modifier
+    } else {
         modifier.background(
             Brush.verticalGradient(
                 listOf(
-                    extra.terracotta.copy(alpha = if (extra.isDark) 0.06f else 0.05f),
+                    extra.terracotta.copy(alpha = extra.topGlowAlpha),
                     Color.Transparent,
-                    extra.amber.copy(alpha = if (extra.isDark) 0.04f else 0.03f)
+                    extra.amber.copy(alpha = extra.topGlowAlpha * 0.6f)
                 )
             )
         )
-    ) {
+    }
+    Box(bgModifier) {
         content(this)
     }
 }

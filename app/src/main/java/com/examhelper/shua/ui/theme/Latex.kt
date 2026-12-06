@@ -52,7 +52,9 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -1504,7 +1506,7 @@ object Latex {
             "\\int" in math || "\\begin{" in math
     }
 
-    /** 把「普通文字 + 行内 `$公式$`」压成一条 AnnotatedString，保证能正常换行 */
+    /** 把「普通文字 + 行内 `$公式$`」压成一条 AnnotatedString，保证能正常换行并保护中英文标点边界 */
     private fun annotateMixed(
         text: String,
         baseSp: Float,
@@ -1513,10 +1515,22 @@ object Latex {
     ): AnnotatedString = buildAnnotatedString {
         var i = 0
         val buf = StringBuilder()
+        var lastAppended: Char? = null
 
         fun flushBuf() {
             if (buf.isNotEmpty()) {
-                append(buf.toString())
+                val safe = ChineseTypography.applyKinsoku(buf.toString())
+                if (safe.isNotEmpty()) {
+                    val prev = lastAppended
+                    val first = safe.first()
+                    if (prev != null && !prev.isWhitespace() && prev != ChineseTypography.WJ &&
+                        ChineseTypography.isNoLineStart(first) && !ChineseTypography.isNoLineEnd(prev)
+                    ) {
+                        append(ChineseTypography.WJ)
+                    }
+                    append(safe)
+                    lastAppended = safe.last()
+                }
                 buf.clear()
             }
         }
@@ -1539,9 +1553,17 @@ object Latex {
                 break
             }
             flushBuf()
+            val prev = lastAppended
+            if (prev != null && ChineseTypography.isNoLineEnd(prev)) {
+                append(ChineseTypography.WJ)
+            }
+            val mathAnnotated = annotate(text.substring(i + 1, close), baseSp, true, mathFont)
             pushStyle(SpanStyle(color = mathColor))
-            append(annotate(text.substring(i + 1, close), baseSp, true, mathFont))
+            append(mathAnnotated)
             pop()
+            if (mathAnnotated.isNotEmpty()) {
+                lastAppended = mathAnnotated.last()
+            }
             i = close + 1
         }
         flushBuf()
@@ -1549,9 +1571,7 @@ object Latex {
 
     /**
      * 混排渲染：普通文字按 [style] 输出，行内公式与正文同处一行，
-     * 行间公式（`$$..$$`）单独成行并居中。
-     *
-     * 不含 `$` 的文本会退化为单个 Text（不额外测量、不额外重建）。
+     * 行间公式（`$$..$$`）单独成行并居中；多段落自动拆分为独立段落并附加阅读段间距。
      *
      * @param allowDisplay 是否把 `$$..$$` 当行间公式单独成行。选项、按钮、标签这类
      *        高度受限的场景必须传 false——否则一个 `$$` 就会把整行撑成两行并居中错位。
@@ -1565,21 +1585,74 @@ object Latex {
         mathFontFamily: FontFamily = FontFamily.Serif,
         maxLines: Int = Int.MAX_VALUE,
         textAlign: TextAlign? = null,
-        allowDisplay: Boolean = true
+        allowDisplay: Boolean = true,
+        paragraphSpacing: Dp = Dp.Unspecified
     ) {
         val segs = remember(text, allowDisplay) { splitSegments(text, allowDisplay) }
         val baseSp = if (style.fontSize.isSp) style.fontSize.value else 15f
+        val resolvedStyle = ChineseTypography.applyStyle(style)
+        val overflow = if (maxLines < Int.MAX_VALUE) TextOverflow.Ellipsis else TextOverflow.Clip
 
-        // 全是普通文字：一条 Text 搞定，零额外开销
-        if (segs.size == 1 && segs[0] is Seg.Plain) {
+        // 行数受限的预览场景：保持单 Text 渲染以确保 maxLines 截断生效
+        if (maxLines < Int.MAX_VALUE && segs.size == 1 && segs[0] is Seg.Plain) {
             val body = (segs[0] as Seg.Plain).text
             if ('$' !in body) {
+                val safe = remember(body) { ChineseTypography.applyKinsoku(body) }
                 Text(
-                    text = body,
+                    text = safe,
                     modifier = modifier,
-                    style = style,
+                    style = resolvedStyle,
                     color = color,
                     maxLines = maxLines,
+                    overflow = overflow,
+                    textAlign = textAlign
+                )
+            } else {
+                Text(
+                    text = remember(body, baseSp) {
+                        annotateMixed(body, baseSp, mathFontFamily, color)
+                    },
+                    modifier = modifier,
+                    style = resolvedStyle,
+                    color = color,
+                    maxLines = maxLines,
+                    overflow = overflow,
+                    textAlign = textAlign
+                )
+            }
+            return
+        }
+
+        // 将普通文本按段落拆分，消除空行并统一管理段间距
+        val items = remember(segs) {
+            buildList {
+                segs.forEach { seg ->
+                    when (seg) {
+                        is Seg.Plain -> {
+                            val paras = ChineseTypography.splitParagraphs(seg.text)
+                            if (paras.isEmpty()) {
+                                if (seg.text.isNotBlank()) add(Seg.Plain(seg.text))
+                            } else {
+                                paras.forEach { add(Seg.Plain(it)) }
+                            }
+                        }
+                        is Seg.Display -> add(seg)
+                    }
+                }
+            }
+        }
+
+        if (items.size == 1 && items[0] is Seg.Plain) {
+            val body = (items[0] as Seg.Plain).text
+            if ('$' !in body) {
+                val safe = remember(body) { ChineseTypography.applyKinsoku(body) }
+                Text(
+                    text = safe,
+                    modifier = modifier,
+                    style = resolvedStyle,
+                    color = color,
+                    maxLines = maxLines,
+                    overflow = overflow,
                     textAlign = textAlign
                 )
                 return
@@ -1589,32 +1662,56 @@ object Latex {
                     annotateMixed(body, baseSp, mathFontFamily, color)
                 },
                 modifier = modifier,
-                style = style,
+                style = resolvedStyle,
                 color = color,
                 maxLines = maxLines,
+                overflow = overflow,
                 textAlign = textAlign
             )
             return
         }
 
+        val plainCount = items.count { it is Seg.Plain }
+        val gap = if (paragraphSpacing != Dp.Unspecified) {
+            paragraphSpacing
+        } else {
+            ChineseTypography.paragraphSpacing(plainCount.coerceAtLeast(items.size), baseSp)
+                .coerceAtLeast(6.dp)
+        }
+
         Column(
             modifier = modifier,
-            verticalArrangement = Arrangement.spacedBy(5.dp)
+            verticalArrangement = Arrangement.spacedBy(gap)
         ) {
-            segs.forEach { seg ->
+            items.forEach { seg ->
                 when (seg) {
-                    is Seg.Plain -> Text(
-                        text = remember(seg.text, baseSp) {
-                            annotateMixed(seg.text, baseSp, mathFontFamily, color)
-                        },
-                        style = style,
-                        color = color,
-                        maxLines = maxLines,
-                        textAlign = textAlign
-                    )
+                    is Seg.Plain -> {
+                        if ('$' !in seg.text) {
+                            val safe = remember(seg.text) { ChineseTypography.applyKinsoku(seg.text) }
+                            Text(
+                                text = safe,
+                                style = resolvedStyle,
+                                color = color,
+                                maxLines = maxLines,
+                                overflow = overflow,
+                                textAlign = textAlign
+                            )
+                        } else {
+                            Text(
+                                text = remember(seg.text, baseSp) {
+                                    annotateMixed(seg.text, baseSp, mathFontFamily, color)
+                                },
+                                style = resolvedStyle,
+                                color = color,
+                                maxLines = maxLines,
+                                overflow = overflow,
+                                textAlign = textAlign
+                            )
+                        }
+                    }
                     is Seg.Display -> LatexView(
                         source = seg.math,
-                        style = style,
+                        style = resolvedStyle,
                         color = color,
                         mathFontFamily = mathFontFamily
                     )

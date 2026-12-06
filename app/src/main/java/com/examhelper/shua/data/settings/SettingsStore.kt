@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.examhelper.shua.data.llm.ReasoningEffort
+import com.examhelper.shua.ui.theme.UiStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -36,6 +37,8 @@ data class AppSettings(
     val hapticDuration: Int = 3,
     /** 暗黑护眼（橄榄柔光夜读）模式；null = 跟随系统 */
     val darkMode: Boolean? = null,
+    /** 全局 UI 主题风格 */
+    val uiStyle: UiStyle = UiStyle.WARM_PAPER,
     /** 自定义系统提示词（空 = 默认） */
     val customParsePrompt: String = "",
     val customAnswerPrompt: String = "",
@@ -68,6 +71,7 @@ class SettingsStore(private val context: Context) {
         val HAPTIC_STRENGTH = intPreferencesKey("haptic_strength_v2")
         val HAPTIC_DURATION = intPreferencesKey("haptic_duration_v2")
         val DARK_MODE = stringPreferencesKey("dark_mode") // "system" / "on" / "off"
+        val UI_STYLE = stringPreferencesKey("ui_style")
         val CUSTOM_PARSE_PROMPT = stringPreferencesKey("custom_parse_prompt")
         val CUSTOM_ANSWER_PROMPT = stringPreferencesKey("custom_answer_prompt")
         val REASONING_EFFORT = stringPreferencesKey("reasoning_effort")
@@ -92,6 +96,7 @@ class SettingsStore(private val context: Context) {
                 "off" -> false
                 else -> null
             },
+            uiStyle = UiStyle.fromId(p[Keys.UI_STYLE]),
             customParsePrompt = p[Keys.CUSTOM_PARSE_PROMPT] ?: "",
             customAnswerPrompt = p[Keys.CUSTOM_ANSWER_PROMPT] ?: "",
             reasoningEffort = ReasoningEffort.fromName(p[Keys.REASONING_EFFORT]),
@@ -118,6 +123,7 @@ class SettingsStore(private val context: Context) {
             null -> "system"
         }
     }
+    suspend fun setUiStyle(v: UiStyle) = context.dataStore.edit { it[Keys.UI_STYLE] = v.id }
     suspend fun setCustomParsePrompt(v: String) = context.dataStore.edit { it[Keys.CUSTOM_PARSE_PROMPT] = v.take(8000) }
     suspend fun setCustomAnswerPrompt(v: String) = context.dataStore.edit { it[Keys.CUSTOM_ANSWER_PROMPT] = v.take(8000) }
     suspend fun setReasoningEffort(v: ReasoningEffort) =

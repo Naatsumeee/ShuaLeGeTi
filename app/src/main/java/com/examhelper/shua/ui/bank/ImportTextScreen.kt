@@ -38,6 +38,7 @@ import com.examhelper.shua.data.db.QuestionType
 import com.examhelper.shua.data.model.ParsedQuestion
 import com.examhelper.shua.ui.theme.CompactTopBar
 import com.examhelper.shua.ui.theme.ChipTone
+import com.examhelper.shua.ui.theme.Latex
 import com.examhelper.shua.ui.theme.PaperCard
 import com.examhelper.shua.ui.theme.SemanticChip
 import com.examhelper.shua.ui.theme.serifTitle
@@ -163,7 +164,7 @@ private fun ParsedQuestionCard(index: Int, q: ParsedQuestion) {
                 if (q.answer != null) SemanticChip("有答案", ChipTone.Neutral)
                 else SemanticChip("待 AI 补全", ChipTone.Amber)
             }
-            Text(q.stem, style = MaterialTheme.typography.bodyMedium)
+            Latex.LatexText(text = q.stem, style = MaterialTheme.typography.bodyMedium)
             if (q.options.isNotEmpty()) {
                 Text(
                     q.options.joinToString("   ") { "${it.key}. ${it.text.take(14)}" },

@@ -169,6 +169,7 @@ class StudyViewModel(
     private var questionShownAt: Long = 0L
     private val askRevisions = AskRevisionState()
     private val activeAskQuestions = ConcurrentHashMap.newKeySet<Long>()
+    private var openingAsk = false
 
     /** 本轮做错的题号集合（完成页「刷本轮错题」用；开始新一轮即清空） */
     private var roundWrongIds: MutableSet<Long> = mutableSetOf()
@@ -861,23 +862,51 @@ class StudyViewModel(
     // 问 AI：做题页常驻入口 + 深度解题后的连续追问
     // ------------------------------------------------------------------
 
-    /** 展开 / 收起追问面板；展开时若还没有对话，先放一句开场提示 */
+    /** 幂等关闭追问面板 */
+    fun closeAsk() {
+        val s = _state.value
+        if (s.askOpen || s.askError != null) {
+            _state.value = s.copy(askOpen = false, askError = null)
+        }
+    }
+
+    /** 展开 / 收起追问面板；未配置模型且无历史对话时直接提示而不弹窗 */
     fun toggleAsk() {
         val s = _state.value
         // 收起永远允许（哪怕题目已经切换/卸载），否则面板会卡在屏幕上关不掉
         if (s.askOpen) {
-            _state.value = s.copy(askOpen = false, askError = null)
+            closeAsk()
             return
         }
-        if (s.session?.question == null) return
-        _state.value = s.copy(askOpen = true, askError = null)
-        // 面板上写明这次走哪个模型：用户配了多个模型时不该靠猜
-        if (s.askModelName == null) {
-            viewModelScope.launch {
-                val name = resolveModelName()
-                if (_state.value.askModelName == null) {
-                    _state.value = _state.value.copy(askModelName = name)
+        if (s.session?.question == null || openingAsk) return
+        openingAsk = true
+        viewModelScope.launch {
+            try {
+                val provider = runCatching { resolveProvider() }.getOrNull()
+                val cur = _state.value
+                if (cur.session?.question == null || cur.askOpen) return@launch
+                if (provider == null) {
+                    if (cur.chat.isEmpty()) {
+                        _state.value = cur.copy(
+                            askModelName = "未配置模型",
+                            toast = "尚未配置 AI 模型，请先到设置页添加"
+                        )
+                    } else {
+                        _state.value = cur.copy(
+                            askOpen = true,
+                            askModelName = "未配置模型",
+                            askError = "尚未配置 AI 模型，请先到设置页添加"
+                        )
+                    }
+                } else {
+                    _state.value = cur.copy(
+                        askOpen = true,
+                        askError = null,
+                        askModelName = "${provider.name} · ${provider.model}"
+                    )
                 }
+            } finally {
+                openingAsk = false
             }
         }
     }

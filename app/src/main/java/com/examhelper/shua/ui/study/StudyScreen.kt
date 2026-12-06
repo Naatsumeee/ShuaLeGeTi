@@ -88,13 +88,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.Snapshot
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onSizeChanged
@@ -133,6 +137,7 @@ import com.examhelper.shua.ui.theme.serifTitle
 import com.examhelper.shua.ui.theme.safeBottomPadding
 import com.examhelper.shua.ui.theme.safeTopPadding
 import com.examhelper.shua.ui.theme.shuaColors
+import com.examhelper.shua.ui.theme.UiStyle
 
 /**
  * 做题界面（Mobile-First 紧凑布局）：
@@ -154,30 +159,17 @@ fun StudyScreen(
     }
     TrackStudyDuration()
     var showSheet by remember { mutableStateOf(false) }
-    var askClosing by remember { mutableStateOf(false) }
     var editingQuestion by remember { mutableStateOf<Question?>(null) }
     var addingNoteForId by remember { mutableStateOf<Long?>(null) }
     var editingNoteTarget by remember { mutableStateOf<Pair<Long, QuestionNote>?>(null) }
     var toastMsg by remember { mutableStateOf<String?>(null) }
     val pageScope = rememberCoroutineScope()
-    val askSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     val extra = shuaColors
     val compact = isCompactWidth()
-    LaunchedEffect(state.askOpen) { if (state.askOpen) askSheetState.show() }
     LaunchedEffect(state.toast) {
         state.toast?.let {
             toastMsg = it
             vm.clearToast()
-        }
-    }
-
-    fun closeAskSheet() {
-        if (askClosing) return
-        askClosing = true
-        pageScope.launch {
-            askSheetState.hide()
-            vm.toggleAsk()
-            askClosing = false
         }
     }
 
@@ -218,9 +210,9 @@ fun StudyScreen(
                     IconAction(Icons.Filled.Refresh, "重置", extra.inkFaint) { vm.resetRandom() }
                 }
                 // 常驻「问 AI」入口：任何时候都能就当前题目提问
-                AskAiButton(compact = compact, active = state.askOpen && !askClosing) {
+                AskAiButton(compact = compact, active = state.askOpen) {
                     if (state.askOpen) {
-                        closeAskSheet()
+                        vm.closeAsk()
                     } else {
                         vm.toggleAsk()
                     }
@@ -379,20 +371,24 @@ fun StudyScreen(
                     } else {
                         session?.indexInQueue ?: 0
                     }
-                    LaunchedEffect(pageKey) {
-                        if (frozen) {
-                            // 新题已在位：撤掉快照即可，不能再补一段动画
-                            frozen = false
-                            drag = 0f
-                        }
-                    }
-                    // 兜底：万一 pageKey 没变（切题失败 / 卡在队尾），别把用户锁死在快照里
-                    LaunchedEffect(frozen) {
-                        if (frozen) {
-                            kotlinx.coroutines.delay(900)
-                            if (frozen) {
+                    LaunchedEffect(pageKey, session?.question?.id) {
+                        if (shouldUnfreezeCard(frozen, snapCur?.id, session?.question?.id)) {
+                            // 新题已在位且与快照同题：原子撤掉快照，零闪动
+                            Snapshot.withMutableSnapshot {
                                 frozen = false
                                 drag = 0f
+                            }
+                        }
+                    }
+                    // 兜底：万一 pageKey 或题号未变（切题失败 / 卡在队尾），别把用户锁死在快照里
+                    LaunchedEffect(frozen) {
+                        if (frozen) {
+                            kotlinx.coroutines.delay(600)
+                            if (frozen) {
+                                Snapshot.withMutableSnapshot {
+                                    frozen = false
+                                    drag = 0f
+                                }
                             }
                         }
                     }
@@ -437,12 +433,13 @@ fun StudyScreen(
                      */
 
                     fun runFlip(dir: Int) {
+                        if (frozen) return
                         flipDir = dir
                         flipTick += 1
                     }
 
                     LaunchedEffect(flipTick) {
-                        if (flipTick == 0) return@LaunchedEffect
+                        if (flipTick == 0 || frozen) return@LaunchedEffect
                         val dir = flipDir
                         val target = if (dir > 0) liveNext else livePrev
                         if (target == null) {
@@ -459,30 +456,27 @@ fun StudyScreen(
                         // 协程内读取：拿到的是此刻真实的布局宽度，而不是组合时的 1f
                         val width = pageWidth.intValue.toFloat().coerceAtLeast(1f)
                         val from = drag
-                        val to = if (dir > 0) {
-                            // 保证有效行程：起点太靠右时先把目标压到 -(from + 0.9w)
-                            minOf(-width, from - width * 0.9f)
-                        } else {
-                            maxOf(width, from + width * 0.9f)
-                        }
+                        val to = computeFlipTarget(dir, width)
+                        val durationMs = ((kotlin.math.abs(to - from) / width).coerceIn(0.35f, 1f) * 240f).toInt()
                         animate(
                             initialValue = from,
                             targetValue = to,
-                            animationSpec = tween(260, easing = FastOutSlowInEasing)
+                            animationSpec = tween(durationMs, easing = FastOutSlowInEasing)
                         ) { v, _ -> drag = v }
-                        // 交接：目标题此刻正好站在 0 位，把它拍成快照后 drag 归零，
-                        // 屏幕一帧都不闪；等 VM reload() 回来再撤快照。
-                        if (dir > 0) {
-                            snapCur = snapNext ?: liveNext
-                            snapPrev = cur
-                            snapNext = null
-                        } else {
-                            snapCur = snapPrev ?: livePrev
-                            snapPrev = null
-                            snapNext = cur
+                        // 交接：原子提交快照与 drag = 0f，避免高刷屏/慢机拆成两帧闪回旧题
+                        Snapshot.withMutableSnapshot {
+                            if (dir > 0) {
+                                snapCur = snapNext ?: liveNext
+                                snapPrev = cur
+                                snapNext = null
+                            } else {
+                                snapCur = snapPrev ?: livePrev
+                                snapPrev = null
+                                snapNext = cur
+                            }
+                            frozen = true
+                            drag = 0f
                         }
-                        frozen = true
-                        drag = 0f
                         if (dir > 0) vm.next() else vm.prev()
                     }
                     fun flipForward() = runFlip(1)
@@ -504,10 +498,7 @@ fun StudyScreen(
                                     lastMoveAt = System.currentTimeMillis()
                                     // 没有邻题的那一侧只给一点点阻尼位移，暗示"到头了"；
                                     // 有邻题时上限就是一屏——最远正好滑到下一题，不会翻过头。
-                                    drag = (drag + delta).coerceIn(
-                                        if (canPrev) -w else -w * 0.16f,
-                                        if (canNext) w else w * 0.16f
-                                    )
+                                    drag = clampDragOffset(drag + delta, w, canPrev = canPrev, canNext = canNext)
                                 },
                                 onDragStarted = {
                                     if (!frozen) {
@@ -546,28 +537,34 @@ fun StudyScreen(
                                             // 于是"滑出完成"与"内容交接"是同一个画面
                                             val cur = session?.question
                                             val nxt = liveNext
+                                            val durationMs = ((kotlin.math.abs(-w - drag) / w).coerceIn(0.35f, 1f) * 240f).toInt()
                                             Animatable(drag).animateTo(
-                                                -w, tween(260, easing = FastOutSlowInEasing)
+                                                -w, tween(durationMs, easing = FastOutSlowInEasing)
                                             ) { drag = value }
-                                            snapCur = nxt
-                                            snapPrev = cur
-                                            snapNext = null
-                                            frozen = true
-                                            drag = 0f
+                                            Snapshot.withMutableSnapshot {
+                                                snapCur = nxt
+                                                snapPrev = cur
+                                                snapNext = null
+                                                frozen = true
+                                                drag = 0f
+                                            }
                                             vm.next()
                                         }
                                         goPrev -> {
                                             com.examhelper.shua.ui.sound.Haptics.tick()
                                             val cur = session?.question
                                             val prv = livePrev
+                                            val durationMs = ((kotlin.math.abs(w - drag) / w).coerceIn(0.35f, 1f) * 240f).toInt()
                                             Animatable(drag).animateTo(
-                                                w, tween(260, easing = FastOutSlowInEasing)
+                                                w, tween(durationMs, easing = FastOutSlowInEasing)
                                             ) { drag = value }
-                                            snapCur = prv
-                                            snapPrev = null
-                                            snapNext = cur
-                                            frozen = true
-                                            drag = 0f
+                                            Snapshot.withMutableSnapshot {
+                                                snapCur = prv
+                                                snapPrev = null
+                                                snapNext = cur
+                                                frozen = true
+                                                drag = 0f
+                                            }
                                             vm.prev()
                                         }
                                         else -> Animatable(drag).animateTo(
@@ -578,23 +575,20 @@ fun StudyScreen(
                             )
                     ) {
                         if (canPrev) {
-                            PeekSlot(x = drag - w) {
+                            PeekSlot(offsetX = { drag - w }) {
                                 livePrev?.let { PeekPage(it, state.mode, vm, compact, stateFor(it)) }
                             }
                         }
                         if (liveNext != null) {
-                            PeekSlot(x = drag + w) {
+                            PeekSlot(offsetX = { drag + w }) {
                                 liveNext?.let { PeekPage(it, state.mode, vm, compact, stateFor(it)) }
                             }
                         }
                         // 当前题：不透明底色 + 随位移柔和升起的阴影，拖动时压在邻卡之上形成遮罩。
-                        // 旧实现是 abs(drag) > 1f 时直接给 20dp，一离开原位就"啪"地糊上一块黑边；
-                        // 现在阴影由 0 平滑长到 4dp（≈ 1 张纸抬起的厚度），并改用 graphicsLayer
-                        // 一次性完成平移与阴影，避免每帧重组整棵卡片子树。
-                        val cardShape = remember { RoundedCornerShape(16.dp) }
-                        // 暖褐色投影，比纯黑柔和；暗黑模式下用纯黑以免发灰
-                        val shadowTint = if (MaterialTheme.colorScheme.background.luminance() > 0.5f)
-                            Color(0x38281F17) else Color(0x66000000)
+                        // 所有随 drag 变化的平移/阴影/边框都在绘制期读取，避免逐帧重组与 RenderNode 重建闪屏。
+                        val cardRadius = if (extra.style == UiStyle.WARM_PAPER) 16.dp else extra.cardRadius
+                        val cardShape = remember(cardRadius) { RoundedCornerShape(cardRadius) }
+                        val shadowTint = extra.shadowSpot
                         val currentScroll = remember(q?.id) { ScrollState(0) }
                         Column(
                             Modifier
@@ -602,15 +596,25 @@ fun StudyScreen(
                                 .graphicsLayer {
                                     translationX = drag
                                     val prog = (kotlin.math.abs(drag) / w).coerceIn(0f, 1f)
-                                    // 极轻的一层阴影：只够让卡片"离开纸面"，不抢内容。
-                                    // 旧实现是 20dp 纯黑，一离开原位就糊上一圈黑边，非常突兀。
-                                    shadowElevation = 2.5f * prog * density
+                                    // 极轻的一层阴影：只够让卡片"离开纸面"，不抢内容；极简水墨/包豪斯零阴影
+                                    shadowElevation = if (extra.flatSurface) 0f else 2.5f * prog * density
                                     shape = cardShape
                                     clip = false
                                     ambientShadowColor = shadowTint
                                     spotShadowColor = shadowTint
                                 }
                                 .background(MaterialTheme.colorScheme.background)
+                                .drawWithContent {
+                                    drawContent()
+                                    if (extra.flatSurface && kotlin.math.abs(drag) > 1f) {
+                                        val r = cardRadius.toPx()
+                                        drawRoundRect(
+                                            color = extra.creamLineStrong,
+                                            cornerRadius = CornerRadius(r, r),
+                                            style = Stroke(width = extra.borderWidth.toPx())
+                                        )
+                                    }
+                                }
                                 .verticalScroll(currentScroll)
                                 .padding(horizontal = 14.dp)
                                 .padding(top = 2.dp, bottom = 6.dp),
@@ -681,10 +685,12 @@ fun StudyScreen(
 
     // ---- 问 AI 追问面板 ----
     if (state.askOpen) {
+        val askSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+        var closing by remember { mutableStateOf(false) }
         ModalBottomSheet(
             onDismissRequest = {
                 com.examhelper.shua.ui.sound.Haptics.tap()
-                closeAskSheet()
+                vm.closeAsk()
             },
             containerColor = MaterialTheme.colorScheme.surface,
             contentWindowInsets = { WindowInsets.ime },
@@ -704,8 +710,17 @@ fun StudyScreen(
                 onAsk = vm::ask,
                 onClear = vm::clearAsk,
                 onDismiss = {
+                    if (closing) return@AskAiPanel
+                    closing = true
                     com.examhelper.shua.ui.sound.Haptics.tap()
-                    closeAskSheet()
+                    pageScope.launch {
+                        try {
+                            runCatching { askSheetState.hide() }
+                        } finally {
+                            closing = false
+                            vm.closeAsk()
+                        }
+                    }
                 }
             )
         }
@@ -790,17 +805,39 @@ fun StudyScreen(
     }
 }
 
+internal fun clampDragOffset(
+    offset: Float,
+    width: Float,
+    canPrev: Boolean,
+    canNext: Boolean
+): Float {
+    val w = width.coerceAtLeast(1f)
+    return offset.coerceIn(
+        if (canNext) -w else -w * 0.16f,
+        if (canPrev) w else w * 0.16f
+    )
+}
+
+internal fun computeFlipTarget(dir: Int, width: Float): Float {
+    val w = width.coerceAtLeast(1f)
+    return if (dir > 0) -w else w
+}
+
+internal fun shouldUnfreezeCard(
+    frozen: Boolean,
+    snapCurId: Long?,
+    liveQuestionId: Long?
+): Boolean = frozen && snapCurId != null && liveQuestionId == snapCurId
+
 /**
- * 邻卡槽位：整屏宽，按 [x] 横向偏移。
- * 内边距必须与当前题卡片逐项一致（h14 / top2 / bottom6 + spacedBy 8），
- * 否则滑入时内容会"缩一下再长开"。
+ * 邻卡槽位：整屏宽，在绘制阶段按 [offsetX] 横向偏移（与当前卡同相位，避免逐帧重组和闪屏）。
  */
 @Composable
-private fun PeekSlot(x: Float, content: @Composable () -> Unit) {
+private fun PeekSlot(offsetX: () -> Float, content: @Composable () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
-            .offset { IntOffset(x.toInt(), 0) }
+            .graphicsLayer { translationX = offsetX() }
     ) { content() }
 }
 
@@ -836,6 +873,7 @@ private fun PeekPage(
     Column(
         Modifier
             .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
             .verticalScroll(scroll)
             .padding(horizontal = 14.dp)
             .padding(top = 2.dp, bottom = 6.dp),
@@ -919,6 +957,7 @@ private fun QuestionBody(
                     style = MaterialTheme.typography.labelSmall,
                     color = extra.amber
                 )
+                Spacer(Modifier.height(4.dp))
                 Latex.LatexText(
                     text = it,
                     style = MaterialTheme.typography.bodySmall,

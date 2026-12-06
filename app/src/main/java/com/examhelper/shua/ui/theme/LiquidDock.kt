@@ -22,9 +22,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableFloatStateOf
@@ -96,7 +98,9 @@ fun LiquidDock(
     val currentRouteState = rememberUpdatedState(currentRoute)
     val onSelectState = rememberUpdatedState(onSelect)
 
-    Box(
+    val outerModifier = if (extra.dockedChrome) {
+        modifier.fillMaxWidth()
+    } else {
         modifier
             .fillMaxWidth()
             .padding(
@@ -104,70 +108,102 @@ fun LiquidDock(
                 end = 14.dp,
                 bottom = if (bottomInset > 14.dp) bottomInset else 14.dp
             )
-    ) {
-        BoxWithConstraints(
-            Modifier
-                .fillMaxWidth()
-                .height(DockHeight)
-                .shadow(
-                    elevation = 16.dp,
-                    shape = DockShape,
-                    clip = false,
-                    ambientColor = Color(0x2B4A3A22),
-                    spotColor = Color(0x403A2C18)
+    }
+    val dockShape = if (extra.style == UiStyle.WARM_PAPER) DockShape else RoundedCornerShape(extra.cardRadius)
+    val pillShape = if (extra.style == UiStyle.WARM_PAPER) PillShape else RoundedCornerShape((extra.cardRadius - 2.dp).coerceAtLeast(4.dp))
+    val containerModifier = if (extra.dockedChrome) {
+        val bg = if (extra.useGlass) MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
+        else MaterialTheme.colorScheme.surface
+        Modifier
+            .fillMaxWidth()
+            .background(bg)
+            .padding(bottom = bottomInset)
+            .height(58.dp)
+    } else if (!extra.useGlass) {
+        Modifier
+            .fillMaxWidth()
+            .height(DockHeight)
+            .shadow(
+                elevation = 8.dp,
+                shape = dockShape,
+                clip = false,
+                ambientColor = extra.shadowAmbient,
+                spotColor = extra.shadowSpot
+            )
+            .clip(dockShape)
+            .background(Brush.verticalGradient(listOf(extra.dockBgTop, extra.dockBgBottom)))
+            .border(extra.borderWidth, extra.creamLineStrong, dockShape)
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .height(DockHeight)
+            .shadow(
+                elevation = 16.dp,
+                shape = dockShape,
+                clip = false,
+                ambientColor = if (extra.style == UiStyle.WARM_PAPER) Color(0x2B4A3A22) else extra.shadowAmbient,
+                spotColor = if (extra.style == UiStyle.WARM_PAPER) Color(0x403A2C18) else extra.shadowSpot
+            )
+            .clip(dockShape)
+            // ① 玻璃本体：提高不透明度 + 内层高斯模糊柔光，保持通透感同时避免底层文字透出干扰
+            .background(
+                Brush.verticalGradient(
+                    listOf(extra.dockBgTop, extra.dockBgBottom)
                 )
-                .clip(DockShape)
-                // ① 玻璃本体：提高不透明度 + 内层高斯模糊柔光，保持通透感同时避免底层文字透出干扰
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            if (extra.isDark) Color(0xEC32322A) else Color(0xEEFFFDF9),
-                            if (extra.isDark) Color(0xE223231E) else Color(0xE4F4EFE2)
-                        )
+            )
+            // ② 顶部镜面高光带（浅色下这一层才是"玻璃感"的来源）
+            .background(
+                Brush.verticalGradient(
+                    0f to Color.White.copy(alpha = if (extra.isDark) 0.14f else 0.92f),
+                    0.30f to Color.White.copy(alpha = if (extra.isDark) 0.04f else 0.28f),
+                    0.62f to Color.Transparent,
+                    1f to extra.terracotta.copy(alpha = if (extra.isDark) 0.05f else 0.10f)
+                )
+            )
+            // ③ 渐变描边：上缘纯白、下缘暖赤陶，模拟凸面折射
+            .border(
+                1.dp,
+                Brush.verticalGradient(
+                    listOf(
+                        Color.White.copy(alpha = if (extra.isDark) 0.26f else 1f),
+                        extra.terracotta.copy(alpha = if (extra.isDark) 0.12f else 0.18f),
+                        Color.White.copy(alpha = if (extra.isDark) 0.10f else 0.60f)
                     )
-                )
-                // ② 顶部镜面高光带（浅色下这一层才是"玻璃感"的来源）
-                .background(
-                    Brush.verticalGradient(
-                        0f to Color.White.copy(alpha = if (extra.isDark) 0.14f else 0.92f),
-                        0.30f to Color.White.copy(alpha = if (extra.isDark) 0.04f else 0.28f),
-                        0.62f to Color.Transparent,
-                        1f to extra.terracotta.copy(alpha = if (extra.isDark) 0.05f else 0.10f)
-                    )
-                )
-                // ③ 渐变描边：上缘纯白、下缘暖赤陶，模拟凸面折射
-                .border(
-                    1.dp,
-                    Brush.verticalGradient(
-                        listOf(
-                            Color.White.copy(alpha = if (extra.isDark) 0.26f else 1f),
-                            extra.terracotta.copy(alpha = if (extra.isDark) 0.12f else 0.18f),
-                            Color.White.copy(alpha = if (extra.isDark) 0.10f else 0.60f)
-                        )
-                    ),
-                    DockShape
-                )
-        ) {
+                ),
+                dockShape
+            )
+    }
+
+    Box(outerModifier) {
+        BoxWithConstraints(containerModifier) {
             val cellW = maxWidth / tabs.size
             val cellPx = with(density) { cellW.toPx() }
             val pillW = cellW - 8.dp
             val scope = rememberCoroutineScope()
 
-            // 内层高斯模糊柔光层（API 31+ 硬件 RenderEffect 高斯模糊），只柔化玻璃底衬，不影响前景图标锐度
-            Box(
-                Modifier
-                    .matchParentSize()
-                    .blur(12.dp)
-                    .background(
-                        Brush.horizontalGradient(
-                            listOf(
-                                extra.terracotta.copy(alpha = if (extra.isDark) 0.08f else 0.06f),
-                                Color.White.copy(alpha = if (extra.isDark) 0.06f else 0.24f),
-                                extra.amber.copy(alpha = if (extra.isDark) 0.07f else 0.05f)
+            if (extra.dockedChrome) {
+                HorizontalDivider(
+                    modifier = Modifier.align(Alignment.TopCenter),
+                    thickness = extra.borderWidth,
+                    color = extra.creamLineStrong
+                )
+            } else if (extra.useGlass) {
+                // 内层高斯模糊柔光层（API 31+ 硬件 RenderEffect 高斯模糊），只柔化玻璃底衬，不影响前景图标锐度
+                Box(
+                    Modifier
+                        .matchParentSize()
+                        .blur(12.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    extra.terracotta.copy(alpha = if (extra.isDark) 0.08f else 0.06f),
+                                    Color.White.copy(alpha = if (extra.isDark) 0.06f else 0.24f),
+                                    extra.amber.copy(alpha = if (extra.isDark) 0.07f else 0.05f)
+                                )
                             )
                         )
-                    )
-            )
+                )
+            }
 
             val pillX = remember { Animatable(0f) }
             val liftProgress = remember { Animatable(0f) }
@@ -197,9 +233,22 @@ fun LiquidDock(
                 }
             }
 
-            // 胶囊滑块（唯一的动画元素）
-            Box(
-                Modifier
+            // 胶囊/顶线滑块（唯一的动画元素）
+            if (extra.dockedChrome && extra.flatSurface) {
+                Box(
+                    Modifier
+                        .graphicsLayer {
+                            val lift = liftProgress.value
+                            translationX = pillX.value
+                            scaleX = 1f + 0.08f * lift
+                        }
+                        .padding(horizontal = 14.dp)
+                        .width((cellW - 28.dp).coerceAtLeast(16.dp))
+                        .height(3.dp)
+                        .background(extra.terracottaDeep)
+                )
+            } else {
+                val pillModifier = Modifier
                     .graphicsLayer {
                         val lift = liftProgress.value
                         translationX = pillX.value
@@ -210,42 +259,49 @@ fun LiquidDock(
                     .padding(start = 4.dp, end = 4.dp, top = 6.dp, bottom = 6.dp)
                     .width(pillW)
                     .fillMaxHeight()
-                    .clip(PillShape)
-                    .background(
-                        if (extra.isDark) Color(0xFF3D3D33) else Color(0xFFFFF3EA)
-                    )
-                    // 斜向镜面反射
-                    .background(
-                        Brush.linearGradient(
-                            0f to Color.White.copy(alpha = if (extra.isDark) 0.18f else 0.95f),
-                            0.45f to Color.White.copy(alpha = if (extra.isDark) 0.04f else 0.25f),
-                            1f to Color.Transparent,
-                            start = Offset.Zero,
-                            end = Offset(220f, 160f)
-                        )
-                    )
-                    .background(
-                        Brush.verticalGradient(
-                            0f to extra.terracotta.copy(alpha = 0.22f),
-                            1f to extra.terracotta.copy(alpha = 0.05f)
-                        )
-                    )
-                    .border(
-                        1.dp,
-                        Brush.verticalGradient(
-                            listOf(
-                                Color.White.copy(alpha = if (extra.isDark) 0.32f else 1f),
-                                extra.terracotta.copy(alpha = 0.24f)
+                    .clip(pillShape)
+                    .background(extra.dockPillFill)
+                Box(
+                    if (extra.useGlass && !extra.dockedChrome) {
+                        pillModifier
+                            // 斜向镜面反射
+                            .background(
+                                Brush.linearGradient(
+                                    0f to Color.White.copy(alpha = if (extra.isDark) 0.18f else 0.95f),
+                                    0.45f to Color.White.copy(alpha = if (extra.isDark) 0.04f else 0.25f),
+                                    1f to Color.Transparent,
+                                    start = Offset.Zero,
+                                    end = Offset(220f, 160f)
+                                )
                             )
-                        ),
-                        PillShape
-                    )
-            )
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to extra.terracotta.copy(alpha = 0.22f),
+                                    1f to extra.terracotta.copy(alpha = 0.05f)
+                                )
+                            )
+                            .border(
+                                1.dp,
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = if (extra.isDark) 0.32f else 1f),
+                                        extra.terracotta.copy(alpha = 0.24f)
+                                    )
+                                ),
+                                pillShape
+                            )
+                    } else if (!extra.dockedChrome) {
+                        pillModifier.border(1.dp, extra.terracotta.copy(alpha = 0.28f), pillShape)
+                    } else {
+                        pillModifier
+                    }
+                )
+            }
 
             Row(
                 Modifier
                     .fillMaxWidth()
-                    .height(DockHeight)
+                    .height(if (extra.dockedChrome) 58.dp else DockHeight)
                     // 注意：pointerInput 的 key 必须包含当前路由。否则闭包会一直持有首次
                     // 组合时的 currentRoute（通常是 startDestination="banks"），导致离开题库页
                     // 后点「题库」时 tabs[0].route == 陈旧的 currentRoute 恒为 true，只发震动
@@ -335,7 +391,10 @@ fun LiquidDock(
                         )
                         Text(
                             tab.label,
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 10.sp,
+                                fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium
+                            ),
                             color = if (highlighted) extra.terracottaDeep
                             else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,

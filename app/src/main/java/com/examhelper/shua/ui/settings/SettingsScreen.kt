@@ -65,6 +65,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -81,6 +83,8 @@ import com.examhelper.shua.ui.theme.SectionLabel
 import com.examhelper.shua.ui.theme.SemanticChip
 import com.examhelper.shua.ui.theme.serifTitle
 import com.examhelper.shua.ui.theme.shuaColors
+import com.examhelper.shua.ui.theme.themeSpec
+import com.examhelper.shua.ui.theme.UiStyle
 import com.examhelper.shua.ui.sound.Haptics
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.first
@@ -225,6 +229,15 @@ fun SettingsScreen(contentPadding: PaddingValues = PaddingValues(0.dp)) {
                                 )
                             }
                         }
+                        DividerLine()
+                        UiStyleGrid(
+                            selected = ui.uiStyle,
+                            isDark = extra.isDark,
+                            onSelect = {
+                                Haptics.tap()
+                                vm.setUiStyle(it)
+                            }
+                        )
                         DividerLine()
                         Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1795,4 +1808,191 @@ private fun ProviderEditDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
+}
+
+@Composable
+private fun UiStyleGrid(
+    selected: UiStyle,
+    isDark: Boolean,
+    onSelect: (UiStyle) -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
+        Text(
+            "主题风格",
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium
+        )
+        Text(
+            "切换配色、字体、圆角与顶/底栏结构，均支持日夜双色",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = 2.dp, bottom = 10.dp)
+        )
+        val rows = UiStyle.entries.chunked(2)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            rows.forEach { row ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    row.forEach { style ->
+                        UiStylePreviewCard(
+                            style = style,
+                            isDark = isDark,
+                            selected = style == selected,
+                            onClick = { onSelect(style) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    if (row.size == 1) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UiStylePreviewCard(
+    style: UiStyle,
+    isDark: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val spec = remember(style, isDark) { themeSpec(style, isDark) }
+    val p = spec.extra
+    val cs = spec.colorScheme
+    val cardShape = RoundedCornerShape(p.cardRadius.coerceIn(4.dp, 16.dp))
+    val borderColor = if (selected) MaterialTheme.colorScheme.primary else shuaColors.creamLineStrong
+    val borderWidth = if (selected) 2.dp else 1.dp
+
+    Column(
+        modifier
+            .clip(cardShape)
+            .background(cs.background)
+            .border(borderWidth, borderColor, cardShape)
+            .clickable(onClick = onClick)
+            .padding(8.dp)
+    ) {
+        // 微型界面缩略图：顶栏 + 卡片 + 底栏
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .height(48.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            // 顶栏形态（通栏底边线 vs 悬浮小圆角条）
+            if (p.dockedChrome) {
+                Column(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 2.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Box(Modifier.width(24.dp).height(4.dp).background(p.ink, RoundedCornerShape(2.dp)))
+                        Box(Modifier.size(5.dp).background(p.terracotta, CircleShape))
+                    }
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(p.creamLineStrong))
+                }
+            } else {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(10.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(cs.surface)
+                        .border(0.75.dp, p.creamLineStrong, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(Modifier.width(20.dp).height(3.dp).background(p.ink, RoundedCornerShape(1.dp)))
+                }
+            }
+
+            // 微型内容卡片
+            val miniCardShape = RoundedCornerShape((p.cardRadius / 3f).coerceIn(2.dp, 6.dp))
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .height(18.dp)
+                    .clip(miniCardShape)
+                    .background(cs.surface)
+                    .border(0.75.dp, if (p.flatSurface) p.creamLineStrong else p.creamLine, miniCardShape)
+                    .padding(horizontal = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Box(Modifier.width(34.dp).height(4.dp).background(p.inkSoft.copy(alpha = 0.7f), RoundedCornerShape(2.dp)))
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Box(Modifier.size(6.dp).background(p.terracotta, CircleShape))
+                    Box(Modifier.size(6.dp).background(p.verdant, CircleShape))
+                }
+            }
+
+            // 底栏形态（贴底通栏 vs 悬浮胶囊）
+            if (p.dockedChrome) {
+                Column(Modifier.fillMaxWidth()) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(p.creamLineStrong))
+                    Row(
+                        Modifier.fillMaxWidth().background(cs.surface).padding(horizontal = 8.dp, vertical = 3.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Box(Modifier.width(12.dp).height(2.5.dp).background(p.terracottaDeep, RoundedCornerShape(1.dp)))
+                        Box(Modifier.width(10.dp).height(2.5.dp).background(p.inkFaint.copy(alpha = 0.5f), RoundedCornerShape(1.dp)))
+                        Box(Modifier.width(10.dp).height(2.5.dp).background(p.inkFaint.copy(alpha = 0.5f), RoundedCornerShape(1.dp)))
+                    }
+                }
+            } else {
+                Box(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 6.dp)
+                        .height(8.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(p.dockBgTop)
+                        .border(0.75.dp, p.creamLineStrong, RoundedCornerShape(4.dp))
+                        .padding(horizontal = 4.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Box(Modifier.width(14.dp).height(4.dp).background(p.terracotta.copy(alpha = 0.7f), RoundedCornerShape(2.dp)))
+                }
+            }
+        }
+
+        Spacer(Modifier.height(6.dp))
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                style.label,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontFamily = p.titleFont,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = p.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            if (selected) {
+                Icon(
+                    Icons.Filled.CheckCircle,
+                    contentDescription = "已选中",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
+        Text(
+            style.subtitle,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+            color = p.inkSoft,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }

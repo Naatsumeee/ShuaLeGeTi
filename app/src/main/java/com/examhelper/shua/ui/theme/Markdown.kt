@@ -352,8 +352,9 @@ object Markdown {
 
         fun flush() {
             if (buf.isEmpty()) return
-            val t = buf.toString()
+            val t = ChineseTypography.applyKinsoku(buf.toString())
             buf.clear()
+            if (t.isEmpty()) return
             if (bold || italic) {
                 withStyle(
                     SpanStyle(
@@ -383,9 +384,17 @@ object Markdown {
                 val closeTok = if (display) "$$" else "$"
                 val close = s.indexOf(closeTok, open)
                 if (close > open) {
+                    val hadBuf = buf.isNotEmpty()
                     flush()
+                    if (!hadBuf && i > 0 && ChineseTypography.isNoLineEnd(s[i - 1])) {
+                        append(ChineseTypography.WJ)
+                    }
                     append(Latex.annotate(s.substring(open, close), baseSp * (if (display) 1.06f else 1f)))
-                    i = close + closeTok.length
+                    val nextIdx = close + closeTok.length
+                    if (nextIdx < s.length && ChineseTypography.isNoLineStart(s[nextIdx])) {
+                        append(ChineseTypography.WJ)
+                    }
+                    i = nextIdx
                     continue
                 }
             }
@@ -494,9 +503,10 @@ object Markdown {
         }
 
         val extra = shuaColors
+        val resolvedStyle = ChineseTypography.applyStyle(style)
         val codeBg = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
         val codeFg = extra.terracottaDeep
-        val gap = if (tight) 5.dp else 8.dp
+        val gap = if (tight) 6.dp else if (blocks.size >= 4) 10.dp else 8.dp
 
         Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(gap)) {
             blocks.forEach { block ->
@@ -533,7 +543,7 @@ object Markdown {
                         } else {
                             Text(
                                 text = inlineString(block.text, baseSp, codeBg, codeFg),
-                                style = style,
+                                style = resolvedStyle,
                                 color = color
                             )
                         }
@@ -572,7 +582,7 @@ object Markdown {
                             }
                             Text(
                                 text = inlineString(block.text, baseSp, codeBg, codeFg),
-                                style = style,
+                                style = resolvedStyle,
                                 color = color,
                                 modifier = Modifier.weight(1f)
                             )
@@ -592,7 +602,7 @@ object Markdown {
                             Spacer(Modifier.width(10.dp))
                             Text(
                                 text = inlineString(block.text, baseSp, codeBg, codeFg),
-                                style = style.copy(fontStyle = FontStyle.Italic),
+                                style = resolvedStyle.copy(fontStyle = FontStyle.Italic),
                                 color = extra.inkSoft,
                                 modifier = Modifier.weight(1f)
                             )
