@@ -32,6 +32,8 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -156,14 +158,11 @@ fun BankListScreen(
     val archivedBanks = topLevelBanks.filter { it.archived }
     val listState = rememberLazyListState()
     val reorderScope = rememberCoroutineScope()
-    val askSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
     var orderedBanks by remember { mutableStateOf(banks) }
     var draggingBankId by remember { mutableStateOf<Long?>(null) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var suppressClickFor by remember { mutableStateOf<Long?>(null) }
-    var askClosing by remember { mutableStateOf(false) }
     val itemGapPx = with(LocalDensity.current) { 12.dp.toPx() }
-    LaunchedEffect(askOpen) { if (askOpen) askSheetState.show() }
 
     BackHandler(enabled = editMode) {
         editMode = false
@@ -210,18 +209,9 @@ fun BankListScreen(
                 // 问 AI：与刷题页同一套按钮与面板，只是没有「当前题目」上下文
                 com.examhelper.shua.ui.study.AskAiButton(
                     compact = true,
-                    active = askOpen && !askClosing,
+                    active = askOpen,
                     onClick = {
-                        if (askOpen) {
-                            askClosing = true
-                            reorderScope.launch {
-                                askSheetState.hide()
-                                askVm.toggle()
-                                askClosing = false
-                            }
-                        } else {
-                            askVm.toggle()
-                        }
+                        if (askOpen) askVm.close() else askVm.toggle()
                     }
                 )
                 Spacer(Modifier.width(6.dp))
@@ -871,13 +861,15 @@ fun BankListScreen(
 
     // 首页问 AI 面板：与刷题页同一个组件，样式与交互完全一致
     if (askOpen) {
+        val askSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+        var closing by remember { mutableStateOf(false) }
         ModalBottomSheet(
             onDismissRequest = {
                 Haptics.tap()
-                askClosing = true
-                reorderScope.launch { askSheetState.hide(); askVm.toggle(); askClosing = false }
+                askVm.close()
             },
             containerColor = MaterialTheme.colorScheme.surface,
+            contentWindowInsets = { WindowInsets.ime },
             // 保留半展开锚点：内容较高时可在半屏/全屏/关闭三档间拖动，
             // 松手由 Material3 按 velocity 自动选择最近锚点。
             sheetState = askSheetState
@@ -889,9 +881,17 @@ fun BankListScreen(
                 onAsk = askVm::ask,
                 onClear = askVm::clear,
                 onDismiss = {
+                    if (closing) return@AskAiPanel
+                    closing = true
                     Haptics.tap()
-                    askClosing = true
-                    reorderScope.launch { askSheetState.hide(); askVm.toggle(); askClosing = false }
+                    reorderScope.launch {
+                        try {
+                            runCatching { askSheetState.hide() }
+                        } finally {
+                            closing = false
+                            askVm.close()
+                        }
+                    }
                 }
             )
         }

@@ -35,18 +35,28 @@ class HomeAskViewModel(application: Application) : AndroidViewModel(application)
     private val _open = MutableStateFlow(false)
     val open: StateFlow<Boolean> = _open
 
+    /** 关闭面板 */
+    fun close() {
+        _open.value = false
+    }
+
     /** 展开 / 收起面板 */
     fun toggle() {
         val next = !_open.value
         _open.value = next
-        if (next && _state.value.askModelName == null) {
+        if (next) {
             viewModelScope.launch {
-                val name = runCatching {
-                    val p = resolveProvider()
-                    "${p.name} · ${p.model}"
-                }.getOrNull()
-                if (_state.value.askModelName == null) {
-                    _state.value = _state.value.copy(askModelName = name)
+                val p = runCatching { resolveProvider() }.getOrNull()
+                _state.value = if (p == null) {
+                    _state.value.copy(
+                        askModelName = "未配置模型",
+                        askError = if (_state.value.chat.isEmpty()) "尚未配置 AI 模型，请先到设置页添加" else _state.value.askError
+                    )
+                } else {
+                    _state.value.copy(
+                        askModelName = "${p.name} · ${p.model}",
+                        askError = null
+                    )
                 }
             }
         }

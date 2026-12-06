@@ -48,6 +48,7 @@ import com.examhelper.shua.data.db.Question
 import com.examhelper.shua.data.model.JsonCodec
 import com.examhelper.shua.ui.bank.typeLabel
 import com.examhelper.shua.ui.theme.ChipTone
+import com.examhelper.shua.ui.theme.Latex
 import com.examhelper.shua.ui.theme.CompactTopBar
 import com.examhelper.shua.ui.theme.PaperCard
 import com.examhelper.shua.ui.theme.SemanticChip
@@ -229,11 +230,19 @@ fun SearchScreen(onBack: () -> Unit) {
                 ) {
                     q.sharedStem?.let {
                         Text("共用题干", style = MaterialTheme.typography.labelSmall, color = extra.amber)
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Latex.LatexText(
+                            text = it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
-                    Text(q.stem, style = MaterialTheme.typography.bodyMedium)
+                    Latex.LatexText(text = q.stem, style = MaterialTheme.typography.bodyMedium)
                     JsonCodec.decodeOptions(q.optionsJson).forEach {
-                        Text("${it.key}. ${it.text}", style = MaterialTheme.typography.bodySmall)
+                        Latex.LatexText(
+                            text = "${it.key}. ${it.text}",
+                            style = MaterialTheme.typography.bodySmall,
+                            allowDisplay = false
+                        )
                     }
                     q.answer?.let {
                         Row(verticalAlignment = Alignment.CenterVertically) {

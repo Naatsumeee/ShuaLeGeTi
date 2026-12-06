@@ -825,7 +825,12 @@ private fun ParsedCard(index: Int, q: ParsedLine) {
                     color = extra.amber
                 )
             }
-            Text(q.stem, style = MaterialTheme.typography.bodySmall, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(
+                com.examhelper.shua.ui.theme.ChineseTypography.applyKinsoku(q.stem),
+                style = MaterialTheme.typography.bodySmall,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis
+            )
             if (q.options.isNotEmpty()) {
                 Text(
                     q.options.joinToString("  ") { "${it.key}.${it.text.take(10)}" },

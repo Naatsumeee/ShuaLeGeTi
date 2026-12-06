@@ -19,6 +19,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.Hyphens
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
@@ -737,21 +738,27 @@ private fun shuaTypography(titleFont: FontFamily, weightBoost: Boolean) = Typogr
         fontWeight = FontWeight.Normal,
         fontSize = 16.sp,
         lineHeight = 27.sp,   // 1.68
-        letterSpacing = 0.15.sp
+        letterSpacing = 0.15.sp,
+        lineBreak = ChineseTypography.CjkLineBreak,
+        hyphens = Hyphens.None
     ),
     bodyMedium = TextStyle(
         fontFamily = SansFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 23.sp,   // 1.64
-        letterSpacing = 0.1.sp
+        letterSpacing = 0.1.sp,
+        lineBreak = ChineseTypography.CjkLineBreak,
+        hyphens = Hyphens.None
     ),
     bodySmall = TextStyle(
         fontFamily = SansFamily,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 19.sp,   // 1.58
-        letterSpacing = 0.1.sp
+        letterSpacing = 0.1.sp,
+        lineBreak = ChineseTypography.CjkLineBreak,
+        hyphens = Hyphens.None
     ),
     labelLarge = TextStyle(
         fontFamily = SansFamily,

@@ -51,6 +51,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -180,11 +181,12 @@ fun AskAiPanel(
     // IME 高度由外层 ModalBottomSheet 统一消费；这里只补导航条间距。
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val bottomInset = maxOf(navBottom, 10.dp)
+    val maxPanelHeight = (LocalConfiguration.current.screenHeightDp * 0.82f).dp
 
     Column(
         Modifier
             .fillMaxWidth()
-            .fillMaxHeight()
+            .heightIn(max = maxPanelHeight)
             .padding(horizontal = 16.dp)
             .padding(bottom = bottomInset)
             // ModalBottomSheet 自带跟手阻尼与速度吸附；面板只负责内容。
@@ -196,7 +198,7 @@ fun AskAiPanel(
             Spacer(Modifier.width(8.dp))
             // 模型名可能很长（名称+模型），限宽省略，别把标题挤掉
             Text(
-                text = state.askModelName ?: "主部模型",
+                text = state.askModelName ?: "未配置模型",
                 style = monoStyle(12.sp, FontWeight.Medium),
                 color = extra.terracotta,
                 maxLines = 1,
