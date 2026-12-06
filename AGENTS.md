@@ -1,6 +1,6 @@
 ﻿# AGENTS.md — 刷了个题 (ShuaGeLeTi) 项目记忆
 
-> 本文件是项目的完整上下文记忆，供任何模型/Agent 无缝接手开发。最后更新：2026-12-04（**v1.5.0 发版就绪**：DB v22、独立知识库系统（风格多选下拉、多批次并发提炼与崩溃断点续传、树状层级文档大纲与宽幅阅读弹窗、分层搜索、Markdown/PDF 导出、Obsidian 风格物理惯性/视口裁剪/LOD 神经图谱）、AI 定制出题（1–200 文本框数量、并发实时预览、「AI出题 → 知识库名 → 批次」两级文件夹、复用正常刷题 UI 与自动回写节点掌握度及数据报告）、PDF 引擎升级（删减字库缺字回退/占位符保护、真实 Markdown 表格边框、行内/行间 LaTeX 矢量公式渲染、中文避头标点、分场景命名前缀）、`.shua` 全量备份恢复扩展、设置页动态第 5 Dock Tab 开关、关于页赞赏入口；全量 368 项单测与 Release R8 构建通过）。
+> 本文件是项目的完整上下文记忆，供任何模型/Agent 无缝接手开发。最后更新：2026-12-06（**v1.5.0 已正式发布**：`versionCode 1153`、tag `v1.5.0` 固定在 PR #18 merge commit `aaccd12`，`update.json` 已同步至 `main` `4cde682` 与 Gitee `069d41c`；DB v22、独立知识库系统（风格多选下拉、多批次并发提炼与崩溃断点续传、树状层级文档大纲与宽幅阅读弹窗、分层搜索、Markdown/PDF 导出、Obsidian 风格物理惯性/视口裁剪/LOD 神经图谱）、AI 定制出题（1–200 文本框数量、并发实时预览、「AI出题 → 知识库名 → 批次」两级文件夹、复用正常刷题 UI 与自动回写节点掌握度及数据报告）、PDF 引擎升级（删减字库缺字回退/占位符保护、真实 Markdown 表格边框、行内/行间 LaTeX 矢量公式渲染、中文避头标点、分场景命名前缀）、`.shua` 全量备份恢复扩展、设置页动态第 5 Dock Tab 开关、关于页赞赏入口；全量 368 项单测与 Release R8 构建通过）。
 >
 > **文档分工**（别把三份混在一起）：
 > - `AGENTS.md`（本文件，**入库**）—— 项目的长期公共记忆：架构、决策、踩过的坑、待办。所有 Agent 都该读。
@@ -162,7 +162,7 @@ RapidOCR 识别一页分两步：**先版面分析，再识别文字**。模型�
 
 ```bash
 export JAVA_HOME="/c/Program Files/Microsoft/jdk-17.0.20.101-hotspot"; export PATH="$JAVA_HOME/bin:$PATH"
-./gradlew assembleDebug testDebugUnitTest          # 构建 + 单测（当前 337 项）
+./gradlew assembleDebug testDebugUnitTest          # 构建 + 单测（当前 368 项）
 ./gradlew assembleRelease                          # → app/build/outputs/apk/release/Shualegeti-arm64-v8a-<版本>.apk
 ADB="/c/Users/xutia/AppData/Local/Android/Sdk/platform-tools/adb.exe"
 "$ADB" -s e87a3fe4 install -r app-arm64-v8a-debug.apk   # 模拟器/debug 签名机；手机若是正式签名包会拒绝
@@ -257,6 +257,7 @@ M0 环境/仓库 → M1 骨架+四模式 → M2 OCR 导入流水线 → M3 AI �
 → **v1.0.12**（答案区重做：新增 `data/parse/AnswerSheet.kt` 把「三、参考答案」整块从题目流里剥离并按章回填，支持整行一对/拆两行/一行多对/整段正文四种排版；`ParsedQuestion.sourceNumber` 记住题号；`parseChineseNumber` 认单字「十」；同章重复标题不再拼成「第十章 第十章」；「学习目标」小节跳过；名词解释按内容匹配、B1 型题取 `sharedOptions`、选项丢失时按题号兜底但排除问句。真实 47 页扫描件答案覆盖率 0% → 95%）。
 → **v1.1.0**（判断题独立题型 + 选项自动补齐、单题详情页、错题本重点分组与每题菜单、思考强度四档、近 7/30 天用量情况；章节名保住本体并归一、AI 答案回填按题号精确绑定（覆盖率 33%→83%）、PDF 导入提速（整本一次解析 + 渲染器复用 + OCR 逐页落盘）、解析默认关思考（否则输出预算被烧光）、提示词压缩 28%；**改用正式签名**、Release APK 统一命名 `Shualegeti-<abi>-<version>.apk`、DB v12）。
 → **v1.2.0**（题库组/合并与撤销、大型扫描件章节/答案恢复、错题 PDF 与后台解析维护、`.shua` 完整数据导出、AI 用量账本、自动 versionCode、检查更新，以及编辑模式/问 AI/Tab/按钮动效优化；DB v15）。
+→ **v1.5.0**（独立知识库系统与多批次并发提炼/断点续传、Obsidian 风格物理惯性/视口裁剪/LOD 神经图谱、AI 定制出题 1–200 题与「AI出题→知识库名→批次」两级文件夹、复用正常刷题 UI + 自动回写节点掌握度与数据报告、PDF 表格边框/行内行间 LaTeX 矢量公式/缺字回退/分场景命名、`.shua` 全量备份升级、设置页第 5 Dock Tab 开关、关于页赞赏入口；DB v22，正式发布 `versionCode 1153`）。
 
 ## 首页题库列表（`ui/bank/BankListScreen.kt` + `BankViewModels.kt`，v1.0.11）
 
