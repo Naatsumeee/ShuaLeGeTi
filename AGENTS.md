@@ -1,6 +1,6 @@
 ﻿# AGENTS.md — 刷了个题 (ShuaGeLeTi) 项目记忆
 
-> 本文件是项目的完整上下文记忆，供任何模型/Agent 无缝接手开发。最后更新：2026-12-06（**v1.5.0 已正式发布**：`versionCode 1153`、tag `v1.5.0` 固定在 PR #18 merge commit `aaccd12`，`update.json` 已同步至 `main` `4cde682` 与 Gitee `069d41c`；DB v22、独立知识库系统（风格多选下拉、多批次并发提炼与崩溃断点续传、树状层级文档大纲与宽幅阅读弹窗、分层搜索、Markdown/PDF 导出、Obsidian 风格物理惯性/视口裁剪/LOD 神经图谱）、AI 定制出题（1–200 文本框数量、并发实时预览、「AI出题 → 知识库名 → 批次」两级文件夹、复用正常刷题 UI 与自动回写节点掌握度及数据报告）、PDF 引擎升级（删减字库缺字回退/占位符保护、真实 Markdown 表格边框、行内/行间 LaTeX 矢量公式渲染、中文避头标点、分场景命名前缀）、`.shua` 全量备份恢复扩展、设置页动态第 5 Dock Tab 开关、关于页赞赏入口；全量 368 项单测与 Release R8 构建通过）。
+> 本文件是项目的完整上下文记忆，供任何模型/Agent 无缝接手开发。最后更新：2026-12-07（当前 `main` 最新为 PR #19 merge commit `cd09090`：**6 套多材质 UI 主题风格**（暖纸赤陶/极简水墨/瑞士包豪斯/极简原生/复古书房/北欧极夜，含日夜双色、字体/圆角/边框/悬浮与通栏顶底栏切换、设置页 2×3 实时缩略色卡）、**中文排印与多段段间距优化**（`ChineseTypography` 严格禁则与零宽连字符避头尾/防断词）、**未配置模型点问 AI 卡死修复**及**切题动画闪屏修复**；全量 **380 项单测**与 Release R8 构建通过。线上最新正式发布仍为 **v1.5.0**：`versionCode 1153`、tag `v1.5.0` 固定在 PR #18 `aaccd12`，`update.json` 已同步至 `main` `4cde682` 与 Gitee `069d41c`）。
 >
 > **文档分工**（别把三份混在一起）：
 > - `AGENTS.md`（本文件，**入库**）—— 项目的长期公共记忆：架构、决策、踩过的坑、待办。所有 Agent 都该读。
@@ -26,7 +26,7 @@ Android 离线刷题应用「刷了个题」（包名 `com.examhelper.shua`）�
 | Android SDK | `C:\Users\xutia\AppData\Local\Android\Sdk`（platform 35 / build-tools 34 / NDK 27.0.12077973 / CMake 3.22.1） |
 | 构建 | `./gradlew assembleDebug`（依赖走阿里云镜像 + google/mavenCentral，见 settings.gradle.kts） |
 | 模拟器 | AVD `shua_test`（Pixel6/API35），启动脚本 `启动模拟器.bat`（幂等：已在跑则直接装根目录 APK；按设备 ABI 自动选包） |
-| 手机 | adb 设备 `e87a3fe4` |
+| 手机 | adb 设备 `e87a3fe4`（旧主力机）/ `b18b0725`（当前实测设备） |
 | 凭据 | GitHub 账号 Naatsumeee（Windows 凭据管理器存 PAT，`git credential fill` 可取；gh CLI 已装。当前 PAT 只有 `repo/workflow/gist` scope，`gh pr edit` 可能因缺 `read:org` 失败，PR 操作改用 GitHub REST） |
 
 ## 技术栈与关键决策
@@ -40,15 +40,15 @@ Android 离线刷题应用「刷了个题」（包名 `com.examhelper.shua`）�
 - 答案生成：`data/generate/AnswerGenerator.kt` 批量 12 题/请求 × 3 批并发；三省六部=主部高权重 0.6 + 一致率 0.4，分歧存 dissent；**与题库原答案冲突时**原答案存 `Question.originalAnswer` 做题页双展示
 - 解析：AI（`LlmQuestionParser`，分块交 `ChunkPlanner` 按题目边界切分 + 重叠窗口，页码标记 `[[PG:n]]` 贯穿到 `Question.sourcePage`）+ 离线正则兜底（`TextQuestionParser`）；`OptionNormalizer` 合并重复选项字母并重映射答案（OCR 重复 B 类问题的修复）。题号支持 1-4 位（`1000-9999`），共享 `QuestionNumberBadge` 强制单行；缺失答案和失败分块写入 `ImportJob.parseReportJson`，解析完成页可展开查看页码、章节、题号、摘要与失败原因
 - 判分：`StudyRepository.judgeAnswer`（伴生对象，字母优先+选项内容兜底+文本归一化）
-- UI 主题：**Anthropic 暖纸 + 苹果液态玻璃 v2**（`ui/theme/Theme.kt` 色板与排版 + `ui/theme/Glass.kt` 玻璃组件与安全区扩展）。双套色板 `PaperPalette`（日间）/`OlivePalette`（夜间）：画布暖中性 Parchment、表层 Ivory、主色 Terracotta `#D97757`、错误 Sage `#B53333`、标注 Amber `#D97706`、边框 CreamLine `#F0EEE6`（夜间 `#30302E`）。字体：标题/大数字衬线（`serifTitle`，Georgia/Noto Serif CJK，字重 500），正文无衬线行高 1.6–1.75，数据等宽（`monoNumber`）。玻璃拟态统一走 `GlassSurface`/`PaperCard`/`CompactTopBar`/`FloatingDock`（backdrop blur 16dp + 半透明白内衬 + 高光边 + 内发光倒角）。
+- UI 主题：**多风格 Token 化主题系统**（`ui/theme/UiStyle.kt` + `Theme.kt` + `Glass.kt` + `CompactTopBar.kt` + `LiquidDock.kt`），保留默认「暖纸赤陶 + 液态玻璃」（`PaperPalette` 日间 / `OlivePalette` 夜间）零回归，新增 **极简水墨 E-Ink**、**瑞士包豪斯**、**极简原生**、**复古书房**、**北欧极夜** 共 6 套日/夜双色主题。`ShuaExtraColors` + `themeSpec(style, dark)` 统一驱动配色、圆角、边框、阴影、`@Composable serifTitle` 字体（Serif/SansSerif）、系统栏图标亮暗，以及顶/底栏在「悬浮卡片/玻璃」与「透明通栏底边线/贴底全宽」间的结构切换；设置页「显示与反馈」提供 2×3 缩略色卡实时切换，存在本地 DataStore `ui_style`（暂不进 `.shua` 备份）。
+  - **中文排印**（`ui/theme/ChineseTypography.kt` + `Latex.kt` + `Markdown.kt`）：正文样式统一附加 `LineBreak.Strategy.HighQuality` + `Strict` 禁则 + `WordBreak.Phrase` + `Hyphens.None`；纯文本注入零宽连字符 `\u2060` 保护避头尾标点、填空括号 `（  ）` 与数字+短单位/短编号（如 `1848年`、`37.5℃`、`A1型`），不触碰 LaTeX 源码；`LatexText` 多段落拆分并过滤空行，按段数与字号自适应段间距（`8–11dp` / `6–8dp`）。
   - **安全区硬规范**：每页根容器必须 `.safeTopPadding().safeBottomPadding()`（`Glass.kt` 里的 Modifier 扩展）。Android 15 edge-to-edge 下自绘 Surface 不会自动避让状态栏/手势条，漏写就会被安卓状态栏或导航条盖住。
-  - 一级导航是**底部悬浮玻璃胶囊 Dock**（4 tab），距底 `max(14dp, 手势条安全区)`；tabs 页面的 `contentPadding` 由 `AppRoot` 传入 `top = 状态栏高度`。
-  - 暗黑模式由用户在设置页决定（`SettingsStore.darkMode`：FOLLOW/LIGHT/DARK），**不再跟随系统**；`MainActivity` 读设置后传给 `ShuaTheme(darkTheme = ...)`。
-  - **切题是跟手左右连续卡片**（v1.0.8，`StudyScreen.kt` 的 `PeekSlot`/`PeekPage` + 拖拽偏移量）：拖动时当前卡跟手平移、左右邻卡露出边缘，松手按阈值/速度吸附到上一题或下一题。三条硬约定：
-    1. **邻卡排版必须与真卡逐像素同构** —— `PeekPage` 直接复用 `QuestionBody(q, peekState(...), vm, compact, interactive = false)`，内边距/字号/行距/选项行高全部共用；**绝不能再手写"降级预览"**（v1.0.8 之前就是这么写的：选项 9dp 内边距、题干最多 6 行、纯文本两行，滑入落地时整页文字间距"由小到大跳一下"）。
-    2. **邻卡 interactive = false**：`OptionRow(enabled = interactive && !state.answered)`、输入框 `readOnly`；解析卡条件必须是 `revealed && (interactive || answered)`，这样已答题的解析在滑动全程存在，未作答题和背题模式邻卡仍不提前泄题。
-    3. **当前卡的投影是随位移自 0 升到 2.5dp 的暖色淡影**（`graphicsLayer { shadowElevation = 2.5f * prog * density; ambientShadowColor = shadowTint; spotShadowColor = shadowTint }`），不是旧的 `shadow(20.dp)` 硬黑边——用户明确反馈 20dp 一离手就"糊上一圈黑边"太突兀。
-    4. 动画只播一次：`onDragStopped` 里 `animateTo(±w, tween(150))` 滑出 → 同一帧把 `snapCur` 换成目标题 + `frozen = true` + `drag = 0`，**不要再让 LaunchedEffect(pageKey) 从 ∓w 弹回 0**（那是"动画播两遍+中间闪一下"的根因）。
+  - **切题是跟手左右连续卡片**（`StudyScreen.kt` 的 `PeekSlot`/`PeekPage` + `Snapshot.withMutableSnapshot`）：拖动时当前卡跟手平移、左右邻卡露出边缘，松手按阈值/速度吸附到上一题或下一题。五条硬约定：
+    1. **邻卡排版与底色必须与真卡逐像素同构** —— `PeekPage` 直接复用 `QuestionBody(q, peekState(...), vm, compact, interactive = false)` 且必须带 `.background(MaterialTheme.colorScheme.background)`，内边距/字号/行距/选项行高全部共用；`PeekSlot` 走纯绘制期 `graphicsLayer { translationX = offsetX() }`，避免布局/绘制相位差与逐帧重组。
+    2. **邻卡 interactive = false**：`OptionRow(enabled = interactive && !state.answered)`、输入框 `readOnly`；解析卡条件必须是 `revealed && (interactive || answered)`。
+    3. **当前卡投影与边框只在绘制期读 `drag`**：阴影随位移自 0 升到 2.5dp（`flatSurface` 风格为 0dp + 静态 `drawWithContent` 绘制边框，禁止动画途中动态增删 `Modifier.border` 重建 `RenderNode`）。
+    4. **手势边界与动画不过冲**：`clampDragOffset` 保证左滑对应 `canNext`、右滑对应 `canPrev`；`computeFlipTarget` 严格取 `±width`。
+    5. **原子交接与精准解冻**：滑出完成帧用 `Snapshot.withMutableSnapshot` 原子写入 `snapCur`/`frozen = true`/`drag = 0f`，`LaunchedEffect(pageKey, session?.question?.id)` 通过 `shouldUnfreezeCard` 确认 `snapCur.id == session.question.id` 后原子撤快照。
 - **本轮完成页**（`FinishedView`）：「返回」是主按钮、「刷本轮错题（N）」进独立子会话（`brushRoundWrong`，用 `roundFilterKey()` 的独立进度指纹，刷完点「完成」只清子进度不 reload）。
 - 做题/测试页刻意压成一屏：`CompactTopBar` 48dp + 题干/选项紧凑卡 + 底部固定控制条，避免反复滚动。
 
@@ -61,7 +61,7 @@ Android 离线刷题应用「刷了个题」（包名 `com.examhelper.shua`）�
 - 深度解题成功后**不再自动弹面板**（v1.0.7 起）：解析刚生成要先读，追问入口常驻在解析下方 `DeepSolveRow`。`applyDeepSolve` 返回的 `updated` 必须回写 `questions` 与 `session.question`，否则页面仍显示旧解析；回填前用 `stillHere = session?.question?.id == q.id` 守卫，避免请求途中切题被旧结果覆盖。
 - **流式逐字输出**（v1.0.8）：`LlmClient.chatStream(...)` 走 SSE（`data:`/`data: [DONE]`，解析在 `data/llm/SseParser.kt`），深度解题与问 AI 都边生成边刷新到 UI（`StudyUiState.deepStreaming` / `chat` 的最后一轮），流断了会自动重试一次；非流式 `chatWithMessages` 仍保留给批量生成等场景。
 - 深度解题失败会**带退避重试 3 次**（0 / 900 / 2200 ms），只对配置/鉴权/参数类错误立即放弃（`isRetryable`）；`max_tokens = 4096`（`DEEP_SOLVE_MAX_TOKENS`），`ChatResult.truncated`（finishReason=="length"）且正文为空时判失败重试，**绝不把半截解析写库**。
-- 问 AI 的 Sheet 只允许一个 IME inset 来源，内部不再叠加 `imePadding`；输入区用 `BringIntoViewRequester` 保证键盘弹出时可见。新消息完成时动画滚到底，流式输出按约 80 字符节流 `scrollToItem`，不能按每次 token 重启滚动动画；按钮、下滑和关闭共用同一个受保护的关闭 Job。
+- 问 AI 的 Sheet 只允许一个 IME inset 来源，内部不再叠加 `imePadding`；`rememberModalBottomSheetState` 必须在 `if (askOpen)` 条件块内随面板重建，禁止外层复用 + 冗余 `LaunchedEffect { show() }`，且 `onDismissRequest` 直接调用幂等 `closeAsk()`/`close()`（不能在已关闭回调里再调 `hide()` 导致 `MutatorMutex` / `askClosing` 死锁）；未配置模型且无历史对话时直接弹 Toast 提示而不开空面板。输入区用 `BringIntoViewRequester` 保证键盘弹出时可见；流式输出按约 80 字符节流 `scrollToItem`。
 
 ## A/B/C/D 批次（2026-11-18，DB v17，实验功能）
 
@@ -162,7 +162,7 @@ RapidOCR 识别一页分两步：**先版面分析，再识别文字**。模型�
 
 ```bash
 export JAVA_HOME="/c/Program Files/Microsoft/jdk-17.0.20.101-hotspot"; export PATH="$JAVA_HOME/bin:$PATH"
-./gradlew assembleDebug testDebugUnitTest          # 构建 + 单测（当前 368 项）
+./gradlew assembleDebug testDebugUnitTest          # 构建 + 单测（当前 380 项）
 ./gradlew assembleRelease                          # → app/build/outputs/apk/release/Shualegeti-arm64-v8a-<版本>.apk
 ADB="/c/Users/xutia/AppData/Local/Android/Sdk/platform-tools/adb.exe"
 "$ADB" -s e87a3fe4 install -r app-arm64-v8a-debug.apk   # 模拟器/debug 签名机；手机若是正式签名包会拒绝
