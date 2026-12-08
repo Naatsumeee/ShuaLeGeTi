@@ -20,9 +20,26 @@ data class NoteItem(val kind: Kind, val text: String) {
 
 val RELEASE_NOTES: List<ReleaseNote> = listOf(
     ReleaseNote(
+        version = "1.6.0",
+        date = "2026-12-08",
+        current = true,
+        items = listOf(
+            NoteItem(NoteItem.Kind.NEW, "新增 5 套日/夜多材质主题风格（极简水墨 E-Ink、瑞士包豪斯、极简原生、复古书房、北欧极夜），连同暖纸赤陶共 6 套色卡可在设置页实时切换"),
+            NoteItem(NoteItem.Kind.NEW, "神经图谱新增 Obsidian 风格调节面板（默认按章节簇着色、外观 5 项含从根到叶生长动画与力度 4 项本地持久化），并升级同级标签全显避让与 56dp 点击热区"),
+            NoteItem(NoteItem.Kind.NEW, "新增应用内多图连拍扫描导入与 PDF 导出：支持闪光关/补光常亮/拍照闪光、点按对焦、4:3 高画质与相册多选；离线 OpenCV 自动识别纸张边界并透视纠偏，支持彩色白底/黑白扫描增强与锐化、处理后缩略图实时同步、旋转与四角微调预览，下一步可选「直接识别」或「识别并导出为 PDF」"),
+            NoteItem(NoteItem.Kind.NEW, "章节划分页支持多选题目或整章批量移动到指定章节后（附题号区间参考与同步改章名），并支持长按单题上下拖拽微调顺序"),
+            NoteItem(NoteItem.Kind.NEW, "错题本新增「随机抽检」弹窗，随机巩固支持自定义题数与校验，并解锁随机模式「上一题」、右滑回看与答题卡且不删题"),
+            NoteItem(NoteItem.Kind.IMPROVE, "优化做题页中文排印段间距；填空/简答/名词解释作答后同时展示「我的作答」与「参考答案」（保存上限提至 2000 字）；参考答案与解析区新增弹性向下入场动画，底部判分提示与「上一题/下一题」清晰加粗放大"),
+            NoteItem(NoteItem.Kind.IMPROVE, "题库导入自动归并或顺位补号中间丢失章名的「未分章」片段，避免按章刷题漏题"),
+            NoteItem(NoteItem.Kind.FIX, "修复 1200+ 大型题库导入时较后章节题目误归到前面某章的问题"),
+            NoteItem(NoteItem.Kind.FIX, "修复判断题 AI 答案输出「对/错」「正确/错误」时与原题库 A/B 误报不一致或误标「AI 生成」的问题"),
+            NoteItem(NoteItem.Kind.FIX, "修复做题页快速连点「上一题/下一题」丢步、问 AI 抽屉卡死与切题闪屏、题库主页与章节划分页长按上下拖拽闪烁跳动，以及部分机型拍照绿图和扫描预览崩溃问题")
+        )
+    ),
+    ReleaseNote(
         version = "1.5.0",
         date = "2026-12-04",
-        current = true,
+        current = false,
         items = listOf(
             NoteItem(NoteItem.Kind.NEW, "新增「知识库」系统：支持从已有题库多批次并发提炼或上传 docx/PDF/OCR/md/txt 建库，风格支持多选下拉与自定义模板；提供树状文档层级大纲、沉浸式节点阅读/编辑弹窗、层级搜索排序、断点续传及 Markdown / PDF 导出"),
             NoteItem(NoteItem.Kind.NEW, "新增 Obsidian 风格「知识点神经图谱」：力导向物理惯性拖动与跟手双指缩放，支持视口裁剪与缩放分级渲染（防大库卡顿崩溃）、标签自动避让与无衬线小标题加粗，并按掌握度动态着色"),
