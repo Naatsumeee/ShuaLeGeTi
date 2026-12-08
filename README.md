@@ -96,7 +96,7 @@
 |---|---|---|
 | `Shualegeti-arm64-v8a-<版本>.apk` | arm64-v8a | 绝大多数主流手机（**当前只发这一种**） |
 
-- 命名规则：`Shualegeti-<架构>-<版本号>.apk`，例如 `Shualegeti-arm64-v8a-1.5.0.apk`
+- 命名规则：`Shualegeti-<架构>-<版本号>.apk`，例如 `Shualegeti-arm64-v8a-1.6.0.apk`
 - 系统：Android 8.0（API 26）及以上；原生库全部按 **16KB 页对齐**构建，兼容新设备
 - AI 功能需在「设置」配置任意 OpenAI 兼容模型；不配置也可正常离线刷题
 - 从 **v1.1.0 起使用正式签名**。此前所有版本都是调试签名，两者证书不同，
@@ -154,7 +154,7 @@ AGENTS.md           # 项目完整记忆（供任何模型/Agent 接手开发）
 git clone https://github.com/Naatsumeee/ShuaLeGeTi.git
 cd ShuaLeGeTi
 ./gradlew assembleDebug          # 需 JDK 17 与 Android SDK（compileSdk 35）
-./gradlew testDebugUnitTest      # 单元测试（368 项）
+./gradlew testDebugUnitTest      # 单元测试（410 项）
 ./gradlew assembleRelease        # 出正式包 → Shualegeti-arm64-v8a-<版本>.apk
 ```
 

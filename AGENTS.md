@@ -514,6 +514,18 @@ M0 环境/仓库 → M1 骨架+四模式 → M2 OCR 导入流水线 → M3 AI �
 - **设备实证**（真机 adb 程序化复现）：250ms 快速划动 ×5 → 列表滚动且**不再跳转**；
   轻点卡片 → 正常进题库详情；长按 900ms → 正常弹「置顶/归档/删除题库」菜单。
 
+### 14. v1.6.0 关键决策与踩坑记录（2026-12-08）
+
+- **应用内连拍与离线 OpenCV 扫描（`ScanCameraScreen` / `DocumentScanner.cpp` / `ImportViewModel`）**：
+  - CameraX 闪光控制分三档：`OFF` / `TORCH`（`enableTorch(true)` 常亮补光，HyperOS 下比自动闪光可靠）/ `FLASH_ON`，退出或 `onDispose` 时必须关闭 Torch；拍照固定 `CAPTURE_MODE_MAXIMIZE_QUALITY` + `jpegQuality = 95` + 4:3 `HIGHEST_AVAILABLE_STRATEGY` + 预览区点按自动对焦/测光。
+  - `DocumentScanner.cpp` 链接 `opencv-mobile 3.4.15`（极简裁剪版），只能使用基础 `core`/`imgproc` 算子（多通道处理需 `cv::split` → `CV_32FC1` → `cv::divide` → `cv::merge`）。`nativeDetectQuad` 采用双峰门控 Otsu/HSV + 中值自适应 Canny + RGB 三通道边缘融合，叠加**内侧边界对比度与边缘支撑校验**（面积 30%–96%、对边比 ≥ 0.55、凸度 ≥ 0.80），避免近拍无边界时误裁半页；`enhanceColorWhiteboard` / `enhanceBwScan` 末尾附加轻量非锐化掩模保持文字锐度。
+  - `DocumentQuadGeometry.computeInSampleSize` 使用 `rawMax / (sample * 2) >= targetMaxSide` 防止解码分辨率被提前折半；整理页与相机缩略图均展示处理后实时图，旋转/切滤镜/调四角时同步刷新，且 `ScanQuadEditorDialog` 禁止在 `DisposableEffect` 中手动 `.recycle()` 正被 Compose 渲染的位图（会引发 `Canvas: trying to use a recycled bitmap` 崩溃）。
+- **列表长按拖拽零闪烁（`BankListScreen` / `EditorScreen` / `DragReorderGuard`）**：
+  - `translationY` 必须只在绘制阶段 `graphicsLayer { ... }` 内读取最新 `listState.layoutInfo` 计算，**禁止在组合阶段读取 `layoutInfo` 或 `dragTotalY` 计算 `visualY`**（换位当帧会先读上一帧旧槽位坐标、布局后整卡跳变一帧并留白槽）；`pointerInput` 内使用 `layoutInfoAtLastSwap` 门控等待 `LazyColumn` 完成当次换位布局后再允许下一次交换，且不得调用 `requestScrollToItem`（会清空 `LazyListItemAnimator` 动画）。
+- **大型题库分章与判断题等价识别**：
+  - `ChunkPlanner.sectionOf` 移除 200 行回扫截断、保留 Markdown `#` 标题并收紧 `HeadingClassifier.unifyChapterNames` 合并阈值；`HeadingClassifier.fillUnchapteredGaps` 在导入后自动归并或顺位补号中间「未分章」。
+  - `JudgeOptions.truthValue` 统一对 `对/错`、`正确/错误`、`A/B` 判等，消除判断题 AI 答案误报冲突与误标「AI 生成」。
+
 ## 待办池（按价值排序）
 
 1. Play 上架准备（正式签名已就绪：`release.jks` 证书 `CN=ShuaGeLeTi`，SHA-256 `43422064…`。**务必先备份 keystore 与密码**，丢失后无法再发更新）
