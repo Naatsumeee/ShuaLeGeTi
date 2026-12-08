@@ -26,7 +26,9 @@ data class StudySession(
     /** 上一题（用于左右连续滑动的左邻卡片；没有则 null） */
     val prevQuestion: Question? = null,
     /** 下一题（右邻卡片） */
-    val nextQuestion: Question? = null
+    val nextQuestion: Question? = null,
+    /** 当前轮次锁定后的完整有序题目列表（供同步切题与答题卡使用） */
+    val queueQuestions: List<Question> = emptyList()
 )
 
 data class RoundAnswer(
@@ -84,15 +86,17 @@ class StudyRepository(
             return upgraded
         }
         val roundId = UUID.randomUUID().toString()
-        val lockedJson = JsonCodec.encodeIdList(questionIds)
         val fresh = if (mode == StudyMode.RANDOM) {
+            val picked = pickRandomIds(questionIds, filterJson)
+            val lockedJson = JsonCodec.encodeIdList(picked)
             StudyProgress(
                 bankId = bankId, mode = mode, filterJson = filterJson,
-                randomOrderJson = JsonCodec.encodeIdList(questionIds.shuffled()),
+                randomOrderJson = lockedJson,
                 roundId = roundId,
                 lockedQuestionIdsJson = lockedJson
             )
         } else {
+            val lockedJson = JsonCodec.encodeIdList(questionIds)
             StudyProgress(
                 bankId = bankId,
                 mode = mode,
@@ -103,6 +107,12 @@ class StudyRepository(
         }
         progressDao.upsert(fresh)
         return fresh
+    }
+
+    private fun pickRandomIds(questionIds: List<Long>, filterJson: String?): List<Long> {
+        val shuffled = questionIds.shuffled()
+        val limit = com.examhelper.shua.data.model.StudyFilter.fromFingerprint(filterJson)?.limit
+        return if (limit != null && limit > 0) shuffled.take(limit) else shuffled
     }
 
     /** 取当前会话状态 */
@@ -116,7 +126,8 @@ class StudyRepository(
         val roundId = requireNotNull(progress.roundId)
         val initialById = questions.associateBy { it.id }
         val lockedIds = JsonCodec.decodeIdList(progress.lockedQuestionIdsJson)
-        val missingIds = lockedIds.filter { it !in initialById }
+        val order = if (mode == StudyMode.RANDOM) JsonCodec.decodeIdList(progress.randomOrderJson) else emptyList()
+        val missingIds = (lockedIds + order).distinct().filter { it !in initialById }
         val byId = if (missingIds.isEmpty()) {
             initialById
         } else {
@@ -129,7 +140,7 @@ class StudyRepository(
         }
         return when (mode) {
             StudyMode.RANDOM -> {
-                val order = JsonCodec.decodeIdList(progress.randomOrderJson)
+                val randomQuestions = order.mapNotNull(byId::get)
                 val cursor = progress.randomCursor.coerceIn(0, order.size)
                 StudySession(
                     mode = mode,
@@ -140,7 +151,8 @@ class StudyRepository(
                     doneCount = cursor,
                     finished = cursor >= order.size,
                     prevQuestion = order.getOrNull(cursor - 1)?.let(byId::get),
-                    nextQuestion = order.getOrNull(cursor + 1)?.let(byId::get)
+                    nextQuestion = order.getOrNull(cursor + 1)?.let(byId::get),
+                    queueQuestions = randomQuestions
                 )
             }
             else -> {
@@ -154,7 +166,8 @@ class StudyRepository(
                     doneCount = index,
                     finished = index >= queueQuestions.size,
                     prevQuestion = queueQuestions.getOrNull(index - 1),
-                    nextQuestion = queueQuestions.getOrNull(index + 1)
+                    nextQuestion = queueQuestions.getOrNull(index + 1),
+                    queueQuestions = queueQuestions
                 )
             }
         }
@@ -336,13 +349,16 @@ class StudyRepository(
     }
 
     /** 随机巩固重置（重新乱序） */
-    suspend fun resetRandom(bankId: Long, questionIds: List<Long>) {        progressDao.upsert(
+    suspend fun resetRandom(bankId: Long, questionIds: List<Long>) {
+        val lockedJson = JsonCodec.encodeIdList(questionIds.shuffled())
+        progressDao.upsert(
             StudyProgress(
                 bankId = bankId,
                 mode = StudyMode.RANDOM,
-                randomOrderJson = JsonCodec.encodeIdList(questionIds.shuffled()),
+                randomOrderJson = lockedJson,
                 randomCursor = 0,
-                roundId = UUID.randomUUID().toString()
+                roundId = UUID.randomUUID().toString(),
+                lockedQuestionIdsJson = lockedJson
             )
         )
     }
@@ -350,14 +366,19 @@ class StudyRepository(
     /** 原地开始新一轮，保留当前筛选条件但换 roundId，不能恢复上一轮作答。 */
     suspend fun startNewRound(bankId: Long, mode: StudyMode, questionIds: List<Long>) {
         val existing = progressDao.get(bankId, mode)
-        val lockedJson = JsonCodec.encodeIdList(questionIds)
+        val pickedIds = if (mode == StudyMode.RANDOM) {
+            pickRandomIds(questionIds, existing?.filterJson)
+        } else {
+            questionIds
+        }
+        val lockedJson = JsonCodec.encodeIdList(pickedIds)
         progressDao.upsert(
             StudyProgress(
                 bankId = bankId,
                 mode = mode,
                 currentIndex = 0,
                 randomOrderJson = if (mode == StudyMode.RANDOM) {
-                    JsonCodec.encodeIdList(questionIds.shuffled())
+                    lockedJson
                 } else {
                     existing?.randomOrderJson
                 },
@@ -370,10 +391,16 @@ class StudyRepository(
         )
     }
 
-    /** 顺序类模式跳回上一题/指定题 */
+    /** 跳回上一题/指定题（顺序类与随机模式均支持） */
     suspend fun seek(bankId: Long, mode: StudyMode, index: Int) {
         val p = progressDao.get(bankId, mode) ?: return
-        progressDao.upsert(p.copy(currentIndex = index.coerceAtLeast(0), updatedAt = System.currentTimeMillis()))
+        val safeIdx = index.coerceAtLeast(0)
+        progressDao.upsert(
+            when (mode) {
+                StudyMode.RANDOM -> p.copy(randomCursor = safeIdx, updatedAt = System.currentTimeMillis())
+                else -> p.copy(currentIndex = safeIdx, updatedAt = System.currentTimeMillis())
+            }
+        )
     }
 
     /** 作答即刷新该模式的最近活动时间，保证「上次进度」的时间戳真实可信 */

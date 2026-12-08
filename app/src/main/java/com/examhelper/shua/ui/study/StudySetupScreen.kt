@@ -152,19 +152,50 @@ fun StudySetupScreen(
                 }
             }
 
+            if (mode == StudyMode.RANDOM) {
+                FilterGroup(title = "抽题数量", hint = "预设或自定义") {
+                    RandomCountPickerContent(
+                        totalCount = state.matchCount,
+                        selectedPreset = state.randomCount,
+                        customText = state.randomCustomText,
+                        onSelectPreset = vm::setRandomCount,
+                        onCustomTextChange = vm::setRandomCustomText
+                    )
+                }
+            }
+
             Spacer(Modifier.height(2.dp))
         }
+
+        val randomValidation = remember(state.randomCustomText, state.matchCount) {
+            validateRandomCountInput(state.randomCustomText, state.matchCount)
+        }
+        val randomLimit = when (randomValidation) {
+            is CustomCountResult.Valid -> randomValidation.count
+            CustomCountResult.Empty -> state.randomCount.takeIf { it > 0 && it < state.matchCount }
+            is CustomCountResult.Invalid -> null
+        }
+        val startCount = when (mode) {
+            StudyMode.EXAM -> if (state.examCount == 0) state.matchCount else state.examCount.coerceAtMost(state.matchCount)
+            StudyMode.RANDOM -> randomLimit ?: state.matchCount
+            else -> state.matchCount
+        }
+        val startEnabled = state.matchCount > 0 &&
+            (mode != StudyMode.RANDOM || randomValidation !is CustomCountResult.Invalid)
 
         StartBar(
             mode = mode,
             matchCount = state.matchCount,
             total = if (state.filter.bankIds.isNotEmpty()) state.matchCount else state.bank?.questionCount ?: 0,
-            startCount = if (mode == StudyMode.EXAM) {
-                if (state.examCount == 0) state.matchCount
-                else state.examCount.coerceAtMost(state.matchCount)
-            } else state.matchCount,
+            startCount = startCount,
+            startEnabled = startEnabled,
             onStart = {
-                val fj = state.filter.takeIf { !it.isDefault }?.fingerprint()
+                val finalFilter = if (mode == StudyMode.RANDOM) {
+                    state.filter.copy(limit = randomLimit)
+                } else {
+                    state.filter
+                }
+                val fj = finalFilter.takeIf { !it.isDefault }?.fingerprint()
                 onStart(fj, state.examCount)
             }
         )
@@ -178,6 +209,7 @@ private fun StartBar(
     matchCount: Int,
     total: Int,
     startCount: Int,
+    startEnabled: Boolean,
     onStart: () -> Unit
 ) {
     val extra = shuaColors
@@ -198,15 +230,15 @@ private fun StartBar(
                     .fillMaxWidth()
                     .height(48.dp)
                     .clip(RoundedCornerShape(15.dp))
-                    .background(if (matchCount > 0) extra.terracotta else extra.creamLineStrong)
-                    .clickable(enabled = matchCount > 0) { onStart() },
+                    .background(if (startEnabled) extra.terracotta else extra.creamLineStrong)
+                    .clickable(enabled = startEnabled) { onStart() },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     if (mode == StudyMode.EXAM) "开始测试 · $startCount 题" else "开始刷题 · $startCount 题",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (matchCount > 0) androidx.compose.ui.graphics.Color.White else extra.inkFaint
+                    color = if (startEnabled) androidx.compose.ui.graphics.Color.White else extra.inkFaint
                 )
             }
             Text(

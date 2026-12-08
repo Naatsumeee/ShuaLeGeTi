@@ -122,4 +122,54 @@ class WrongBookRebrushTest {
         val rebrushQs = repository.filteredQuestions(bankId, rebrushFilter)
         assertEquals(listOf(q2.id), rebrushQs.map { it.id })
     }
+
+    @Test
+    fun randomSamplingRespectsLimitAndSupportsSeekingBackWithoutDroppingQuestions() = runBlocking {
+        val extraIds = db.questionDao().insertAll(
+            (3..5).map { idx ->
+                Question(
+                    bankId = bankId,
+                    orderInBank = idx,
+                    chapter = "第一章",
+                    type = QuestionType.SINGLE,
+                    stem = "题$idx",
+                    answer = "A"
+                )
+            }
+        )
+        extraIds.forEach { id ->
+            db.recordDao().upsertWrong(WrongRecord(questionId = id, bankId = bankId))
+        }
+
+        val sampleFilter = StudyFilter(status = "WRONG", freshAnswer = true, limit = 3, sampleSeed = 1001L)
+        val fp = sampleFilter.fingerprint()
+        val pool = repository.filteredQuestions(bankId, sampleFilter)
+        assertEquals(5, pool.size)
+
+        val s1 = repository.currentSession(bankId, StudyMode.RANDOM, pool, fp)
+        assertEquals(3, s1.total)
+        assertEquals(1, s1.indexInQueue)
+        val firstId = s1.question!!.id
+
+        repository.advance(bankId, StudyMode.RANDOM)
+        repository.advance(bankId, StudyMode.RANDOM)
+        val s3 = repository.currentSession(bankId, StudyMode.RANDOM, pool, fp)
+        assertEquals(3, s3.indexInQueue)
+        assertEquals(3, s3.total)
+        assertTrue(s3.prevQuestion != null)
+
+        // 随机模式跳回第 1 题：题目不丢失，且回到同一道题
+        repository.seek(bankId, StudyMode.RANDOM, 0)
+        val backToFirst = repository.currentSession(bankId, StudyMode.RANDOM, pool, fp)
+        assertEquals(1, backToFirst.indexInQueue)
+        assertEquals(firstId, backToFirst.question!!.id)
+        assertEquals(3, backToFirst.total)
+
+        // 更换 sampleSeed 触发新一轮抽题
+        val newFilter = sampleFilter.copy(sampleSeed = 2002L).fingerprint()
+        val newSession = repository.currentSession(bankId, StudyMode.RANDOM, pool, newFilter)
+        assertEquals(3, newSession.total)
+        assertEquals(1, newSession.indexInQueue)
+        assertTrue(newSession.roundId != s1.roundId)
+    }
 }

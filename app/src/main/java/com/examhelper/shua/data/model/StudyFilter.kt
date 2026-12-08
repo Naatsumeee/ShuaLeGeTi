@@ -25,11 +25,15 @@ data class StudyFilter(
      * 直接还原出来，用户看到的是一屏已揭晓的解析、没法再作答。
      * true = 当作全新题目（默认从错题本进入），false = 沿用历史作答状态。
      */
-    val freshAnswer: Boolean = false
+    val freshAnswer: Boolean = false,
+    /** 随机抽题/随机巩固的数量上限（null 或 <=0 表示全部） */
+    val limit: Int? = null,
+    /** 每次主动重新抽检的随机种子（用于让进度指纹唯一，确保触发全新一轮抽题） */
+    val sampleSeed: Long? = null
 ) {
     val isDefault: Boolean
         get() = bankIds.isEmpty() && chapters.isEmpty() && types.isEmpty() && subtypes.isEmpty() &&
-            status == "ALL" && questionIds.isEmpty() && !freshAnswer
+            status == "ALL" && questionIds.isEmpty() && !freshAnswer && limit == null && sampleSeed == null
 
     fun fingerprint(): String = JsonCodec.json.encodeToString(this)
 

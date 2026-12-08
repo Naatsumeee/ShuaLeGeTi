@@ -2,6 +2,11 @@ package com.examhelper.shua.ui.knowledge
 
 import android.graphics.Paint
 import android.graphics.Typeface
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -14,32 +19,49 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -49,6 +71,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
@@ -59,26 +82,35 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.examhelper.shua.ShuaApp
 import com.examhelper.shua.data.db.KnowledgeLink
 import com.examhelper.shua.data.db.KnowledgeNode
 import com.examhelper.shua.data.knowledge.ForceGraphSimulation
 import com.examhelper.shua.data.knowledge.GraphLabelFormatter
+import com.examhelper.shua.data.knowledge.GraphSettings
 import com.examhelper.shua.data.knowledge.LabelCollisionPlacer
+import com.examhelper.shua.data.settings.AppSettings
 import com.examhelper.shua.ui.sound.Haptics
 import com.examhelper.shua.ui.theme.ChipTone
 import com.examhelper.shua.ui.theme.GlassSurface
+import com.examhelper.shua.ui.theme.MonoText
 import com.examhelper.shua.ui.theme.SemanticChip
 import com.examhelper.shua.ui.theme.serifTitle
 import com.examhelper.shua.ui.theme.shuaColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.Locale
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 enum class GraphColorMode(val label: String) {
-    MASTERY("按掌握度"),
-    CHAPTER("按章节簇")
+    CHAPTER("按章节簇"),
+    MASTERY("按掌握度")
 }
 
 /**
@@ -100,9 +132,24 @@ fun KnowledgeGraphCanvas(
 ) {
     val extra = shuaColors
     val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val settingsStore = remember { ShuaApp.instance.container.settings }
+    val appSettings by remember { settingsStore.settings }.collectAsState(initial = AppSettings())
 
-    var colorMode by remember { mutableStateOf(GraphColorMode.MASTERY) }
+    var colorMode by remember { mutableStateOf(GraphColorMode.CHAPTER) }
     var selectedId by remember(focusNodeId) { mutableStateOf(focusNodeId) }
+    var settingsOpen by remember { mutableStateOf(false) }
+    var graphSettings by remember { mutableStateOf(appSettings.graphSettings) }
+    var initializedSettings by remember { mutableStateOf(false) }
+    var draggingSlider by remember { mutableStateOf(false) }
+    var growthProgress by remember { mutableFloatStateOf(1f) }
+
+    LaunchedEffect(appSettings.graphSettings) {
+        if (!draggingSlider) {
+            graphSettings = appSettings.graphSettings
+            initializedSettings = true
+        }
+    }
 
     // 相机变换状态（用 State 供 Canvas 读，不放进 pointerInput key！）
     var scale by remember { mutableFloatStateOf(0.85f) }
@@ -163,6 +210,18 @@ fun KnowledgeGraphCanvas(
         m
     }
 
+    val parentById = remember(nodes) { nodes.associate { it.id to it.parentId } }
+    val growthOrderMap = remember(nodes, depthMap, rootClusterMap) {
+        nodes.sortedWith(
+            compareBy<KnowledgeNode>(
+                { depthMap[it.id] ?: 0 },
+                { rootClusterMap[it.id] ?: it.id },
+                { it.orderIndex },
+                { it.id }
+            )
+        ).mapIndexed { index, node -> node.id to index }.toMap()
+    }
+
     // 在 Default 后台线程计算初始力导向布局，防止百节点阻塞主线程
     LaunchedEffect(nodes, allEdges) {
         if (nodes.isEmpty()) {
@@ -192,6 +251,14 @@ fun KnowledgeGraphCanvas(
                 ForceGraphSimulation.SpringEdge(it.u, it.v, it.weight, it.isHierarchy)
             }
             ForceGraphSimulation.create(specs, springEdges).also {
+                val cur = graphSettings
+                it.updateForces(
+                    centerForce = cur.centerForce,
+                    repelForce = cur.repelForce,
+                    linkForce = cur.linkForce,
+                    linkDistance = cur.linkDistance,
+                    reheatAlpha = 1f
+                )
                 val warmSteps = if (nodes.size > 150) 65 else 95
                 it.warmUp(warmSteps)
                 // 预留极轻入场呼吸感
@@ -220,14 +287,33 @@ fun KnowledgeGraphCanvas(
         frameTick++
     }
 
-    // 实时动画驱动循环：物理引擎活跃或画布惯性滑行时按帧刷新，静止时自动挂起零耗电
+    LaunchedEffect(simulation, graphSettings.centerForce, graphSettings.repelForce, graphSettings.linkForce, graphSettings.linkDistance) {
+        val sim = simulation ?: return@LaunchedEffect
+        sim.updateForces(
+            centerForce = graphSettings.centerForce,
+            repelForce = graphSettings.repelForce,
+            linkForce = graphSettings.linkForce,
+            linkDistance = graphSettings.linkDistance,
+            reheatAlpha = 0.35f
+        )
+        frameTick++
+    }
+
+    // 实时动画驱动循环：物理引擎活跃、画布惯性滑行或渐进生长动画时按帧刷新，静止时自动挂起零耗电
     LaunchedEffect(simulation) {
         val sim = simulation ?: return@LaunchedEffect
+        var lastNanos = 0L
         while (true) {
-            withFrameNanos {
+            withFrameNanos { nanos ->
+                val dtSec = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                lastNanos = nanos
                 var moved = false
                 if (!sim.isSleeping) {
                     sim.step()
+                    moved = true
+                }
+                if (growthProgress < 1f) {
+                    growthProgress = (growthProgress + dtSec / 2.2f).coerceAtMost(1f)
                     moved = true
                 }
                 if (panVelocity.getDistance() > 0.6f) {
@@ -277,6 +363,7 @@ fun KnowledgeGraphCanvas(
     val lodCheckState = rememberUpdatedState(isNodeVisibleInLod)
     val selectedIdState = rememberUpdatedState(selectedId)
     val neighborIdsState = rememberUpdatedState(neighborIds)
+    val graphSettingsState = rememberUpdatedState(graphSettings)
 
     val clusterPalette = remember {
         listOf(
@@ -323,7 +410,9 @@ fun KnowledgeGraphCanvas(
         val onSurface = MaterialTheme.colorScheme.onSurface
         val surfaceBg = MaterialTheme.colorScheme.surface
         val primary = MaterialTheme.colorScheme.primary
-        val touchSlopPx = with(density) { 8.dp.toPx() }
+        val touchSlopPx = with(density) { 10.dp.toPx() }
+        val minHitPx = with(density) { 28.dp.toPx() }
+        val hitPadPx = with(density) { 10.dp.toPx() }
 
         Canvas(
             Modifier
@@ -336,25 +425,30 @@ fun KnowledgeGraphCanvas(
                         val downPos = firstDown.position
                         val canvasCenter = Offset(size.width / 2f, size.height / 2f)
 
-                        // 命中检测：已有选中节点时，仅允许命中当前聚焦节点及其高亮邻接；
-                        // 划动或点击未高亮背景区域一律视为画布背景，彻底防止划动背景时误选中暗淡节点。
+                        // 命中检测：使用密度相关的舒适热区（最小 56dp 直径），并按净距离优先命中最近节点
                         val curSim = simState.value
                         val curScale = scaleState.value
                         val curPan = panState.value
                         val curSelected = selectedIdState.value
                         val curNeighbors = neighborIdsState.value
+                        val curNodeScale = graphSettingsState.value.nodeScale
                         val worldDown = (downPos - canvasCenter - curPan) / curScale
                         var hitNodeId: Long? = null
                         if (curSim != null) {
-                            var bestDist = Float.MAX_VALUE
+                            var bestNetDist = Float.MAX_VALUE
+                            var bestCenterDist = Float.MAX_VALUE
                             val lodCheck = lodCheckState.value
+                            val safeScale = curScale.coerceAtLeast(0.22f)
                             for (b in curSim.bodies) {
                                 if (!lodCheck(b.id)) continue
                                 if (curSelected != null && b.id !in curNeighbors) continue
                                 val d = hypot(b.x - worldDown.x, b.y - worldDown.y)
-                                val hitR = max(24f / curScale.coerceAtLeast(0.45f), b.radius + 8f)
-                                if (d <= hitR && d < bestDist) {
-                                    bestDist = d
+                                val drawnR = b.radius * curNodeScale
+                                val hitR = max(minHitPx / safeScale, drawnR + hitPadPx / safeScale)
+                                val netDist = (d - drawnR).coerceAtLeast(0f)
+                                if (d <= hitR && (netDist < bestNetDist || (netDist == bestNetDist && d < bestCenterDist))) {
+                                    bestNetDist = netDist
+                                    bestCenterDist = d
                                     hitNodeId = b.id
                                 }
                             }
@@ -473,11 +567,21 @@ fun KnowledgeGraphCanvas(
             val minY = -cullPad
             val maxY = size.height + cullPad
 
-            // 缓存所有可见节点的屏幕坐标
+            // 缓存所有可见节点的屏幕坐标（含生长动画过滤）
+            val growthQuota = growthProgress * nodes.size.coerceAtLeast(1)
             val screenPos = HashMap<Long, Offset>(sim.bodies.size)
+            val growthScaleMap = HashMap<Long, Float>(sim.bodies.size)
+            val radiusMap = HashMap<Long, Float>(sim.bodies.size)
             val visibleBodies = ArrayList<ForceGraphSimulation.Body>(min(sim.bodies.size, 128))
             for (b in sim.bodies) {
                 if (!isNodeVisibleInLod(b.id)) continue
+                val order = growthOrderMap[b.id] ?: 0
+                if (growthProgress < 1f && order > growthQuota) continue
+                val popScale = if (growthProgress < 1f) {
+                    ((growthQuota - order).coerceIn(0f, 1f) * 0.65f + 0.35f)
+                } else 1f
+                growthScaleMap[b.id] = popScale
+                radiusMap[b.id] = (b.radius * graphSettings.nodeScale * scale * popScale).coerceIn(5.5f, 44f)
                 val sp = toScreen(b.x, b.y)
                 screenPos[b.id] = sp
                 if (sp.x in minX..maxX && sp.y in minY..maxY) {
@@ -488,6 +592,26 @@ fun KnowledgeGraphCanvas(
 
             // 1. 绘制视口内可见边（至少一端在视口内）
             val focusEdgeLabels = ArrayList<Triple<Offset, String, Color>>()
+            val thicknessMul = graphSettings.linkThickness
+            val showArrows = graphSettings.showArrows
+            val arrowLenPx = with(density) { (7.5f * thicknessMul.coerceIn(0.75f, 1.5f)).dp.toPx() }
+            val arrowHalfW = arrowLenPx * 0.46f
+
+            fun drawArrowHead(tip: Offset, dirX: Float, dirY: Float, color: Color) {
+                val angle = atan2(dirY, dirX)
+                val backX = tip.x - arrowLenPx * cos(angle)
+                val backY = tip.y - arrowLenPx * sin(angle)
+                val perpX = -sin(angle) * arrowHalfW
+                val perpY = cos(angle) * arrowHalfW
+                val arrowPath = Path().apply {
+                    moveTo(tip.x, tip.y)
+                    lineTo(backX + perpX, backY + perpY)
+                    lineTo(backX - perpX, backY - perpY)
+                    close()
+                }
+                drawPath(arrowPath, color = color, style = Fill)
+            }
+
             for (e in allEdges) {
                 val su = screenPos[e.u] ?: continue
                 val sv = screenPos[e.v] ?: continue
@@ -503,10 +627,22 @@ fun KnowledgeGraphCanvas(
                     e.isHierarchy -> surfaceOutline.copy(alpha = 0.28f)
                     else -> extra.amber.copy(alpha = 0.42f)
                 }
-                val strokeW = if (isFocus) 2.2f * scale.coerceIn(0.85f, 1.4f) else if (e.isHierarchy) 1.2f else 1.45f
+                val baseW = if (isFocus) 2.2f * scale.coerceIn(0.85f, 1.4f) else if (e.isHierarchy) 1.2f else 1.45f
+                val strokeW = baseW * thicknessMul
+                val targetR = (radiusMap[e.v] ?: 8f) + 3f
 
                 if (e.isHierarchy) {
                     drawLine(lineColor, su, sv, strokeWidth = strokeW)
+                    if (showArrows) {
+                        val dx = sv.x - su.x
+                        val dy = sv.y - su.y
+                        val dist = hypot(dx, dy)
+                        if (dist > targetR + arrowLenPx) {
+                            val ux = dx / dist
+                            val uy = dy / dist
+                            drawArrowHead(Offset(sv.x - ux * targetR, sv.y - uy * targetR), ux, uy, lineColor)
+                        }
+                    }
                 } else {
                     // 语义关联边用极轻的微弯弧线，视觉上与层级树边自然区分
                     val mx = (su.x + sv.x) / 2f
@@ -520,22 +656,32 @@ fun KnowledgeGraphCanvas(
                         quadraticTo(ctrl.x, ctrl.y, sv.x, sv.y)
                     }
                     drawPath(path, color = lineColor, style = Stroke(width = strokeW))
+                    if (showArrows) {
+                        val tx = sv.x - ctrl.x
+                        val ty = sv.y - ctrl.y
+                        val dist = hypot(tx, ty)
+                        if (dist > 1f && hypot(dx, dy) > targetR + arrowLenPx) {
+                            val ux = tx / dist
+                            val uy = ty / dist
+                            drawArrowHead(Offset(sv.x - ux * targetR, sv.y - uy * targetR), ux, uy, lineColor)
+                        }
+                    }
                     if (isFocus && e.label.isNotBlank() && scale >= 0.55f) {
                         focusEdgeLabels += Triple(Offset((mx + ctrl.x) / 2f, (my + ctrl.y) / 2f), e.label, extra.terracottaDeep)
                     }
                 }
             }
 
-            // 2. 绘制视口内节点，并收集文字避让候选
-            val labelCandidates = ArrayList<LabelCollisionPlacer.Candidate>(visibleBodies.size)
-            val formattedById = HashMap<Long, GraphLabelFormatter.FormattedLabel>(visibleBodies.size)
+            // 2. 绘制视口内节点，并收集同级全显文字候选
+            val labelCandidates = ArrayList<LabelCollisionPlacer.FlexibleCandidate>(visibleBodies.size)
             val baseFontSize = with(density) { 11.5.sp.toPx() }
             val rootFontSize = with(density) { 13.sp.toPx() }
+            val textAlpha = graphSettings.textAlpha.coerceIn(0f, 1f)
 
             for (b in visibleBodies) {
                 val node = nodeById[b.id] ?: continue
                 val sp = screenPos[b.id] ?: continue
-                val radius = (b.radius * scale).coerceIn(5.5f, 34f)
+                val radius = radiusMap[b.id] ?: (b.radius * graphSettings.nodeScale * scale).coerceIn(5.5f, 44f)
                 val isSelected = b.id == selectedId
                 val inFocus = selectedId == null || b.id in neighborIds
                 val isExternalHighlight = b.id in highlightNodeIds
@@ -580,19 +726,14 @@ fun KnowledgeGraphCanvas(
                     )
                 }
 
-                // 收集高优先级文字标签交给避让器（聚焦节点/根节点/足够放大时参与）
-                if (inFocus && (isSelected || b.depth == 0 || scale >= 0.78f || (selectedId != null && b.id in neighborIds))) {
-                    val fmt = GraphLabelFormatter.format(node.title, scale, emphasized = isSelected)
-                    formattedById[b.id] = fmt
+                // 同级 LOD 内所有活跃节点均纳入候选（不再因 depth/scale 丢弃同级节点标签）
+                if (inFocus && textAlpha > 0.01f) {
                     val textSizePx = if (b.depth == 0 || isSelected) rootFontSize else baseFontSize
-                    labelNormalPaint.textSize = textSizePx
-                    labelBoldPaint.textSize = textSizePx
-                    val tw = if (fmt.boldPrefix != null) {
-                        labelBoldPaint.measureText(fmt.boldPrefix) + labelNormalPaint.measureText(fmt.body)
-                    } else if (b.depth == 0 || isSelected) {
-                        labelBoldPaint.measureText(fmt.body)
-                    } else {
-                        labelNormalPaint.measureText(fmt.body)
+                    val preferredLen = when {
+                        isSelected -> 18
+                        scale >= 1.25f -> 16
+                        scale >= 0.82f -> 11
+                        else -> 8
                     }
                     val priority = when {
                         isSelected -> 1000
@@ -601,63 +742,75 @@ fun KnowledgeGraphCanvas(
                         b.depth == 0 -> 500 + b.degree
                         else -> 200 + b.degree * 5 - b.depth * 30
                     }
-                    labelCandidates += LabelCollisionPlacer.Candidate(
+                    labelCandidates += LabelCollisionPlacer.FlexibleCandidate(
                         id = b.id,
-                        text = fmt.fullText,
+                        rawTitle = node.title,
                         anchorX = sp.x,
                         anchorY = sp.y,
                         nodeRadius = radius,
-                        textWidth = tw + with(density) { 12.dp.toPx() },
+                        preferredMaxLen = preferredLen,
+                        minLen = 4,
                         textHeight = textSizePx * 1.38f,
                         priority = priority
                     )
                 }
             }
 
-            // 3. 原生 Canvas 绘制自动避让后的无衬线节点文字（支持「小标题:内容」前缀加粗）
-            val maxLabelsForScale = when {
-                selectedId != null -> 32
-                scale < 0.65f -> 16
-                scale < 1.0f -> 26
-                else -> 44
-            }
-            val labelPadPx = with(density) { 11.dp.toPx() }
-            val placedLabels = LabelCollisionPlacer.place(labelCandidates, paddingPx = labelPadPx, maxLabels = maxLabelsForScale)
+            // 3. 原生 Canvas 绘制压缩避让后的无衬线节点文字（同级全部出现，支持「小标题:内容」前缀加粗）
             val nativeCanvas = drawContext.canvas.nativeCanvas
-
-            edgeLabelBgPaint.color = surfaceBg.copy(alpha = 0.86f).toArgb()
-            for (lbl in placedLabels) {
-                val isSel = lbl.id == selectedId
-                val depth = depthMap[lbl.id] ?: 1
-                val fmt = formattedById[lbl.id] ?: GraphLabelFormatter.FormattedLabel(null, lbl.text)
-                val textSizePx = if (depth == 0 || isSel) rootFontSize else baseFontSize
-                val textColor = (if (isSel) extra.terracottaDeep else onSurface).toArgb()
-
-                labelNormalPaint.textSize = textSizePx
-                labelNormalPaint.color = textColor
-                labelBoldPaint.textSize = textSizePx
-                labelBoldPaint.color = textColor
-
-                nativeCanvas.drawRoundRect(
-                    lbl.left,
-                    lbl.top,
-                    lbl.right,
-                    lbl.bottom,
-                    10f,
-                    10f,
-                    edgeLabelBgPaint
+            if (labelCandidates.isNotEmpty() && textAlpha > 0.01f) {
+                val labelPadPx = with(density) { 4.dp.toPx() }
+                val boxExtraPx = with(density) { 10.dp.toPx() }
+                val placedLabels = LabelCollisionPlacer.placeGuaranteed(
+                    candidates = labelCandidates,
+                    measureWidth = { text ->
+                        labelNormalPaint.textSize = baseFontSize
+                        labelBoldPaint.textSize = baseFontSize
+                        val fmt = GraphLabelFormatter.formatWithMaxLen(text, text.length.coerceAtLeast(2))
+                        if (fmt.boldPrefix != null) {
+                            labelBoldPaint.measureText(fmt.boldPrefix) + labelNormalPaint.measureText(fmt.body)
+                        } else {
+                            labelBoldPaint.measureText(fmt.body)
+                        }
+                    },
+                    paddingPx = labelPadPx,
+                    boxExtraWidthPx = boxExtraPx
                 )
 
-                if (fmt.boldPrefix != null) {
-                    val pw = labelBoldPaint.measureText(fmt.boldPrefix)
-                    val bw = labelNormalPaint.measureText(fmt.body)
-                    val startX = lbl.centerX - (pw + bw) / 2f
-                    nativeCanvas.drawText(fmt.boldPrefix, startX, lbl.baselineY, labelBoldPaint)
-                    nativeCanvas.drawText(fmt.body, startX + pw, lbl.baselineY, labelNormalPaint)
-                } else {
-                    val p = if (depth == 0 || isSel) labelBoldPaint else labelNormalPaint
-                    val w = p.measureText(fmt.body)
-                    nativeCanvas.drawText(fmt.body, lbl.centerX - w / 2f, lbl.baselineY, p)
+                edgeLabelBgPaint.color = surfaceBg.copy(alpha = 0.86f * textAlpha).toArgb()
+                for (lbl in placedLabels) {
+                    val isSel = lbl.id == selectedId
+                    val depth = depthMap[lbl.id] ?: 1
+                    val fmt = GraphLabelFormatter.formatWithMaxLen(lbl.text, lbl.text.length.coerceAtLeast(2))
+                    val textSizePx = if (depth == 0 || isSel) rootFontSize else baseFontSize
+                    val textColor = (if (isSel) extra.terracottaDeep else onSurface).copy(alpha = textAlpha).toArgb()
+
+                    labelNormalPaint.textSize = textSizePx
+                    labelNormalPaint.color = textColor
+                    labelBoldPaint.textSize = textSizePx
+                    labelBoldPaint.color = textColor
+
+                    nativeCanvas.drawRoundRect(
+                        lbl.left,
+                        lbl.top,
+                        lbl.right,
+                        lbl.bottom,
+                        10f,
+                        10f,
+                        edgeLabelBgPaint
+                    )
+
+                    if (fmt.boldPrefix != null) {
+                        val pw = labelBoldPaint.measureText(fmt.boldPrefix)
+                        val bw = labelNormalPaint.measureText(fmt.body)
+                        val startX = lbl.centerX - (pw + bw) / 2f
+                        nativeCanvas.drawText(fmt.boldPrefix, startX, lbl.baselineY, labelBoldPaint)
+                        nativeCanvas.drawText(fmt.body, startX + pw, lbl.baselineY, labelNormalPaint)
+                    } else {
+                        val p = if (depth == 0 || isSel) labelBoldPaint else labelNormalPaint
+                        val w = p.measureText(fmt.body)
+                        nativeCanvas.drawText(fmt.body, lbl.centerX - w / 2f, lbl.baselineY, p)
+                    }
                 }
             }
 
@@ -767,7 +920,69 @@ fun KnowledgeGraphCanvas(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
+                Box(
+                    Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (settingsOpen) extra.terracottaSoft
+                            else MaterialTheme.colorScheme.surface.copy(alpha = 0.92f)
+                        )
+                        .border(
+                            1.dp,
+                            if (settingsOpen) extra.terracotta.copy(alpha = 0.55f) else extra.creamLine,
+                            CircleShape
+                        )
+                        .clickable {
+                            Haptics.tap()
+                            settingsOpen = !settingsOpen
+                        }
+                        .padding(9.dp)
+                ) {
+                    Icon(
+                        Icons.Filled.Tune,
+                        contentDescription = "图谱调节",
+                        modifier = Modifier.size(18.dp),
+                        tint = if (settingsOpen) extra.terracottaDeep else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
+        }
+
+        // 右侧 Obsidian 风格半透明实时调节面板
+        AnimatedVisibility(
+            visible = settingsOpen,
+            enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
+            exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 56.dp, end = 12.dp, bottom = if (selectedNode != null) 168.dp else 14.dp)
+        ) {
+            GraphSettingsPanel(
+                settings = graphSettings,
+                onChange = { next, commit ->
+                    draggingSlider = !commit
+                    graphSettings = next.clamped()
+                    frameTick++
+                    if (commit) {
+                        scope.launch { settingsStore.setGraphSettings(graphSettings) }
+                    }
+                },
+                onPlayAnimation = {
+                    Haptics.tap()
+                    simulation?.resetForGrowthAnimation(parentById)
+                    growthProgress = 0f
+                    frameTick++
+                },
+                onResetDefault = {
+                    Haptics.tap()
+                    draggingSlider = false
+                    val def = GraphSettings()
+                    graphSettings = def
+                    frameTick++
+                    scope.launch { settingsStore.setGraphSettings(def) }
+                },
+                onClose = { settingsOpen = false }
+            )
         }
 
         // 左下角掌握度图例
@@ -864,5 +1079,230 @@ private fun LegendDot(label: String, color: Color) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Box(Modifier.size(8.dp).clip(CircleShape).background(color))
         Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun GraphSettingsPanel(
+    settings: GraphSettings,
+    onChange: (GraphSettings, commit: Boolean) -> Unit,
+    onPlayAnimation: () -> Unit,
+    onResetDefault: () -> Unit,
+    onClose: () -> Unit
+) {
+    val extra = shuaColors
+    var appearanceExpanded by remember { mutableStateOf(true) }
+    var forcesExpanded by remember { mutableStateOf(true) }
+
+    Column(
+        Modifier
+            .width(248.dp)
+            .heightIn(max = 520.dp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.93f))
+            .border(1.dp, extra.creamLineStrong, RoundedCornerShape(18.dp))
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "图谱调节",
+                style = serifTitle(14.sp, FontWeight.SemiBold),
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = onResetDefault,
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                modifier = Modifier.height(28.dp)
+            ) {
+                Text("重置默认", style = MaterialTheme.typography.labelSmall, color = extra.terracotta)
+            }
+            Icon(
+                Icons.Filled.Close,
+                contentDescription = "关闭",
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .clickable(onClick = onClose),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+
+        HorizontalDivider(color = extra.creamLine)
+
+        PanelSectionHeader(
+            title = "外观",
+            expanded = appearanceExpanded,
+            onToggle = { appearanceExpanded = !appearanceExpanded }
+        )
+        if (appearanceExpanded) {
+            Row(
+                Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text("箭头", style = MaterialTheme.typography.bodySmall)
+                Switch(
+                    checked = settings.showArrows,
+                    onCheckedChange = {
+                        Haptics.tick()
+                        onChange(settings.copy(showArrows = it), true)
+                    },
+                    colors = SwitchDefaults.colors(checkedTrackColor = extra.terracotta)
+                )
+            }
+            SettingSliderRow(
+                label = "文本透明度",
+                valueText = String.format(Locale.US, "%.2f", settings.textAlpha),
+                value = settings.textAlpha,
+                range = 0f..1f,
+                onValueChange = { onChange(settings.copy(textAlpha = it), false) },
+                onValueChangeFinished = { onChange(settings, true) }
+            )
+            SettingSliderRow(
+                label = "节点大小",
+                valueText = String.format(Locale.US, "%.2f", settings.nodeScale),
+                value = settings.nodeScale,
+                range = 0.5f..2.0f,
+                onValueChange = { onChange(settings.copy(nodeScale = it), false) },
+                onValueChangeFinished = { onChange(settings, true) }
+            )
+            SettingSliderRow(
+                label = "连线粗细",
+                valueText = String.format(Locale.US, "%.2f", settings.linkThickness),
+                value = settings.linkThickness,
+                range = 0.4f..2.5f,
+                onValueChange = { onChange(settings.copy(linkThickness = it), false) },
+                onValueChangeFinished = { onChange(settings, true) }
+            )
+            OutlinedButton(
+                onClick = onPlayAnimation,
+                modifier = Modifier.fillMaxWidth().height(36.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("播放动画", style = MaterialTheme.typography.labelMedium)
+            }
+        }
+
+        HorizontalDivider(color = extra.creamLine)
+
+        PanelSectionHeader(
+            title = "力度",
+            expanded = forcesExpanded,
+            onToggle = { forcesExpanded = !forcesExpanded }
+        )
+        if (forcesExpanded) {
+            SettingSliderRow(
+                label = "图谱向心力",
+                valueText = String.format(Locale.US, "%.2f", settings.centerForce),
+                value = settings.centerForce,
+                range = 0f..1f,
+                onValueChange = { onChange(settings.copy(centerForce = it), false) },
+                onValueChangeFinished = { onChange(settings, true) }
+            )
+            SettingSliderRow(
+                label = "节点间的排斥力",
+                valueText = String.format(Locale.US, "%.1f", settings.repelForce),
+                value = settings.repelForce,
+                range = 1f..20f,
+                onValueChange = { onChange(settings.copy(repelForce = it), false) },
+                onValueChangeFinished = { onChange(settings, true) }
+            )
+            SettingSliderRow(
+                label = "相连节点间的吸引力",
+                valueText = String.format(Locale.US, "%.2f", settings.linkForce),
+                value = settings.linkForce,
+                range = 0.1f..2.0f,
+                onValueChange = { onChange(settings.copy(linkForce = it), false) },
+                onValueChangeFinished = { onChange(settings, true) }
+            )
+            SettingSliderRow(
+                label = "连线长度",
+                valueText = "${settings.linkDistance.toInt()}",
+                value = settings.linkDistance,
+                range = 80f..500f,
+                onValueChange = { onChange(settings.copy(linkDistance = it), false) },
+                onValueChangeFinished = { onChange(settings, true) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun PanelSectionHeader(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onToggle)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+            contentDescription = null,
+            modifier = Modifier.size(16.dp),
+            tint = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Spacer(Modifier.width(4.dp))
+        Text(
+            title,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun SettingSliderRow(
+    label: String,
+    valueText: String,
+    value: Float,
+    range: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit
+) {
+    val extra = shuaColors
+    Column(Modifier.fillMaxWidth()) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                label,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.width(6.dp))
+            MonoText(valueText, size = 11.sp, color = extra.terracottaDeep)
+        }
+        Slider(
+            value = value.coerceIn(range.start, range.endInclusive),
+            onValueChange = onValueChange,
+            onValueChangeFinished = onValueChangeFinished,
+            valueRange = range,
+            modifier = Modifier.fillMaxWidth().height(28.dp),
+            colors = SliderDefaults.colors(
+                thumbColor = extra.terracotta,
+                activeTrackColor = extra.terracotta,
+                inactiveTrackColor = extra.creamLineStrong
+            )
+        )
     }
 }

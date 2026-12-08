@@ -6,10 +6,13 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.examhelper.shua.data.knowledge.GraphSettings
 import com.examhelper.shua.data.llm.ReasoningEffort
+import com.examhelper.shua.data.model.JsonCodec
 import com.examhelper.shua.ui.theme.UiStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.serialization.encodeToString
 
 private val Context.dataStore by preferencesDataStore(name = "settings")
 
@@ -55,7 +58,9 @@ data class AppSettings(
     val reasoningEffort: ReasoningEffort = ReasoningEffort.LOW,
     val onboarded: Boolean = false,
     /** 是否在底部悬浮导航栏固定显示「知识库」Tab（默认关闭） */
-    val showKnowledgeTab: Boolean = false
+    val showKnowledgeTab: Boolean = false,
+    /** 神经图谱外观与物理力度参数 */
+    val graphSettings: GraphSettings = GraphSettings()
 )
 
 class SettingsStore(private val context: Context) {
@@ -77,6 +82,7 @@ class SettingsStore(private val context: Context) {
         val REASONING_EFFORT = stringPreferencesKey("reasoning_effort")
         val ONBOARDED = booleanPreferencesKey("onboarded")
         val SHOW_KNOWLEDGE_TAB = booleanPreferencesKey("show_knowledge_tab")
+        val GRAPH_SETTINGS = stringPreferencesKey("graph_settings")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
@@ -101,7 +107,10 @@ class SettingsStore(private val context: Context) {
             customAnswerPrompt = p[Keys.CUSTOM_ANSWER_PROMPT] ?: "",
             reasoningEffort = ReasoningEffort.fromName(p[Keys.REASONING_EFFORT]),
             onboarded = p[Keys.ONBOARDED] ?: false,
-            showKnowledgeTab = p[Keys.SHOW_KNOWLEDGE_TAB] ?: false
+            showKnowledgeTab = p[Keys.SHOW_KNOWLEDGE_TAB] ?: false,
+            graphSettings = p[Keys.GRAPH_SETTINGS]?.let { raw ->
+                runCatching { JsonCodec.json.decodeFromString<GraphSettings>(raw).clamped() }.getOrNull()
+            } ?: GraphSettings()
         )
     }
 
@@ -130,4 +139,6 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { it[Keys.REASONING_EFFORT] = v.name }
     suspend fun setShowKnowledgeTab(v: Boolean) =
         context.dataStore.edit { it[Keys.SHOW_KNOWLEDGE_TAB] = v }
+    suspend fun setGraphSettings(v: GraphSettings) =
+        context.dataStore.edit { it[Keys.GRAPH_SETTINGS] = JsonCodec.json.encodeToString(v.clamped()) }
 }

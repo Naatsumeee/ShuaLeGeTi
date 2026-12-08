@@ -203,7 +203,7 @@ fun StudyScreen(
                 ) {
                     state.session?.question?.let { addingNoteForId = it.id }
                 }
-                if (state.mode != StudyMode.RANDOM && (state.session?.total ?: 0) > 1) {
+                if ((state.session?.total ?: 0) > 1) {
                     IconAction(Icons.Filled.Apps, "答题卡", extra.inkFaint) { showSheet = true }
                 }
                 if (state.mode == StudyMode.RANDOM) {
@@ -307,10 +307,7 @@ fun StudyScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            if (state.mode == StudyMode.RANDOM)
-                                "已巩固 ${session?.doneCount ?: 0} / ${session?.total ?: 0}"
-                            else
-                                "${session?.indexInQueue ?: 0} / ${session?.total ?: 0}",
+                            "${session?.indexInQueue ?: 0} / ${session?.total ?: 0}",
                             style = monoStyle(12.sp, FontWeight.Medium),
                             color = extra.terracotta
                         )
@@ -343,34 +340,22 @@ fun StudyScreen(
                     val pageWidth = remember { mutableIntStateOf(0) }
                     val w = pageWidth.intValue.toFloat().coerceAtLeast(1f)
                     var drag by remember { mutableFloatStateOf(0f) }
-                    /**
-                     * 按钮翻页的驱动信号：每点一次 `flipTick` 自增，`LaunchedEffect(flipTick)`
-                     * 就会重启协程播一段滑出动画。方向存在 [flipDir]。
-                     *
-                     * 旧实现用 `var flipping` 做互斥（`if (flipping) { 排队; return }`）。
-                     * 只要有一次协程没跑到 `flipping = false`（重组把旧闭包丢掉、动画被打断、
-                     * 协程所在的 scope 被取消），这个标志就永久为 true，之后每一次点按钮
-                     * 都只排队、永远不播动画 —— 用户看到的就是「按钮翻页动画依然消失」。
-                     * 改成 tick 驱动后，Compose 自己负责取消与重启：旧的协程被取消时
-                     * `drag` 停在半路，新的从当前位置续滑，连点也不会跳帧，也不需要互斥。
-                     */
-                    var flipTick by remember { mutableIntStateOf(0) }
-                    /** +1 = 向后翻 / -1 = 向前翻，配合 [flipTick] 使用 */
-                    var flipDir by remember { mutableIntStateOf(1) }
-                    // 翻页「交接」：滑出动画走完的瞬间把带子拍成快照、并把 drag 归零。
-                    // 因为快照里目标题已经站在 0 位，这一步在屏幕上一帧都不变；
-                    // 等 VM reload() 把新题装载好再撤掉快照，真实内容正好与快照重合。
-                    // 旧实现是等 pageKey 变化后从对侧再弹回 0，于是：动画播两遍 + 中间闪一下。
-                    // 位移达标但松手很慢（滑到一半停住再松）时，用"按住时长"兜底判定
+                    // 按钮切题过渡动画与 ViewModel 同步步进彻底解耦：
+                    // 点击立即调用 vm.next()/vm.prev() 更新题号，动画仅作视觉跟随；
+                    // 连点时新点击直接中断旧动画并追进到最新目标题，绝不丢步。
+                    var outgoingQ by remember { mutableStateOf<Question?>(null) }
+                    var outgoingState by remember { mutableStateOf<StudyUiState?>(null) }
+                    var transitionDir by remember { mutableIntStateOf(1) }
+                    var btnAnimTick by remember { mutableIntStateOf(0) }
+                    var lastClickAt by remember { mutableLongStateOf(0L) }
+                    var rapidBurst by remember { mutableStateOf(false) }
+                    val btnProgress = remember { Animatable(0f) }
+
                     var dragFromX by remember { mutableFloatStateOf(0f) }
                     var dragStartAt by remember { mutableLongStateOf(0L) }
                     var lastMoveAt by remember { mutableLongStateOf(0L) }
 
-                    val pageKey = if (state.mode == StudyMode.RANDOM) {
-                        session?.doneCount ?: 0
-                    } else {
-                        session?.indexInQueue ?: 0
-                    }
+                    val pageKey = session?.indexInQueue ?: 0
                     LaunchedEffect(pageKey, session?.question?.id) {
                         if (shouldUnfreezeCard(frozen, snapCur?.id, session?.question?.id)) {
                             // 新题已在位且与快照同题：原子撤掉快照，零闪动
@@ -392,7 +377,7 @@ fun StudyScreen(
                             }
                         }
                     }
-                    val canPrev = livePrev != null && state.mode != StudyMode.RANDOM
+                    val canPrev = livePrev != null
                     val canNext = canMoveForward(
                         mode = state.mode,
                         answered = state.answered,
@@ -400,84 +385,49 @@ fun StudyScreen(
                         hasNext = liveNext != null
                     )
 
-                    // 按钮翻页也要走同一套滑动动画。
-                    //
-                    // 旧实现里「上一题 / 下一题」是直接调 vm.prev()/vm.next()，
-                    // 内容瞬间替换、没有任何过渡；用户感知就是「点按钮丢动画」。
-                    // 这里把按钮也接到跟手动画的同一条路径上：先滑出当前卡，
-                    // 滑出完成的那一帧换内容，视觉上就和手势滑动完全一致。
-
-                    /**
-                     * 按钮翻页。
-                     *
-                     * 旧实现有三个让动画「看起来消失」的点，逐个修掉：
-                     *
-                     * 1. **宽度取的是组合时的快照**。`w` 是局部 val，第一次组合时
-                     *    `pageWidth` 还是 0（`onSizeChanged` 要等布局），此时 `w = 1f`，
-                     *    `animateTo(-1f)` 只挪 1 像素 —— 视觉上就是瞬切。现在进协程后
-                     *    直接读 `pageWidth.intValue`（mutableIntState，拿到的是最新布局值）。
-                     * 2. **150ms + FastOutLinearInEasing 太冲**。这条贝塞尔曲线前 20% 时间
-                     *    就走完 60% 位移，在 120Hz 屏上只有十几帧，观感等同"啪"地跳过去。
-                     *    换成 260ms + FastOutSlowInEasing，起步柔和、落点稳定。
-                     * 3. **滑出距离 = 一整屏**。若上一帧 `drag` 已经接近 -w，动画距离趋近 0，
-                     *    看起来就没有动画。现在至少保证滑出 `0.9w` 的有效行程。
-                     *
-                     * 为什么还要换成「tick + LaunchedEffect」而不是 `scope.launch{}`：
-                     * 上一版用 `var flipping` 做互斥，`if (flipping) { 排队; return }`。
-                     * 只要有一次协程没跑到 `flipping = false`（比如重组把旧闭包丢掉、
-                     * 或动画被打断），这个标志就永久为 true，之后每一次点按钮都只排队、
-                     * 永远不播动画 —— 用户看到的正是「按钮翻页动画依然消失」。
-                     * 现在让 Compose 自己管：`flipTick` 只增不减，`LaunchedEffect(flipTick)`
-                     * 每次点击重启协程，旧的自动取消；取消时 `drag` 停在半路，
-                     * 新的从当前位置继续滑，连点也不会跳帧。
-                     */
-
                     fun runFlip(dir: Int) {
-                        if (frozen) return
-                        flipDir = dir
-                        flipTick += 1
-                    }
-
-                    LaunchedEffect(flipTick) {
-                        if (flipTick == 0 || frozen) return@LaunchedEffect
-                        val dir = flipDir
-                        val target = if (dir > 0) liveNext else livePrev
-                        if (target == null) {
-                            if (dir > 0 && canMoveForward(
+                        if (dir > 0) {
+                            if (!canMoveForward(
                                     mode = state.mode,
                                     answered = state.answered,
                                     revealed = state.revealed,
-                                    hasNext = false
+                                    hasNext = liveNext != null
                                 )
-                            ) vm.next()
-                            return@LaunchedEffect
-                        }
-                        val cur = session?.question
-                        // 协程内读取：拿到的是此刻真实的布局宽度，而不是组合时的 1f
-                        val width = pageWidth.intValue.toFloat().coerceAtLeast(1f)
-                        val from = drag
-                        val to = computeFlipTarget(dir, width)
-                        val durationMs = ((kotlin.math.abs(to - from) / width).coerceIn(0.35f, 1f) * 240f).toInt()
-                        animate(
-                            initialValue = from,
-                            targetValue = to,
-                            animationSpec = tween(durationMs, easing = FastOutSlowInEasing)
-                        ) { v, _ -> drag = v }
-                        // 交接：原子提交快照与 drag = 0f，避免高刷屏/慢机拆成两帧闪回旧题
-                        Snapshot.withMutableSnapshot {
-                            if (dir > 0) {
-                                snapCur = snapNext ?: liveNext
-                                snapPrev = cur
-                                snapNext = null
-                            } else {
-                                snapCur = snapPrev ?: livePrev
-                                snapPrev = null
-                                snapNext = cur
+                            ) return
+                            if (liveNext == null) {
+                                vm.next()
+                                return
                             }
-                            frozen = true
-                            drag = 0f
+                        } else {
+                            if (livePrev == null) return
                         }
+                        if (frozen) {
+                            Snapshot.withMutableSnapshot {
+                                frozen = false
+                                drag = 0f
+                            }
+                        }
+                        val now = System.currentTimeMillis()
+                        rapidBurst = now - lastClickAt < 280L
+                        lastClickAt = now
+                        outgoingQ = session?.question
+                        outgoingState = state
+                        transitionDir = dir
                         if (dir > 0) vm.next() else vm.prev()
+                        btnAnimTick += 1
+                    }
+
+                    LaunchedEffect(btnAnimTick) {
+                        if (btnAnimTick == 0) return@LaunchedEffect
+                        val startVal = if (rapidBurst) 0.52f else 1f
+                        val durationMs = if (rapidBurst) 110 else 210
+                        btnProgress.snapTo(startVal)
+                        btnProgress.animateTo(
+                            0f,
+                            tween(durationMs, easing = FastOutSlowInEasing)
+                        )
+                        outgoingQ = null
+                        outgoingState = null
                     }
                     fun flipForward() = runFlip(1)
                     fun flipBackward() = runFlip(-1)
@@ -574,14 +524,23 @@ fun StudyScreen(
                                 }
                             )
                     ) {
-                        if (canPrev) {
-                            PeekSlot(offsetX = { drag - w }) {
-                                livePrev?.let { PeekPage(it, state.mode, vm, compact, stateFor(it)) }
+                        val animOffset = transitionDir * w * btnProgress.value
+                        if (btnProgress.value > 0.001f && outgoingQ != null) {
+                            PeekSlot(offsetX = { -transitionDir * w * (1f - btnProgress.value) }) {
+                                outgoingQ?.let { oq ->
+                                    PeekPage(oq, state.mode, vm, compact, outgoingState ?: stateFor(oq))
+                                }
                             }
-                        }
-                        if (liveNext != null) {
-                            PeekSlot(offsetX = { drag + w }) {
-                                liveNext?.let { PeekPage(it, state.mode, vm, compact, stateFor(it)) }
+                        } else {
+                            if (canPrev) {
+                                PeekSlot(offsetX = { drag - w }) {
+                                    livePrev?.let { PeekPage(it, state.mode, vm, compact, stateFor(it)) }
+                                }
+                            }
+                            if (liveNext != null) {
+                                PeekSlot(offsetX = { drag + w }) {
+                                    liveNext?.let { PeekPage(it, state.mode, vm, compact, stateFor(it)) }
+                                }
                             }
                         }
                         // 当前题：不透明底色 + 随位移柔和升起的阴影，拖动时压在邻卡之上形成遮罩。
@@ -594,8 +553,9 @@ fun StudyScreen(
                             Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    translationX = drag
-                                    val prog = (kotlin.math.abs(drag) / w).coerceIn(0f, 1f)
+                                    val totalShift = drag + animOffset
+                                    translationX = totalShift
+                                    val prog = (kotlin.math.abs(totalShift) / w).coerceIn(0f, 1f)
                                     // 极轻的一层阴影：只够让卡片"离开纸面"，不抢内容；极简水墨/包豪斯零阴影
                                     shadowElevation = if (extra.flatSurface) 0f else 2.5f * prog * density
                                     shape = cardShape
@@ -727,7 +687,7 @@ fun StudyScreen(
     }
 
     // ---- 答题卡 ----
-    if (showSheet && state.mode != StudyMode.RANDOM) {
+    if (showSheet) {
         ModalBottomSheet(
             onDismissRequest = { showSheet = false },
             containerColor = MaterialTheme.colorScheme.surface
@@ -738,7 +698,7 @@ fun StudyScreen(
                     Text("答题卡", style = serifTitle(18.sp, FontWeight.Medium))
                     Spacer(Modifier.width(8.dp))
                     MonoText(
-                        "${session?.doneCount ?: 0}/${session?.total ?: 0}",
+                        "${state.answeredQuestionIds.size}/${session?.total ?: 0}",
                         color = shuaColors.terracotta
                     )
                 }
@@ -749,7 +709,8 @@ fun StudyScreen(
                     val total = session?.total ?: 0
                     items((0 until total).toList()) { i ->
                         val isCurrent = i + 1 == session?.indexInQueue
-                        val isDone = i < (session?.doneCount ?: 0)
+                        val qid = state.queueQuestionIds.getOrNull(i)
+                        val isDone = if (qid != null) qid in state.answeredQuestionIds else i < (session?.doneCount ?: 0)
                         Box(
                             Modifier
                                 .padding(4.dp)
@@ -1726,29 +1687,27 @@ private fun BottomControls(
             }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (state.mode != StudyMode.RANDOM) {
-                    TextButton(
-                        onClick = {
-                            com.examhelper.shua.ui.sound.Haptics.tick()
-                            onFlipPrev?.invoke() ?: vm.prev()
-                        },
-                        enabled = (state.session?.indexInQueue ?: 1) > 1,
-                        modifier = Modifier
-                            .weight(if (compact) 0.8f else 1f)
-                            .heightIn(min = 44.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
-                        shape = RoundedCornerShape(13.dp)
-                    ) {
-                        Text("上一题", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
+                TextButton(
+                    onClick = {
+                        com.examhelper.shua.ui.sound.Haptics.tick()
+                        onFlipPrev?.invoke() ?: vm.prev()
+                    },
+                    enabled = (state.session?.indexInQueue ?: 1) > 1,
+                    modifier = Modifier
+                        .weight(if (compact) 0.8f else 1f)
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(13.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
+                    shape = RoundedCornerShape(13.dp)
+                ) {
+                    Text("上一题", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 val canNext = state.answered || state.revealed || state.mode == StudyMode.RECITE
                 val nextInteraction = remember { MutableInteractionSource() }
                 val nextPressed by nextInteraction.collectIsPressedAsState()
                 Box(
                     Modifier
-                        .weight(if (state.mode == StudyMode.RANDOM) 1f else 1.4f)
+                        .weight(1.4f)
                         .heightIn(min = 44.dp),
                     contentAlignment = Alignment.Center
                 ) {

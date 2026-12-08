@@ -21,6 +21,7 @@ import com.examhelper.shua.data.settings.SettingsStore
 import com.examhelper.shua.ui.sound.Haptics
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -72,6 +73,10 @@ data class StudyUiState(
     val roundWrongCount: Int = 0,
     /** 当前是否已在「刷本轮错题」的子会话里 */
     val roundWrongOnly: Boolean = false,
+    /** 当前轮次已作答的题目 ID（供答题卡标记） */
+    val answeredQuestionIds: Set<Long> = emptySet(),
+    /** 当前轮次有序题目 ID 列表（供答题卡对照） */
+    val queueQuestionIds: List<Long> = emptyList(),
     val toast: String? = null
 )
 
@@ -127,6 +132,17 @@ internal fun restoreStudyAnswer(
     )
 }
 
+internal fun stepQueueIndex(
+    currentIndex: Int,
+    delta: Int,
+    total: Int,
+    allowFinish: Boolean
+): Int {
+    if (total <= 0) return 0
+    val maxIdx = if (allowFinish) total else (total - 1).coerceAtLeast(0)
+    return (currentIndex + delta).coerceIn(0, maxIdx)
+}
+
 /** Tracks in-flight Ask AI requests per question so stale streams cannot overwrite a cleared chat. */
 internal class AskRevisionState {
     private val revisions = ConcurrentHashMap<Long, AtomicLong>()
@@ -163,6 +179,8 @@ class StudyViewModel(
     val state: StateFlow<StudyUiState> = _state
 
     private var questions: List<Question> = emptyList()
+    private var sessionQueue: List<Question> = emptyList()
+    private var currentCursor: Int = 0
     private var appSettings: AppSettings = AppSettings()
     private var countdownJob: Job? = null
     private var answerWriteJob: Job? = null
@@ -170,6 +188,9 @@ class StudyViewModel(
     private val askRevisions = AskRevisionState()
     private val activeAskQuestions = ConcurrentHashMap.newKeySet<Long>()
     private var openingAsk = false
+
+    private data class PersistNavTask(val roundId: String, val targetIndex: Int, val finished: Boolean)
+    private val navChannel = Channel<PersistNavTask>(Channel.UNLIMITED)
 
     /** 本轮做错的题号集合（完成页「刷本轮错题」用；开始新一轮即清空） */
     private var roundWrongIds: MutableSet<Long> = mutableSetOf()
@@ -197,6 +218,21 @@ class StudyViewModel(
 
     init {
         viewModelScope.launch {
+            for (task in navChannel) {
+                runCatching {
+                    answerWriteJob?.join()
+                    studyRepo.seek(bankId, mode, task.targetIndex)
+                    if (task.finished && sessionQueue.isNotEmpty()) {
+                        if (isWrongRebrushRound) {
+                            val masteredIds = roundAnswers.filterValues { it.second == true }.keys.toList()
+                            runCatching { studyRepo.finalizeRoundMastered(masteredIds) }
+                        }
+                        runCatching { studyRepo.clearRound(bankId, mode) }
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
             appSettings = settingsStore.settings.first()
             reload()
         }
@@ -212,6 +248,8 @@ class StudyViewModel(
         if (wrongOnly == null && mainRoundTotal == 0) mainRoundTotal = questions.size
         val sessionFilter = if (wrongOnly == null) filterJson else roundFilterKey()
         val session = studyRepo.currentSession(bankId, mode, questions, sessionFilter)
+        sessionQueue = session.queueQuestions.ifEmpty { questions }
+        currentCursor = if (session.finished) sessionQueue.size else (session.indexInQueue - 1).coerceIn(0, sessionQueue.size)
         questionShownAt = System.currentTimeMillis()
         // 只恢复当前 roundId 的记录；历史轮次仍用于统计/错题本，但不能混进本轮。
         val q = session.question
@@ -249,6 +287,8 @@ class StudyViewModel(
             asking = q?.id?.let(activeAskQuestions::contains) == true,
             roundWrongCount = roundWrongIds.size,
             roundWrongOnly = roundWrongFilter != null,
+            answeredQuestionIds = roundAnswers.keys.toSet(),
+            queueQuestionIds = sessionQueue.map { it.id },
             filterSummary = filter?.takeIf { !it.isDefault }?.let { f ->
                 buildList {
                     if (f.chapters.isNotEmpty()) add("${f.chapters.size}章")
@@ -311,6 +351,10 @@ class StudyViewModel(
         Haptics.click()
         // 记进「本轮错题」：完成页据此提供「刷本轮错题」入口
         if (correct == false) roundWrongIds.add(q.id)
+        _state.value = _state.value.copy(
+            answeredQuestionIds = roundAnswers.keys.toSet(),
+            roundWrongCount = roundWrongIds.size
+        )
         answerWriteJob = viewModelScope.launch {
             runCatching {
                 studyRepo.submitAnswer(
@@ -347,6 +391,10 @@ class StudyViewModel(
         _state.value = s.copy(answered = true, correct = correct, revealed = true)
         roundAnswers[q.id] = s.textInput.take(200) to correct
         if (!correct) roundWrongIds.add(q.id)
+        _state.value = _state.value.copy(
+            answeredQuestionIds = roundAnswers.keys.toSet(),
+            roundWrongCount = roundWrongIds.size
+        )
         // 震动只给一记（与选择题一致），选对选错不额外加震
         Haptics.click()
         answerWriteJob = viewModelScope.launch {
@@ -367,39 +415,78 @@ class StudyViewModel(
     }
 
     fun next() {
-        countdownJob?.cancel()
         val s = _state.value
-        // 震动由调用方（StudyScreen 的按钮 / 滑动动画）统一给一记，
-        // 这里不再震 —— 两面都调就会出现「点一次震两下」。
-        if (s.session?.finished != true) {
-            viewModelScope.launch {
-                answerWriteJob?.join()
-                studyRepo.advance(bankId, mode)
-                reload()
-            }
-        }
+        if (s.session?.finished == true) return
+        val allowFinish = s.answered || s.revealed || mode == StudyMode.RECITE
+        val target = stepQueueIndex(currentCursor, +1, sessionQueue.size, allowFinish)
+        navigateToCursor(target)
     }
 
     fun prev() {
-        if (mode == StudyMode.RANDOM) return
-        val index = (_state.value.session?.indexInQueue ?: 1) - 2
-        if (index < 0) return
-        countdownJob?.cancel()
-        viewModelScope.launch {
-            answerWriteJob?.join()
-            studyRepo.seek(bankId, mode, index)
-            reload()
-        }
+        if (sessionQueue.isEmpty()) return
+        val target = stepQueueIndex(currentCursor, -1, sessionQueue.size, allowFinish = false)
+        navigateToCursor(target)
     }
 
-    /** 答题卡跳题（顺序类模式） */
+    /** 答题卡跳题（顺序类与随机模式均支持） */
     fun jumpTo(indexInQueue: Int) {
-        if (mode == StudyMode.RANDOM) return
+        if (sessionQueue.isEmpty()) return
+        val target = (indexInQueue - 1).coerceIn(0, (sessionQueue.size - 1).coerceAtLeast(0))
+        navigateToCursor(target)
+    }
+
+    private fun navigateToCursor(target: Int) {
+        if (target == currentCursor) return
         countdownJob?.cancel()
-        viewModelScope.launch {
-            answerWriteJob?.join()
-            studyRepo.seek(bankId, mode, (indexInQueue - 1).coerceAtLeast(0))
-            reload()
+        currentCursor = target
+        questionShownAt = System.currentTimeMillis()
+        val curSession = _state.value.session ?: return
+        val newQ = sessionQueue.getOrNull(target)
+        val finished = target >= sessionQueue.size
+        val nextSession = curSession.copy(
+            question = newQ,
+            indexInQueue = target + 1,
+            total = sessionQueue.size,
+            doneCount = target,
+            finished = finished,
+            prevQuestion = sessionQueue.getOrNull(target - 1),
+            nextQuestion = sessionQueue.getOrNull(target + 1),
+            queueQuestions = sessionQueue
+        )
+        val roundAns = newQ?.let { q ->
+            roundAnswers[q.id]?.let { (ans, cor) -> RoundAnswer(ans, cor, 0L, 0L) }
+        }
+        val restored = restoreStudyAnswer(newQ?.type, roundAns)
+        _state.value = _state.value.copy(
+            session = nextSession,
+            answered = restored.answered,
+            correct = restored.correct,
+            selected = restored.selected,
+            textInput = restored.textInput,
+            revealed = restored.answered || mode == StudyMode.RECITE,
+            deepSolved = newQ?.deepSolved ?: false,
+            deepSolving = false,
+            deepError = null,
+            deepStream = "",
+            deepReasoning = "",
+            chat = newQ?.let(studyRepo::loadChat).orEmpty(),
+            asking = newQ?.id?.let(activeAskQuestions::contains) == true,
+            askError = null,
+            askStream = "",
+            countdown = null,
+            roundWrongCount = roundWrongIds.size,
+            answeredQuestionIds = roundAnswers.keys.toSet(),
+            queueQuestionIds = sessionQueue.map { it.id }
+        )
+        navChannel.trySend(PersistNavTask(curSession.roundId, target, finished))
+        if (newQ != null) {
+            viewModelScope.launch {
+                val fav = studyRepo.isFavorite(newQ.id)
+                val killed = studyRepo.isKilled(newQ.id)
+                if (_state.value.session?.question?.id == newQ.id) {
+                    _state.value = _state.value.copy(favorite = fav, killed = killed)
+                }
+            }
         }
     }
 
@@ -509,6 +596,7 @@ class StudyViewModel(
             analysis = analysis?.trim()?.takeIf { it.isNotBlank() }
         )
         questions = questions.map { if (it.id == updated.id) updated else it }
+        sessionQueue = sessionQueue.map { if (it.id == updated.id) updated else it }
         val curSession = _state.value.session
         val stillHere = curSession?.question?.id == updated.id
         var nextCorrect = _state.value.correct
@@ -589,6 +677,7 @@ class StudyViewModel(
     private fun persistNotes(q: Question, notes: List<QuestionNote>, toastMsg: String) {
         val updated = q.copy(notesJson = JsonCodec.encodeNotes(notes))
         questions = questions.map { if (it.id == updated.id) updated else it }
+        sessionQueue = sessionQueue.map { if (it.id == updated.id) updated else it }
         val curSession = _state.value.session
         _state.value = _state.value.copy(
             session = curSession?.copy(
@@ -650,6 +739,7 @@ class StudyViewModel(
                         val updated = studyRepo.applyDeepSolve(q, analysis, payload.answer)
                         // 同步内存里的这道题，否则页面仍显示旧解析（deepSolve 后要立刻读到新内容）
                         questions = questions.map { if (it.id == updated.id) updated else it }
+                        sessionQueue = sessionQueue.map { if (it.id == updated.id) updated else it }
                         // 只有还停在原来那道题时才回填，否则请求期间的切题会被旧结果覆盖
                         val stillHere = _state.value.session?.question?.id == q.id
                         _state.value = _state.value.copy(

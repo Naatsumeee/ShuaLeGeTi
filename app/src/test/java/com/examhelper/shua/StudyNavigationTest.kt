@@ -1,11 +1,15 @@
 package com.examhelper.shua
 
 import com.examhelper.shua.data.db.StudyMode
+import com.examhelper.shua.ui.study.CustomCountResult
 import com.examhelper.shua.ui.study.canMoveForward
 import com.examhelper.shua.ui.study.clampDragOffset
 import com.examhelper.shua.ui.study.computeFlipTarget
+import com.examhelper.shua.ui.study.presetRandomCounts
 import com.examhelper.shua.ui.study.shouldShowAnswerCard
 import com.examhelper.shua.ui.study.shouldUnfreezeCard
+import com.examhelper.shua.ui.study.stepQueueIndex
+import com.examhelper.shua.ui.study.validateRandomCountInput
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -120,5 +124,43 @@ class StudyNavigationTest {
         assertFalse(shouldUnfreezeCard(frozen = true, snapCurId = 2L, liveQuestionId = 1L))
         assertFalse(shouldUnfreezeCard(frozen = true, snapCurId = null, liveQuestionId = 2L))
         assertTrue(shouldUnfreezeCard(frozen = true, snapCurId = 2L, liveQuestionId = 2L))
+    }
+
+    @Test
+    fun rapidStepQueueIndexNeverDropsStepsAndClampsAtBounds() {
+        var idx = 0
+        repeat(5) {
+            idx = stepQueueIndex(idx, delta = 1, total = 10, allowFinish = false)
+        }
+        assertEquals(5, idx)
+
+        repeat(3) {
+            idx = stepQueueIndex(idx, delta = -1, total = 10, allowFinish = false)
+        }
+        assertEquals(2, idx)
+
+        repeat(5) {
+            idx = stepQueueIndex(idx, delta = -1, total = 10, allowFinish = false)
+        }
+        assertEquals(0, idx)
+
+        assertEquals(10, stepQueueIndex(9, delta = 1, total = 10, allowFinish = true))
+        assertEquals(9, stepQueueIndex(9, delta = 1, total = 10, allowFinish = false))
+    }
+
+    @Test
+    fun randomCountPresetsAndValidationHandleAllCases() {
+        assertEquals(listOf(10, 20, 30, 0), presetRandomCounts(35))
+        assertEquals(listOf(5, 0), presetRandomCounts(8))
+        assertEquals(listOf(0), presetRandomCounts(1))
+
+        assertEquals(CustomCountResult.Empty, validateRandomCountInput("  ", 20))
+        assertTrue(validateRandomCountInput("0", 20) is CustomCountResult.Invalid)
+        assertTrue(validateRandomCountInput("-3", 20) is CustomCountResult.Invalid)
+        assertTrue(validateRandomCountInput("12a", 20) is CustomCountResult.Invalid)
+        assertTrue(validateRandomCountInput("99999999999999", 20) is CustomCountResult.Invalid)
+        assertTrue(validateRandomCountInput("21", 20) is CustomCountResult.Invalid)
+        assertEquals(CustomCountResult.Valid(1), validateRandomCountInput("1", 20))
+        assertEquals(CustomCountResult.Valid(20), validateRandomCountInput("20", 20))
     }
 }

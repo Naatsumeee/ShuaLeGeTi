@@ -68,6 +68,7 @@ import com.examhelper.shua.data.db.WrongRecord
 import com.examhelper.shua.data.model.StudyFilter
 import com.examhelper.shua.data.model.PdfExportSource
 import com.examhelper.shua.ui.bank.typeLabel
+import com.examhelper.shua.ui.study.RandomSampleCountDialog
 import com.examhelper.shua.ui.theme.ChipTone
 import com.examhelper.shua.ui.theme.CompactTopBar
 import com.examhelper.shua.ui.theme.GlassIconButton
@@ -211,10 +212,23 @@ fun WrongBookScreen(
     var chapter by remember { mutableStateOf<String?>(null) }
     /** 「忽略整本」二次确认 */
     var ignoreConfirm by remember { mutableStateOf(false) }
+    /** 「随机抽检」题数选择弹窗 */
+    var showSampleDialog by remember { mutableStateOf(false) }
     val extra = shuaColors
 
     // 切 tab / 切题库时章节选择失效，避免停在上一组不存在的章节上
     LaunchedEffect(tab, selectedBank) { chapter = null }
+
+    val rebrushChapter = com.examhelper.shua.data.repo.StudyRepository.REBRUSH_UNMASTERED_CHAPTER
+    val bankFilter: (Question?) -> Boolean = { q ->
+        selectedBank == null || q?.bankId == selectedBank
+    }
+    val wrongPoolEntries = lists.wrong.filter { bankFilter(it.second) }
+    val wrongPoolCount = when (chapter) {
+        null -> wrongPoolEntries.size
+        rebrushChapter -> wrongPoolEntries.count { (meta, _) -> meta.rebrushFailed && !meta.mastered }
+        else -> wrongPoolEntries.count { it.second?.chapter == chapter }
+    }
 
     Column(
         Modifier
@@ -285,9 +299,6 @@ fun WrongBookScreen(
         }
 
 
-        val bankFilter: (Question?) -> Boolean = { q ->
-            selectedBank == null || q?.bankId == selectedBank
-        }
         val tabEntries = when (tab) {
             0 -> lists.wrong.filter { bankFilter(it.second) }
             1 -> lists.mastered.filter { bankFilter(it.second) }
@@ -297,7 +308,6 @@ fun WrongBookScreen(
         }
 
         // 章节分类：未选择题库时禁止选择章节；选定题库后可按章节（含「重刷仍未掌握」）筛选
-        val rebrushChapter = com.examhelper.shua.data.repo.StudyRepository.REBRUSH_UNMASTERED_CHAPTER
         val hasRebrushFailed = remember(tabEntries, selectedBank) {
             selectedBank != null && tabEntries.any { (meta, _) ->
                 meta is WrongRecord && meta.rebrushFailed && !meta.mastered
@@ -357,9 +367,6 @@ fun WrongBookScreen(
             val rebrushFilter = StudyFilter(
                 chapters = scopeChapters, status = "WRONG", freshAnswer = true
             ).fingerprint()
-            val sampleFilter = StudyFilter(
-                chapters = scopeChapters, status = "WRONG", freshAnswer = true
-            ).fingerprint()
             Row(
                 Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 8.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -370,7 +377,8 @@ fun WrongBookScreen(
                     shape = RoundedCornerShape(13.dp)
                 ) { Text("全部重刷", style = MaterialTheme.typography.labelLarge) }
                 OutlinedButton(
-                    onClick = { onStartStudy(scopeBank, StudyMode.RANDOM, sampleFilter) },
+                    onClick = { showSampleDialog = true },
+                    enabled = wrongPoolCount > 0,
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(13.dp),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = extra.terracotta)
@@ -535,6 +543,27 @@ fun WrongBookScreen(
                 }
             }
         }
+    }
+
+    if (showSampleDialog && selectedBank != null) {
+        val scopeBank = selectedBank!!
+        val scopeChapters = listOfNotNull(chapter)
+        RandomSampleCountDialog(
+            title = "错题随机抽检",
+            totalCount = wrongPoolCount,
+            onDismiss = { showSampleDialog = false },
+            onConfirm = { limit ->
+                showSampleDialog = false
+                val sampleFilter = StudyFilter(
+                    chapters = scopeChapters,
+                    status = "WRONG",
+                    freshAnswer = true,
+                    limit = limit,
+                    sampleSeed = System.currentTimeMillis()
+                ).fingerprint()
+                onStartStudy(scopeBank, StudyMode.RANDOM, sampleFilter)
+            }
+        )
     }
 
     if (ignoreConfirm) {

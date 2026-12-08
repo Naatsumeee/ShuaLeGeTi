@@ -31,6 +31,8 @@ class StudySetupViewModel(
         val filter: StudyFilter = StudyFilter(),
         val matchCount: Int = 0,
         val examCount: Int = 30,
+        val randomCount: Int = 0,
+        val randomCustomText: String = "",
         /** 该题库下未做完的进度（倒序，用于「回到上次进度」） */
         val saved: List<StudyRepository.SavedProgress> = emptyList(),
         val loading: Boolean = true
@@ -140,6 +142,14 @@ class StudySetupViewModel(
 
     fun setExamCount(n: Int) {
         _state.value = _state.value.copy(examCount = n)
+    }
+
+    fun setRandomCount(n: Int) {
+        _state.value = _state.value.copy(randomCount = n, randomCustomText = "")
+    }
+
+    fun setRandomCustomText(s: String) {
+        _state.value = _state.value.copy(randomCustomText = s)
     }
 
     private fun <T> toggle(list: List<T>, item: T): List<T> =

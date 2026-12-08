@@ -232,4 +232,54 @@ class KnowledgeEngineTest {
         assertNull(plain.boldPrefix)
         assertEquals("静息电位", plain.body)
     }
+
+    @Test
+    fun `chapter cluster is default graph mode and simulation forces update cleanly`() {
+        assertEquals(
+            com.examhelper.shua.ui.knowledge.GraphColorMode.CHAPTER,
+            com.examhelper.shua.ui.knowledge.GraphColorMode.entries.first()
+        )
+        val specs = listOf(
+            ForceGraphSimulation.BodySpec(1L, null, 0, 2, 14f),
+            ForceGraphSimulation.BodySpec(2L, 1L, 1, 1, 10f),
+            ForceGraphSimulation.BodySpec(3L, 1L, 1, 1, 10f)
+        )
+        val edges = listOf(
+            ForceGraphSimulation.SpringEdge(1L, 2L, 1f, true),
+            ForceGraphSimulation.SpringEdge(1L, 3L, 1f, true)
+        )
+        val sim = ForceGraphSimulation.create(specs, edges)
+        sim.warmUp(90)
+        sim.updateForces(centerForce = 0.8f, repelForce = 16f, linkForce = 1.5f, linkDistance = 320f)
+        assertFalse(sim.isSleeping)
+        sim.step()
+        sim.resetForGrowthAnimation(mapOf(1L to null, 2L to 1L, 3L to 1L))
+        assertFalse(sim.isSleeping)
+        sim.bodies.forEach { b ->
+            assertTrue(b.x.isFinite() && b.y.isFinite())
+        }
+    }
+
+    @Test
+    fun `guaranteed label placer keeps all same-level labels visible and compresses crowded ones`() {
+        val candidates = (1L..6L).map { id ->
+            LabelCollisionPlacer.FlexibleCandidate(
+                id = id,
+                rawTitle = "超长知识点名称示例第${id}节非常详细的内容说明",
+                anchorX = 100f + (id % 2) * 8f,
+                anchorY = 100f + (id % 3) * 6f,
+                nodeRadius = 10f,
+                preferredMaxLen = 12,
+                minLen = 4,
+                textHeight = 16f,
+                priority = (100 - id).toInt()
+            )
+        }
+        val placed = LabelCollisionPlacer.placeGuaranteed(
+            candidates = candidates,
+            measureWidth = { it.length * 10f }
+        )
+        assertEquals(candidates.size, placed.size)
+        assertTrue(placed.any { it.text.length <= 8 })
+    }
 }

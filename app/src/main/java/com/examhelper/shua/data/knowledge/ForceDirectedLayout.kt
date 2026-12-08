@@ -1,5 +1,6 @@
 package com.examhelper.shua.data.knowledge
 
+import kotlinx.serialization.Serializable
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -7,6 +8,31 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
+
+/**
+ * 神经图谱外观与物理力度调节参数（类似 Obsidian 图谱设置）。
+ */
+@Serializable
+data class GraphSettings(
+    val showArrows: Boolean = false,
+    val textAlpha: Float = 1.0f,
+    val nodeScale: Float = 1.0f,
+    val linkThickness: Float = 1.0f,
+    val centerForce: Float = 0.52f,
+    val repelForce: Float = 10.0f,
+    val linkForce: Float = 1.0f,
+    val linkDistance: Float = 250f
+) {
+    fun clamped(): GraphSettings = copy(
+        textAlpha = textAlpha.coerceIn(0f, 1f),
+        nodeScale = nodeScale.coerceIn(0.5f, 2.0f),
+        linkThickness = linkThickness.coerceIn(0.4f, 2.5f),
+        centerForce = centerForce.coerceIn(0f, 1.0f),
+        repelForce = repelForce.coerceIn(1f, 20f),
+        linkForce = linkForce.coerceIn(0.1f, 2.0f),
+        linkDistance = linkDistance.coerceIn(80f, 500f)
+    )
+}
 
 /**
  * 保留静态一次性布局入口（兼容既有单测），并新增 Obsidian 风格的实时速度-阻尼物理引擎
@@ -131,7 +157,53 @@ class ForceGraphSimulation private constructor(
     private val alphaDecay = 0.965f
     private val velocityDecay = 0.78f
 
+    var centerForce: Float = 0.52f
+        private set
+    var repelForce: Float = 10.0f
+        private set
+    var linkForce: Float = 1.0f
+        private set
+    var linkDistance: Float = 250f
+        private set
+
     val isSleeping: Boolean get() = alpha < alphaMin
+
+    fun updateForces(
+        centerForce: Float = this.centerForce,
+        repelForce: Float = this.repelForce,
+        linkForce: Float = this.linkForce,
+        linkDistance: Float = this.linkDistance,
+        reheatAlpha: Float = 0.35f
+    ) {
+        val nextCenter = centerForce.coerceIn(0f, 1.0f)
+        val nextRepel = repelForce.coerceIn(1f, 20f)
+        val nextLink = linkForce.coerceIn(0.1f, 2.0f)
+        val nextDist = linkDistance.coerceIn(80f, 500f)
+        val changed = nextCenter != this.centerForce ||
+            nextRepel != this.repelForce ||
+            nextLink != this.linkForce ||
+            nextDist != this.linkDistance
+        this.centerForce = nextCenter
+        this.repelForce = nextRepel
+        this.linkForce = nextLink
+        this.linkDistance = nextDist
+        if (changed) reheat(reheatAlpha)
+    }
+
+    /** 将子节点暂时收缩到父节点附近并重热，用于「播放动画」的从根到叶渐进生长 */
+    fun resetForGrowthAnimation(parentById: Map<Long, Long?>) {
+        for (b in bodies) {
+            b.vx = 0f
+            b.vy = 0f
+            if (b.pinned) continue
+            val pid = parentById[b.id] ?: continue
+            val parent = bodyOf(pid) ?: continue
+            val angle = ((b.id * 37) % 360) * (PI.toFloat() / 180f)
+            b.x = (parent.x + 18f * cos(angle)).coerceIn(-worldBound, worldBound)
+            b.y = (parent.y + 18f * sin(angle)).coerceIn(-worldBound, worldBound)
+        }
+        alpha = 0.95f
+    }
 
     fun reheat(targetAlpha: Float = 0.48f) {
         if (alpha < targetAlpha) alpha = targetAlpha.coerceIn(0.05f, 1f)
@@ -169,7 +241,12 @@ class ForceGraphSimulation private constructor(
         val n = bodies.size
         if (n <= 1 || alpha < alphaMin) return false
 
-        val repulsionStrength = idealDist * idealDist * 0.95f
+        val repelScale = (repelForce / 10.0f).coerceIn(0.1f, 2.5f)
+        val linkScale = linkForce.coerceIn(0.1f, 2.5f)
+        val distScale = (linkDistance / 250f).coerceIn(0.32f, 2.2f)
+        val centerScale = (centerForce / 0.52f).coerceIn(0f, 2.2f)
+
+        val repulsionStrength = idealDist * idealDist * 0.95f * repelScale
         val collisionPad = 54f
 
         // 1. 节点斥力与防重叠碰撞：小图精确计算，大图（>120）用空间哈希网格避免 O(N^2) 崩溃
@@ -220,7 +297,8 @@ class ForceGraphSimulation private constructor(
                 dy = 0.25f
                 dist = 0.56f
             }
-            val force = (dist - e.restLen) * e.strength * alpha
+            val targetRest = e.restLen * distScale
+            val force = (dist - targetRest) * e.strength * linkScale * alpha
             val fx = (dx / dist) * force
             val fy = (dy / dist) * force
             if (!a.pinned) {
@@ -234,7 +312,7 @@ class ForceGraphSimulation private constructor(
         }
 
         // 3. 轻柔中心引力（防止离散章节簇飞太远）+ 速度阻尼积分
-        val gravity = 0.018f * alpha
+        val gravity = 0.018f * centerScale * alpha
         for (b in bodies) {
             if (b.pinned) {
                 b.vx = 0f
@@ -437,6 +515,124 @@ object LabelCollisionPlacer {
         }
         return placed
     }
+    data class FlexibleCandidate(
+        val id: Long,
+        val rawTitle: String,
+        val anchorX: Float,
+        val anchorY: Float,
+        val nodeRadius: Float,
+        val preferredMaxLen: Int,
+        val minLen: Int = 4,
+        val textHeight: Float,
+        val priority: Int
+    )
+
+    fun placeGuaranteed(
+        candidates: List<FlexibleCandidate>,
+        measureWidth: (String) -> Float,
+        paddingPx: Float = 4f,
+        boxExtraWidthPx: Float = 10f
+    ): List<PlacedLabel> {
+        if (candidates.isEmpty()) return emptyList()
+        val sorted = candidates.sortedByDescending { it.priority }
+        val placed = ArrayList<PlacedLabel>(sorted.size)
+
+        fun buildSlots(c: FlexibleCandidate, w: Float): List<Pair<Float, Float>> {
+            val gap = c.nodeRadius + 5f
+            val h = c.textHeight
+            return listOf(
+                c.anchorX to (c.anchorY + gap),
+                c.anchorX to (c.anchorY - gap - h),
+                (c.anchorX + gap + w / 2f) to (c.anchorY - h / 2f),
+                (c.anchorX - gap - w / 2f) to (c.anchorY - h / 2f),
+                (c.anchorX + gap * 0.7f + w / 3f) to (c.anchorY + gap),
+                (c.anchorX + gap * 0.7f + w / 3f) to (c.anchorY - gap - h)
+            )
+        }
+
+        for (c in sorted) {
+            val clean = c.rawTitle.trim().replace(Regex("\\s+"), " ")
+            val pref = c.preferredMaxLen.coerceAtLeast(c.minLen)
+            val mid = (pref * 0.65f).toInt().coerceAtLeast(c.minLen + 1)
+            val lengths = listOf(pref, mid, c.minLen)
+                .map { it.coerceAtMost(clean.length.coerceAtLeast(1)) }
+                .distinct()
+                .sortedDescending()
+
+            var placedLabel: PlacedLabel? = null
+            for (len in lengths) {
+                val fmt = GraphLabelFormatter.formatWithMaxLen(clean, len)
+                val w = measureWidth(fmt.fullText) + boxExtraWidthPx
+                val h = c.textHeight
+                for ((cx, top) in buildSlots(c, w)) {
+                    val left = cx - w / 2f
+                    val right = cx + w / 2f
+                    val bottom = top + h
+                    val overlaps = placed.any { p ->
+                        left < p.right + paddingPx &&
+                            right + paddingPx > p.left &&
+                            top < p.bottom + paddingPx &&
+                            bottom + paddingPx > p.top
+                    }
+                    if (!overlaps) {
+                        placedLabel = PlacedLabel(
+                            id = c.id,
+                            text = fmt.fullText,
+                            centerX = cx,
+                            baselineY = top + h * 0.82f,
+                            left = left,
+                            top = top,
+                            right = right,
+                            bottom = bottom
+                        )
+                        break
+                    }
+                }
+                if (placedLabel != null) break
+            }
+
+            if (placedLabel == null) {
+                val minLen = lengths.last()
+                val fmt = GraphLabelFormatter.formatWithMaxLen(clean, minLen)
+                val w = measureWidth(fmt.fullText) + boxExtraWidthPx
+                val h = c.textHeight
+                val slots = buildSlots(c, w) + listOf(
+                    c.anchorX to (c.anchorY + c.nodeRadius + 5f + h * 0.65f),
+                    c.anchorX to (c.anchorY - c.nodeRadius - 5f - h * 1.65f)
+                )
+                var bestSlot = slots.first()
+                var bestOverlap = Float.MAX_VALUE
+                for ((cx, top) in slots) {
+                    val left = cx - w / 2f
+                    val right = cx + w / 2f
+                    val bottom = top + h
+                    var area = 0f
+                    for (p in placed) {
+                        val ox = min(right + paddingPx, p.right + paddingPx) - max(left, p.left)
+                        val oy = min(bottom + paddingPx, p.bottom + paddingPx) - max(top, p.top)
+                        if (ox > 0f && oy > 0f) area += ox * oy
+                    }
+                    if (area < bestOverlap) {
+                        bestOverlap = area
+                        bestSlot = cx to top
+                    }
+                }
+                val (cx, top) = bestSlot
+                placedLabel = PlacedLabel(
+                    id = c.id,
+                    text = fmt.fullText,
+                    centerX = cx,
+                    baselineY = top + h * 0.82f,
+                    left = cx - w / 2f,
+                    top = top,
+                    right = cx + w / 2f,
+                    bottom = top + h
+                )
+            }
+            placed += placedLabel
+        }
+        return placed
+    }
 }
 
 /**
@@ -453,14 +649,19 @@ object GraphLabelFormatter {
     }
 
     fun format(raw: String, scale: Float, emphasized: Boolean = false): FormattedLabel {
-        val clean = raw.trim().replace(Regex("\\s+"), " ")
         val maxLen = when {
             emphasized -> 18
             scale >= 1.25f -> 16
             scale >= 0.82f -> 11
             else -> 8
         }
-        val clipped = if (clean.length > maxLen) clean.take(maxLen - 1) + "…" else clean
+        return formatWithMaxLen(raw, maxLen)
+    }
+
+    fun formatWithMaxLen(raw: String, maxLen: Int): FormattedLabel {
+        val clean = raw.trim().replace(Regex("\\s+"), " ")
+        val limit = maxLen.coerceAtLeast(2)
+        val clipped = if (clean.length > limit) clean.take(limit - 1) + "…" else clean
 
         val colonIdx = clipped.indexOfFirst { it == '：' || it == ':' }
         return if (colonIdx in 1..8 && colonIdx < clipped.lastIndex) {
