@@ -1,20 +1,20 @@
-{
+﻿{
     "schema":  1,
-    "versionName":  "1.5.0",
-    "versionCode":  1153,
-    "publishedAt":  1796385327,
+    "versionName":  "1.6.0",
+    "versionCode":  1164,
+    "publishedAt":  1796726385,
     "notes":  [
-                  "新增「知识库」系统：题库多批次并发提炼与多格式建库、风格多选下拉、树状大纲阅读、分层搜索与断点续传",
-                  "新增 Obsidian 风格「知识点神经图谱」：物理惯性拖动、跟手缩放、视口裁剪与分级渲染，按掌握度着色",
-                  "新增「AI 定制出题」：支持 1-200 题并发生成实时预览，按「AI出题→知识库→批次」复用正常刷题 UI 并回写掌握度",
-                  "知识库大纲与 AI 出题支持导出 PDF，新增表格线框、行内/行间 LaTeX 矢量公式渲染、缺字回退与分场景命名",
-                  "设置页支持开关底部第 5 个「知识库」Tab，.shua 全量备份同步覆盖知识库与 AI 出题数据",
-                  "修复提炼中断无法续跑、图谱暗化背景误触选中及题库维护返回重复弹窗等问题"
+                  "新增 5 套日/夜多材质 UI 主题风格（极简水墨、瑞士包豪斯、极简原生、复古书房、北欧极夜），共 6 套色卡实时切换",
+                  "神经图谱新增 Obsidian 风格调节面板（按章节簇着色、外观与力度持久化）及同级标签全显避让与 56dp 热区",
+                  "新增应用内多图连拍扫描导入与 PDF 导出：闪光/补光、点按对焦、高画质、OpenCV 边界纠偏与滤镜锐化",
+                  "章节划分页支持多选批量移动题目/整章及长按单题拖拽调序；错题本新增「随机抽检」弹窗并解锁随机模式回看",
+                  "做题页优化中文排印、填空/简答展示我的作答、解析弹性入场动画、快速连点零丢步与判断题 AI 答案等价识别",
+                  "修复 1200+ 大型题库后章错归前章、主页与章节划分长按拖拽闪烁、部分机型拍照绿图及扫描预览崩溃等问题"
               ],
     "downloads":  [
-                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.5.0/Shualegeti-arm64-v8a-1.5.0.apk",
-                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.5.0/Shualegeti-arm64-v8a-1.5.0.apk"
+                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.6.0/Shualegeti-arm64-v8a-1.6.0.apk",
+                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.6.0/Shualegeti-arm64-v8a-1.6.0.apk"
                   ],
-    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.5.0",
-    "sha256":  "9D3DF27A6CD7908B6A8A52D1FAF3D503319BCE7D2DE24720F7021FB90475A570"
+    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.6.0",
+    "sha256":  "BD3F4026B30EBBBD92224D43E1351E0A121509DEEC8FC3FC24236FB5FCCE87E4"
 }
