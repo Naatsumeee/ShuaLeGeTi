@@ -182,7 +182,7 @@ class AnswerGenerator(
             val aggregated = questions.indices.map { i ->
                 val pv = primaryVerdicts[i]
                 val ovs = otherOutcomes.mapNotNull { it.verdicts.getOrNull(i) }
-                val agreeCount = ovs.count { answersMatch(pv?.answer, it.answer) }
+                val agreeCount = ovs.count { answersMatch(pv?.answer, it.answer, questions[i].type) }
                 val totalParts = ovs.size + 1
                 val agreeRatio = if (ovs.isEmpty()) 1.0 else agreeCount.toDouble() / ovs.size
                 val confidence = (
@@ -193,7 +193,7 @@ class AnswerGenerator(
                     analysis = pv?.analysis,
                     confidence = confidence,
                     agreement = if (others.isEmpty()) null else "${agreeCount + 1}/$totalParts 部一致",
-                    dissents = ovs.filter { !answersMatch(pv?.answer, it.answer) }.map {
+                    dissents = ovs.filter { !answersMatch(pv?.answer, it.answer, questions[i].type) }.map {
                         DissentEntry(it.providerName, it.answer ?: "未给出", it.analysis, it.selfConfidence)
                     }
                 )
@@ -255,7 +255,10 @@ class AnswerGenerator(
         /** 模型可能把多空填空答案输出成数组；统一转成竖线分隔文本。 */
         fun answerText(value: JsonElement?, question: Question? = null): String? = when (value) {
             null -> null
-            is JsonPrimitive -> value.content.trim().takeIf { it.isNotBlank() }
+            is JsonPrimitive -> value.content.trim().takeIf { it.isNotBlank() }?.let { raw ->
+                if (question?.type == QuestionType.JUDGE) com.examhelper.shua.data.model.JudgeOptions.letterFor(raw) ?: raw
+                else raw
+            }
             is JsonArray -> value.mapNotNull { item ->
                 when (item) {
                     is JsonPrimitive -> item.content.trim().takeIf { it.isNotBlank() }
@@ -263,9 +266,13 @@ class AnswerGenerator(
                     else -> null
                 }
             }.let { parts ->
+                if (question?.type == QuestionType.JUDGE) {
+                    return parts.firstOrNull()?.let { raw ->
+                        com.examhelper.shua.data.model.JudgeOptions.letterFor(raw) ?: raw
+                    }
+                }
                 val objective = question?.type == QuestionType.SINGLE ||
-                    question?.type == QuestionType.MULTIPLE ||
-                    question?.type == QuestionType.JUDGE
+                    question?.type == QuestionType.MULTIPLE
                 if (objective) {
                     parts.joinToString("")
                         .filter { it.uppercaseChar() in 'A'..'Z' }
@@ -281,8 +288,13 @@ class AnswerGenerator(
             is JsonObject -> answerText(value["answer"], question)
         }
 
-        fun answersMatch(a: String?, b: String?): Boolean {
+        fun answersMatch(a: String?, b: String?, type: QuestionType? = null): Boolean {
             if (a == null || b == null) return false
+            if (type == QuestionType.JUDGE) {
+                val ta = com.examhelper.shua.data.model.JudgeOptions.truthValue(a)
+                val tb = com.examhelper.shua.data.model.JudgeOptions.truthValue(b)
+                if (ta != null && tb != null) return ta == tb
+            }
             val na = normalize(a)
             val nb = normalize(b)
             if (na.length <= 3 && nb.length <= 3) {

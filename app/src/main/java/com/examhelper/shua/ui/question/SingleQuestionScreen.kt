@@ -274,9 +274,11 @@ fun SingleQuestionScreen(
                                 color = if (state.correct == true) extra.verdant else extra.sage
                             )
                         }
-                        q.originalAnswer?.takeIf { it.isNotBlank() }?.let {
+                        q.originalAnswer?.takeIf {
+                            it.isNotBlank() && !com.examhelper.shua.data.generate.AnswerGenerator.answersMatch(it, q.answer, q.type)
+                        }?.let {
                             Text(
-                                "题库原答案：$it",
+                                "题库原答案：${JudgeOptions.answerText(q.type, it)}",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.outline
                             )

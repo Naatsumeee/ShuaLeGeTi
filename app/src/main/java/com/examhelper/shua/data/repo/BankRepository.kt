@@ -376,6 +376,17 @@ class BankRepository(
         }
     }
 
+    suspend fun reorderQuestions(bankId: Long, ordered: List<Pair<Long, String?>>) {
+        if (ordered.isEmpty()) return
+        db.withTransaction {
+            val updates = ordered.mapIndexed { idx, (id, chapter) ->
+                Triple(id, idx, chapter?.trim()?.takeIf { it.isNotEmpty() })
+            }
+            questionDao.applyOrderAndChapters(updates)
+            bankDao.touch(bankId, System.currentTimeMillis())
+        }
+    }
+
     suspend fun chapters(bankId: Long): List<String> = questionDao.chaptersOfBank(bankId)
 
     suspend fun searchAll(keyword: String) = questionDao.searchAll(keyword)

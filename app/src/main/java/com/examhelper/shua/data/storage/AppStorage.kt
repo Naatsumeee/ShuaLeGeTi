@@ -83,6 +83,14 @@ object AppStorage {
     fun importParsedFile(context: Context, jobId: String): File =
         File(importDir(context), "parsed_$jobId.jsonl")
 
+    /** 多图扫描导入的已预处理图片目录 */
+    fun importImageBatchDir(context: Context, jobId: String): File =
+        ensureDir(File(importDir(context), "imgs_$jobId"))
+
+    /** 扫描件预览/调试临时图片文件 */
+    fun newScanTempImage(context: Context): File =
+        File(tempDir(context), "scan_${System.currentTimeMillis()}_${counter()}.jpg")
+
     /**
      * OCR 逐页断点侧车文件：内容是「已完成到第几页」这个整数。
      *
@@ -144,6 +152,7 @@ object AppStorage {
         runCatching { importRawFile(context, jobId).delete() }
         runCatching { importOcrProgressFile(context, jobId).delete() }
         runCatching { importParsedFile(context, jobId).delete() }
+        runCatching { importImageBatchDir(context, jobId).deleteRecursively() }
     }
 
     // ---------- 内部 ----------

@@ -67,6 +67,7 @@ class ImportPipelineWorker(
         const val KEY_OCR_CONCURRENCY = "ocrConcurrency"
         const val KEY_OCR_FINGERPRINT = "ocrFingerprint"
         const val KEY_REUSE_CACHED_OCR = "reuseCachedOcr"
+        const val KEY_IMAGE_BATCH_DIR = "imageBatchDir"
         const val CHANNEL_ID = "import_pipeline"
 
         /** 预览框里保留的模型输出尾巴长度（字符） */
@@ -90,7 +91,8 @@ class ImportPipelineWorker(
             ocrEngine: String = "mlkit",
             ocrConcurrency: Int = 1,
             ocrFingerprint: String? = null,
-            reuseCachedOcr: Boolean = false
+            reuseCachedOcr: Boolean = false,
+            imageBatchDir: String? = null
         ): UUID {
             val request = OneTimeWorkRequestBuilder<ImportPipelineWorker>()
                 .setInputData(
@@ -105,7 +107,8 @@ class ImportPipelineWorker(
                         KEY_OCR_ENGINE to ocrEngine,
                         KEY_OCR_CONCURRENCY to ocrConcurrency.coerceIn(1, 4),
                         KEY_OCR_FINGERPRINT to (ocrFingerprint ?: ""),
-                        KEY_REUSE_CACHED_OCR to reuseCachedOcr
+                        KEY_REUSE_CACHED_OCR to reuseCachedOcr,
+                        KEY_IMAGE_BATCH_DIR to (imageBatchDir ?: "")
                     )
                 )
                 .setConstraints(Constraints.NONE)
@@ -216,8 +219,11 @@ class ImportPipelineWorker(
             // ---------- 阶段 1：提取文本 ----------
             val raw = rawFile(jobId)
             if (!raw.exists()) {
+                val imageBatchDir = inputData.getString(KEY_IMAGE_BATCH_DIR)?.takeIf { it.isNotBlank() }
                 val uriStr = inputData.getString(KEY_URI)
-                    ?: return fail(jobId, "缺少文件来源")
+                if (imageBatchDir == null && uriStr == null) {
+                    return fail(jobId, "缺少文件来源")
+                }
                 updateJob(jobId) {
                     it.copy(stage = "INGEST", message = "正在识别文件内容", totalUnits = 0, doneUnits = 0)
                 }
@@ -270,7 +276,7 @@ class ImportPipelineWorker(
                                 progressFile.writeText(page.toString())
                             }
                         }
-                        val freshText = ingestor.ingest(Uri.parse(uriStr)) { p ->
+                        val ingestProgress: suspend (com.examhelper.shua.data.ingest.IngestProgress) -> Unit = { p ->
                             // OCR / 逐页读取阶段也要把进度写回数据库：
                             // 早先只更新前台通知，用户切回应用内看到的进度条一直停在 0
                             // （stage=INGEST 时 totalUnits 恒为 0），这就是「界面内看不到导入进度」的根因。
@@ -287,6 +293,15 @@ class ImportPipelineWorker(
                             runCatching {
                                 setForeground(foregroundInfo(p.message, p.current, p.total))
                             }
+                        }
+                        val freshText = if (imageBatchDir != null) {
+                            val files = File(imageBatchDir).listFiles()
+                                ?.filter { it.isFile }
+                                ?.sortedBy { it.name }
+                                .orEmpty()
+                            ingestor.ingestImageBatch(files, ingestProgress)
+                        } else {
+                            ingestor.ingest(Uri.parse(uriStr!!), ingestProgress)
                         }
                         if (ingestor.usedOcr && ocrFingerprint.isNotBlank()) {
                             OcrCache.write(applicationContext, ocrFingerprint, ocrEngine, freshText)

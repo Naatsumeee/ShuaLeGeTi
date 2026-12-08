@@ -640,6 +640,8 @@ class LlmQuestionParser(
             if (unified.isNotEmpty()) {
                 list.forEach { q -> q.chapter?.let { unified[it]?.let { q.chapter = it } } }
             }
+            val filled = HeadingClassifier.fillUnchapteredGaps(list.map { it.chapter })
+            filled.forEachIndexed { idx, ch -> list[idx].chapter = ch }
             applyAnswerTable(
                 list, rawText,
                 stemOf = { it.stem },
@@ -715,6 +717,12 @@ class LlmQuestionParser(
                     q.chapter?.let { old ->
                         unified[old]?.let { list[i] = q.copy(chapter = it) }
                     }
+                }
+            }
+            val filled = HeadingClassifier.fillUnchapteredGaps(list.map { it.chapter })
+            for (i in list.indices) {
+                if (list[i].chapter != filled[i]) {
+                    list[i] = list[i].copy(chapter = filled[i])
                 }
             }
             applyAnswerTable(

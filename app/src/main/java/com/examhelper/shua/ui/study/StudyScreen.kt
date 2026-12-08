@@ -1055,17 +1055,48 @@ private fun QuestionBody(
         }
     }
 
-    if (shouldShowAnswerCard(interactive, state.answered, state.revealed, state.mode)) {
-        AnswerCard(q = q, state = state, vm = vm, interactive = interactive)
-        val notes = JsonCodec.decodeNotes(q.notesJson)
-        if (notes.isNotEmpty()) {
-            QuestionNotesCard(
-                questionId = q.id,
-                notes = notes,
-                interactive = interactive,
-                onEditNote = onEditNote,
-                onDeleteNote = onDeleteNote
-            )
+    val showAnswer = shouldShowAnswerCard(interactive, state.answered, state.revealed, state.mode)
+    if (!interactive) {
+        if (showAnswer) {
+            AnswerCard(q = q, state = state, vm = vm, interactive = false)
+            val notes = JsonCodec.decodeNotes(q.notesJson)
+            if (notes.isNotEmpty()) {
+                QuestionNotesCard(
+                    questionId = q.id,
+                    notes = notes,
+                    interactive = false,
+                    onEditNote = onEditNote,
+                    onDeleteNote = onDeleteNote
+                )
+            }
+        }
+    } else {
+        val revealState = remember(q.id) { androidx.compose.animation.core.MutableTransitionState(showAnswer) }
+        revealState.targetState = showAnswer
+        androidx.compose.animation.AnimatedVisibility(
+            visibleState = revealState,
+            enter = androidx.compose.animation.expandVertically(
+                expandFrom = Alignment.Top,
+                animationSpec = spring(dampingRatio = 0.58f, stiffness = 620f)
+            ) + androidx.compose.animation.slideInVertically(
+                initialOffsetY = { -it / 3 },
+                animationSpec = spring(dampingRatio = 0.58f, stiffness = 620f)
+            ) + fadeIn(tween(90)),
+            exit = androidx.compose.animation.ExitTransition.None
+        ) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                AnswerCard(q = q, state = state, vm = vm, interactive = true)
+                val notes = JsonCodec.decodeNotes(q.notesJson)
+                if (notes.isNotEmpty()) {
+                    QuestionNotesCard(
+                        questionId = q.id,
+                        notes = notes,
+                        interactive = true,
+                        onEditNote = onEditNote,
+                        onDeleteNote = onDeleteNote
+                    )
+                }
+            }
         }
     }
 }
@@ -1198,6 +1229,7 @@ private fun AnswerCard(
             elevation = 0.dp
         ) {
             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SubmittedTextAnswerBlock(q = q, textInput = state.textInput)
                 Text(
                     "本题暂无参考答案。可以让 AI 现做一遍，或直接追问这道题。",
                     style = MaterialTheme.typography.bodySmall,
@@ -1226,13 +1258,18 @@ private fun AnswerCard(
         elevation = 3.dp
     ) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            SubmittedTextAnswerBlock(q = q, textInput = state.textInput)
             val contentPreview = answerContentPreview(q)
             // 参考答案优先：题库/OCR 原答案是权威，AI 答案只在附注里出现
             // 注意：q.answer 此时已是「题库答案」，AI 的异议答案在 q.aiAnswer；
             // q.originalAnswer 只是题库答案的备份副本（历史上被误当成 AI 答案显示，导致
             // 出现「AI 答案 B 与题库答案 B 不一致」这种自相矛盾的文案）。
-            q.originalAnswer?.let { bankAns ->
+            q.originalAnswer?.takeIf {
+                !com.examhelper.shua.data.generate.AnswerGenerator.answersMatch(it, q.aiAnswer, q.type)
+            }?.let { bankAns ->
                 val aiAns = q.aiAnswer?.takeIf { it.isNotBlank() }
+                val bankDisplay = com.examhelper.shua.data.model.JudgeOptions.answerText(q.type, bankAns)
+                val aiDisplay = aiAns?.let { com.examhelper.shua.data.model.JudgeOptions.answerText(q.type, it) }
                 Box(
                     Modifier
                         .fillMaxWidth()
@@ -1242,8 +1279,8 @@ private fun AnswerCard(
                 ) {
                     Column {
                         Text(
-                            if (aiAns != null) "AI 答案 $aiAns 与题库答案 $bankAns 不一致"
-                            else "题库答案 $bankAns 与本次核对结果不一致",
+                            if (aiDisplay != null) "AI 答案 $aiDisplay 与题库答案 $bankDisplay 不一致"
+                            else "题库答案 $bankDisplay 与本次核对结果不一致",
                             style = MaterialTheme.typography.labelLarge,
                             color = extra.sage
                         )
@@ -1286,13 +1323,16 @@ private fun AnswerCard(
             }
             if (q.aiGenerated) {
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (q.answerVerified) SemanticChip("与参考答案一致", ChipTone.Verdant) else SemanticChip("AI 生成", ChipTone.Amber)
+                    if (isQuestionAnswerVerified(q)) SemanticChip("与参考答案一致", ChipTone.Verdant) else SemanticChip("AI 生成", ChipTone.Amber)
                     q.confidence?.let { SemanticChip("置信 $it%", ChipTone.Neutral) }
                     q.agreement?.let { SemanticChip(it, ChipTone.Neutral) }
                 }
             }
             // AI 给出的、与题库不一致的答案，单独一行弱化展示
-            q.aiAnswer?.takeIf { it.isNotBlank() && !q.answerVerified && it != q.answer }?.let { ai ->
+            q.aiAnswer?.takeIf {
+                it.isNotBlank() && !q.answerVerified &&
+                    !com.examhelper.shua.data.generate.AnswerGenerator.answersMatch(it, q.answer, q.type)
+            }?.let { ai ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
                         "AI 答案",
@@ -1653,7 +1693,7 @@ private fun BottomControls(
                         Spacer(Modifier.width(5.dp))
                         Text(
                             if (result == "correct") "回答正确" else "回答错误",
-                            style = MaterialTheme.typography.labelLarge,
+                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
                             color = if (result == "correct") extra.verdant else extra.sage
                         )
                         Spacer(Modifier.weight(1f))
@@ -1700,7 +1740,11 @@ private fun BottomControls(
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)),
                     shape = RoundedCornerShape(13.dp)
                 ) {
-                    Text("上一题", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        "上一题",
+                        style = MaterialTheme.typography.labelLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
                 val canNext = state.answered || state.revealed || state.mode == StudyMode.RECITE
                 val nextInteraction = remember { MutableInteractionSource() }
@@ -1748,7 +1792,7 @@ private fun BottomControls(
                         ) { text ->
                             Text(
                                 text,
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.labelLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
                                 color = if (canNext) MaterialTheme.colorScheme.onPrimary
                                 else MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1773,6 +1817,40 @@ internal fun shouldShowAnswerCard(
     revealed: Boolean,
     mode: StudyMode = StudyMode.SEQUENTIAL
 ): Boolean = revealed && (interactive || answered || mode == StudyMode.RECITE)
+
+internal fun isQuestionAnswerVerified(q: Question): Boolean =
+    q.answerVerified || (
+        !q.originalAnswer.isNullOrBlank() &&
+            com.examhelper.shua.data.generate.AnswerGenerator.answersMatch(q.originalAnswer, q.aiAnswer, q.type)
+        )
+
+@Composable
+private fun SubmittedTextAnswerBlock(q: Question, textInput: String) {
+    if (q.type != QuestionType.FILL && q.type != QuestionType.SHORT_ANSWER && q.type != QuestionType.TERM) return
+    val trimmed = textInput.trim()
+    if (trimmed.isEmpty()) return
+    val extra = shuaColors
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            "我的作答",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+            color = extra.terracottaDeep
+        )
+        Latex.LatexText(
+            text = trimmed,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+            allowDisplay = false
+        )
+    }
+}
 
 /** 解析下方的小字免责声明（用户要求：内容为 AI 生成，可能会出错） */
 @Composable

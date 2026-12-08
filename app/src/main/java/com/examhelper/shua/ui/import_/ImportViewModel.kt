@@ -1,21 +1,32 @@
 package com.examhelper.shua.ui.import_
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.pdf.PdfDocument
+import android.media.ExifInterface
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.benjaminwan.ocrlibrary.DocumentScanner
 import com.examhelper.shua.ShuaApp
 import com.examhelper.shua.data.db.ImportJob
 import com.examhelper.shua.data.importjob.ImportPipelineWorker
+import com.examhelper.shua.data.ingest.DocumentQuadGeometry
 import com.examhelper.shua.data.model.JsonCodec
 import com.examhelper.shua.data.model.ParsedLine
 import com.examhelper.shua.data.model.toParsedQuestion
 import com.examhelper.shua.data.parse.ParseReport
 import com.examhelper.shua.data.parse.OptionNormalizer
+import com.examhelper.shua.data.storage.AppStorage
 import com.examhelper.shua.data.storage.OcrCache
 import com.examhelper.shua.data.db.QuestionType
 import com.examhelper.shua.data.model.QuestionOption
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -28,7 +39,24 @@ import java.util.UUID
 
 class ImportViewModel(application: Application) : AndroidViewModel(application) {
 
-    enum class Stage { IDLE, CHOOSING_PARSE, RUNNING, PREVIEW, SAVING }
+    enum class Stage { IDLE, CAMERA_CAPTURE, IMAGE_REVIEW, CHOOSING_PARSE, RUNNING, PREVIEW, SAVING }
+
+    enum class ScanFilterMode(val nativeMode: Int, val label: String) {
+        COLOR_WHITEBOARD(DocumentScanner.MODE_COLOR_WHITEBOARD, "彩色白底"),
+        BW_SCAN(DocumentScanner.MODE_BW_SCAN, "黑白扫描"),
+        ORIGINAL(DocumentScanner.MODE_ORIGINAL, "原图")
+    }
+
+    data class PendingImagePage(
+        val id: String,
+        val uri: Uri,
+        val name: String,
+        val rotationDeg: Int = 0,
+        val quad: FloatArray? = null,
+        val autoDetected: Boolean = false,
+        val previewPath: String? = null,
+        val processedThumbPath: String? = null
+    )
 
     data class UiState(
         val stage: Stage = Stage.IDLE,
@@ -40,6 +68,14 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val targetBankName: String = "",
         val sourceName: String = "",
         val pendingUri: Uri? = null,
+        val pendingImageBatchDir: String? = null,
+        val pendingDraftJobId: String? = null,
+        val imagePages: List<PendingImagePage> = emptyList(),
+        val scanFilter: ScanFilterMode = ScanFilterMode.COLOR_WHITEBOARD,
+        val autoDewarp: Boolean = true,
+        val processingImages: Boolean = false,
+        val editingQuadPageId: String? = null,
+        val exportNotice: String? = null,
         val error: String? = null,
         val providersReady: Boolean = false,
         /** 本次解析所用模型的 model 名（成本按它挑价目挡位：flash / v4-pro 差一个数量级） */
@@ -67,6 +103,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     private val jobDao = container.database.importJobDao()
     private val settings = container.settings
     private var ocrCacheCheckVersion = 0
+    private var thumbRefreshJob: Job? = null
 
     /** 活跃任务（题库页 banner 用） */
     val activeJobs = jobDao.observeAll()
@@ -132,6 +169,9 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         _state.value = _state.value.copy(
             stage = Stage.CHOOSING_PARSE,
             pendingUri = uri,
+            pendingImageBatchDir = null,
+            pendingDraftJobId = null,
+            exportNotice = null,
             sourceName = name,
             ocrFingerprint = null,
             cachedOcrAt = null,
@@ -144,6 +184,381 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         )
         refreshOcrCache(uri, _state.value.ocrEngine)
     }
+
+    fun openCameraCapture() {
+        _state.value = _state.value.copy(stage = Stage.CAMERA_CAPTURE, error = null)
+    }
+
+    fun finishCameraCapture() {
+        _state.value = _state.value.copy(
+            stage = if (_state.value.imagePages.isNotEmpty()) Stage.IMAGE_REVIEW else Stage.IDLE
+        )
+    }
+
+    /** 添加多张图片 / 拍照图片进入扫描预处理阶段 */
+    fun addImages(uris: List<Uri>, names: List<String> = emptyList(), stayInCamera: Boolean = false) {
+        if (uris.isEmpty()) return
+        val newPages = uris.mapIndexed { idx, uri ->
+            PendingImagePage(
+                id = UUID.randomUUID().toString().take(12),
+                uri = uri,
+                name = names.getOrNull(idx)?.takeIf { it.isNotBlank() } ?: "图片 ${idx + 1}.jpg"
+            )
+        }
+        _state.value = _state.value.copy(
+            stage = if (stayInCamera) Stage.CAMERA_CAPTURE else Stage.IMAGE_REVIEW,
+            pendingUri = null,
+            pendingImageBatchDir = null,
+            pendingDraftJobId = null,
+            imagePages = _state.value.imagePages + newPages,
+            error = null
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            newPages.forEach { page ->
+                val previewBmp = decodeUprightBitmap(page.uri, maxSide = 1280)
+                if (previewBmp != null) {
+                    val previewFile = AppStorage.newScanTempImage(getApplication())
+                    runCatching {
+                        previewFile.outputStream().use { previewBmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+                    }
+                    val quad = runCatching { DocumentScanner.detectQuad(previewBmp) }.getOrNull()
+                    previewBmp.recycle()
+                    val currentState = _state.value
+                    val resolvedQuad = quad ?: DocumentQuadGeometry.FULL_QUAD.copyOf()
+                    val thumbPath = renderProcessedThumb(
+                        previewPath = previewFile.absolutePath,
+                        quad = resolvedQuad,
+                        autoDewarp = currentState.autoDewarp,
+                        rotationDeg = page.rotationDeg,
+                        filter = currentState.scanFilter
+                    )
+                    withContext(Dispatchers.Main) {
+                        _state.value = _state.value.copy(
+                            imagePages = _state.value.imagePages.map {
+                                if (it.id == page.id) {
+                                    it.copy(
+                                        quad = resolvedQuad,
+                                        autoDetected = quad != null,
+                                        previewPath = previewFile.absolutePath,
+                                        processedThumbPath = thumbPath
+                                    )
+                                } else it
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun moveImagePage(index: Int, delta: Int) {
+        val list = _state.value.imagePages.toMutableList()
+        val target = index + delta
+        if (index !in list.indices || target !in list.indices) return
+        val item = list.removeAt(index)
+        list.add(target, item)
+        _state.value = _state.value.copy(imagePages = list)
+    }
+
+    fun rotateImagePage(id: String) {
+        _state.value = _state.value.copy(
+            imagePages = _state.value.imagePages.map {
+                if (it.id == id) {
+                    it.copy(
+                        rotationDeg = (it.rotationDeg + 90) % 360,
+                        quad = it.quad?.let(DocumentQuadGeometry::rotate90Cw)
+                    )
+                } else it
+            }
+        )
+        refreshPageThumb(id)
+    }
+
+    fun removeImagePage(id: String) {
+        val next = _state.value.imagePages.filterNot { it.id == id }
+        _state.value = _state.value.copy(
+            imagePages = next,
+            stage = if (next.isEmpty()) Stage.IDLE else Stage.IMAGE_REVIEW
+        )
+    }
+
+    fun setScanFilter(mode: ScanFilterMode) {
+        if (_state.value.scanFilter == mode) return
+        _state.value = _state.value.copy(scanFilter = mode)
+        refreshAllPageThumbs()
+    }
+
+    fun setAutoDewarp(enabled: Boolean) {
+        if (_state.value.autoDewarp == enabled) return
+        _state.value = _state.value.copy(autoDewarp = enabled)
+        refreshAllPageThumbs()
+    }
+
+    fun openQuadEditor(id: String) {
+        _state.value = _state.value.copy(editingQuadPageId = id)
+    }
+
+    fun closeQuadEditor() {
+        _state.value = _state.value.copy(editingQuadPageId = null)
+    }
+
+    fun savePageQuad(id: String, quad: FloatArray, rotationDeg: Int) {
+        val ordered = DocumentQuadGeometry.orderAndClamp(quad)
+        _state.value = _state.value.copy(
+            editingQuadPageId = null,
+            autoDewarp = if (!DocumentQuadGeometry.isNearFullFrame(ordered)) true else _state.value.autoDewarp,
+            imagePages = _state.value.imagePages.map {
+                if (it.id == id) it.copy(quad = ordered, rotationDeg = rotationDeg) else it
+            }
+        )
+        refreshPageThumb(id)
+    }
+
+    fun clearImageReview() {
+        thumbRefreshJob?.cancel()
+        val oldPages = _state.value.imagePages
+        _state.value = _state.value.copy(
+            stage = Stage.IDLE,
+            imagePages = emptyList(),
+            pendingImageBatchDir = null,
+            pendingDraftJobId = null,
+            editingQuadPageId = null,
+            exportNotice = null,
+            error = null
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            oldPages.forEach { p ->
+                p.previewPath?.let { runCatching { File(it).delete() } }
+                p.processedThumbPath?.let { runCatching { File(it).delete() } }
+            }
+        }
+    }
+
+    private fun renderProcessedThumb(
+        previewPath: String,
+        quad: FloatArray?,
+        autoDewarp: Boolean,
+        rotationDeg: Int,
+        filter: ScanFilterMode
+    ): String? = runCatching {
+        val opts = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB)
+        }
+        val src = BitmapFactory.decodeFile(previewPath, opts) ?: return null
+        try {
+            val activeQuad = if (autoDewarp) {
+                quad?.takeIf { !DocumentQuadGeometry.isNearFullFrame(it) }
+            } else null
+            val (w, h) = DocumentQuadGeometry.targetSize(src.width, src.height, rotationDeg, activeQuad, maxSide = 480)
+            val dst = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            try {
+                if (!DocumentScanner.processPage(src, dst, activeQuad, filter.nativeMode, rotationDeg)) {
+                    return null
+                }
+                val file = AppStorage.newScanTempImage(getApplication())
+                file.outputStream().use { dst.compress(Bitmap.CompressFormat.JPEG, 86, it) }
+                file.absolutePath
+            } finally {
+                dst.recycle()
+            }
+        } finally {
+            src.recycle()
+        }
+    }.getOrNull()
+
+    private fun refreshPageThumb(pageId: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val s = _state.value
+            val page = s.imagePages.firstOrNull { it.id == pageId } ?: return@launch
+            val previewPath = page.previewPath ?: return@launch
+            val newThumb = renderProcessedThumb(
+                previewPath = previewPath,
+                quad = page.quad,
+                autoDewarp = s.autoDewarp,
+                rotationDeg = page.rotationDeg,
+                filter = s.scanFilter
+            ) ?: return@launch
+            val oldThumb = page.processedThumbPath
+            withContext(Dispatchers.Main) {
+                _state.value = _state.value.copy(
+                    imagePages = _state.value.imagePages.map {
+                        if (it.id == pageId) it.copy(processedThumbPath = newThumb) else it
+                    }
+                )
+            }
+            if (oldThumb != null && oldThumb != newThumb) {
+                runCatching { File(oldThumb).delete() }
+            }
+        }
+    }
+
+    private fun refreshAllPageThumbs() {
+        thumbRefreshJob?.cancel()
+        thumbRefreshJob = viewModelScope.launch(Dispatchers.IO) {
+            val s = _state.value
+            val updatedMap = mutableMapOf<String, String>()
+            val oldThumbs = mutableListOf<String>()
+            for (page in s.imagePages) {
+                val previewPath = page.previewPath ?: continue
+                val newThumb = renderProcessedThumb(
+                    previewPath = previewPath,
+                    quad = page.quad,
+                    autoDewarp = s.autoDewarp,
+                    rotationDeg = page.rotationDeg,
+                    filter = s.scanFilter
+                )
+                if (newThumb != null) {
+                    updatedMap[page.id] = newThumb
+                    page.processedThumbPath?.takeIf { it != newThumb }?.let(oldThumbs::add)
+                }
+            }
+            if (updatedMap.isNotEmpty()) {
+                withContext(Dispatchers.Main) {
+                    _state.value = _state.value.copy(
+                        imagePages = _state.value.imagePages.map { p ->
+                            updatedMap[p.id]?.let { p.copy(processedThumbPath = it) } ?: p
+                        }
+                    )
+                }
+                oldThumbs.forEach { runCatching { File(it).delete() } }
+            }
+        }
+    }
+
+    /** 对预览图执行一次扫描处理（供四角微调弹窗切换「效果预览」） */
+    suspend fun renderScanPreview(
+        page: PendingImagePage,
+        quad: FloatArray?,
+        rotationDeg: Int,
+        filter: ScanFilterMode
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val path = page.previewPath ?: return@withContext null
+        val src = BitmapFactory.decodeFile(path) ?: return@withContext null
+        try {
+            val activeQuad = quad?.takeIf { !DocumentQuadGeometry.isNearFullFrame(it) }
+            val (w, h) = DocumentQuadGeometry.targetSize(src.width, src.height, rotationDeg, activeQuad, maxSide = 960)
+            val dst = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val ok = DocumentScanner.processPage(src, dst, activeQuad, filter.nativeMode, rotationDeg)
+            if (ok) dst else { dst.recycle(); null }
+        } finally {
+            src.recycle()
+        }
+    }
+
+    /** 批量执行扫描前置处理并写入临时目录（可选导出 PDF），随后进入选择解析方式 */
+    fun confirmImagesAndNext(exportPdfUri: Uri? = null) {
+        val s = _state.value
+        if (s.processingImages || s.imagePages.isEmpty()) return
+        _state.value = s.copy(processingImages = true, error = null)
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val draftId = s.pendingDraftJobId ?: UUID.randomUUID().toString().take(18)
+                val dir = AppStorage.importImageBatchDir(getApplication(), draftId)
+                dir.listFiles()?.forEach { it.delete() }
+                val pdfDoc = if (exportPdfUri != null) PdfDocument() else null
+                val paint = if (exportPdfUri != null) Paint(Paint.FILTER_BITMAP_FLAG) else null
+                try {
+                    s.imagePages.forEachIndexed { idx, page ->
+                        val src = decodeUprightBitmap(page.uri, maxSide = 3000)
+                            ?: throw IllegalArgumentException("无法读取第 ${idx + 1} 张图片")
+                        try {
+                            val corners = if (s.autoDewarp) {
+                                page.quad?.takeIf { !DocumentQuadGeometry.isNearFullFrame(it) }
+                            } else null
+                            val (dstW, dstH) = DocumentQuadGeometry.targetSize(
+                                src.width, src.height, page.rotationDeg, corners, maxSide = 2400
+                            )
+                            val dst = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
+                            try {
+                                DocumentScanner.processPage(
+                                    srcBitmap = src,
+                                    dstBitmap = dst,
+                                    corners = corners,
+                                    mode = s.scanFilter.nativeMode,
+                                    rotationDeg = page.rotationDeg
+                                )
+                                val outFile = File(dir, "%04d.jpg".format(idx + 1))
+                                outFile.outputStream().use { dst.compress(Bitmap.CompressFormat.JPEG, 94, it) }
+                                if (pdfDoc != null && paint != null) {
+                                    val (pageW, pageH) = DocumentQuadGeometry.pdfPageSizePt(dst.width, dst.height)
+                                    val pageInfo = PdfDocument.PageInfo.Builder(pageW, pageH, idx + 1).create()
+                                    val pdfPage = pdfDoc.startPage(pageInfo)
+                                    pdfPage.canvas.drawBitmap(dst, null, Rect(0, 0, pageW, pageH), paint)
+                                    pdfDoc.finishPage(pdfPage)
+                                }
+                            } finally {
+                                dst.recycle()
+                            }
+                        } finally {
+                            src.recycle()
+                        }
+                    }
+                    if (pdfDoc != null && exportPdfUri != null) {
+                        val outStream = getApplication<Application>().contentResolver.openOutputStream(exportPdfUri)
+                            ?: throw IllegalStateException("无法写入目标 PDF 文件")
+                        outStream.use { pdfDoc.writeTo(it) }
+                    }
+                } finally {
+                    pdfDoc?.close()
+                }
+                draftId to dir.absolutePath
+            }.onSuccess { (draftId, dirPath) ->
+                withContext(Dispatchers.Main) {
+                    _state.value = _state.value.copy(
+                        stage = Stage.CHOOSING_PARSE,
+                        processingImages = false,
+                        pendingDraftJobId = draftId,
+                        pendingImageBatchDir = dirPath,
+                        exportNotice = if (exportPdfUri != null) "已导出扫描 PDF（${s.imagePages.size} 页）" else null,
+                        sourceName = "多图扫描 (${s.imagePages.size} 页).jpg",
+                        bankName = _state.value.bankName.ifBlank {
+                            _state.value.targetBankName.ifBlank { "拍照扫描题库" }
+                        },
+                        ocrFingerprint = null,
+                        cachedOcrAt = null,
+                        checkingOcrCache = false,
+                        ocrChoiceResolved = true,
+                        reuseCachedOcr = false
+                    )
+                }
+            }.onFailure { e ->
+                withContext(Dispatchers.Main) {
+                    _state.value = _state.value.copy(
+                        processingImages = false,
+                        error = "图片预处理失败：${e.message}"
+                    )
+                }
+            }
+        }
+    }
+
+    private fun decodeUprightBitmap(uri: Uri, maxSide: Int): Bitmap? = runCatching {
+        val resolver = getApplication<Application>().contentResolver
+        val exifRot = resolver.openInputStream(uri)?.use { stream ->
+            val exif = ExifInterface(stream)
+            when (exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270
+                else -> 0
+            }
+        } ?: 0
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        val sample = DocumentQuadGeometry.computeInSampleSize(bounds.outWidth, bounds.outHeight, maxSide)
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            inPreferredColorSpace = android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB)
+        }
+        val bmp = resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+        if (exifRot == 0) return bmp
+        val m = Matrix().apply { postRotate(exifRot.toFloat()) }
+        val rotated = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, m, true)
+        if (rotated !== bmp) bmp.recycle()
+        rotated
+    }.getOrNull()
 
     /** 从首页「继续添加题目」进入时，记住追加目标。 */
     fun prepareTarget(bankId: Long) {
@@ -175,6 +590,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             targetBankId = _state.value.targetBankId,
             targetBankName = _state.value.targetBankName,
             bankName = _state.value.targetBankName,
+            exportNotice = null,
             ocrFingerprint = null,
             cachedOcrAt = null,
             checkingOcrCache = false,
@@ -185,12 +601,14 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
 
     /** 启动后台流水线 */
     fun startPipeline(parseMode: String, ocrEngine: String = _state.value.ocrEngine) {
-        val uri = _state.value.pendingUri ?: return
+        val uri = _state.value.pendingUri
+        val batchDir = _state.value.pendingImageBatchDir
+        if (uri == null && batchDir == null) return
         val current = _state.value
         if (current.checkingOcrCache ||
             (current.cachedOcrAt != null && !current.ocrChoiceResolved)
         ) return
-        val jobId = UUID.randomUUID().toString().take(18)
+        val jobId = _state.value.pendingDraftJobId ?: UUID.randomUUID().toString().take(18)
         val s = _state.value
         viewModelScope.launch {
             // 预写任务行，抢占唯一工作名
@@ -217,12 +635,16 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     s.rapidOcrConcurrency
                 } else 1,
                 ocrFingerprint = s.ocrFingerprint,
-                reuseCachedOcr = s.reuseCachedOcr && s.cachedOcrAt != null
+                reuseCachedOcr = s.reuseCachedOcr && s.cachedOcrAt != null,
+                imageBatchDir = batchDir
             )
             _state.value = _state.value.copy(
                 stage = Stage.RUNNING,
                 jobId = jobId,
                 pendingUri = null,
+                pendingImageBatchDir = null,
+                pendingDraftJobId = null,
+                imagePages = emptyList(),
                 // 必须把实际解析用的模型写回 state：成本展示按它挑价目挡位，
                 // 漏了这一步 providerModel 永远是 null → 界面恒定显示「未知模型不计价」。
                 providerModel = provider?.model ?: _state.value.providerModel

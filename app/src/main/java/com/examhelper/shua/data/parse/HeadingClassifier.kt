@@ -140,8 +140,9 @@ object HeadingClassifier {
             val cur = canonicalByNo[no]
             if (cur == null || body.length > chapterBodyOf(cur).length) canonicalByNo[no] = n
         }
-        // 同一章名被 OCR 读成不同章号（第七章 实验流行病学研究 / 第八章 实验流行病学）
-        // 时，选择更早章号并把另一条归过去。两章正文名相同几乎只可能是识别串号。
+        // 同一章名被 OCR 读成相邻章号（如第七章 实验流行病学研究 / 第八章 实验流行病学）
+        // 时才归并到较早章号。严格限制为相邻章号且本体长度比 >= 0.70 的前缀匹配，
+        // 避免第二章「资本主义」把第六章「资本主义的发展及其趋势」或第十四章吞掉。
         val numberCanonical = canonicalByNo.toMutableMap()
         val numberEntries = canonicalByNo.entries.sortedBy { it.key }
         for (i in numberEntries.indices) {
@@ -150,9 +151,13 @@ object HeadingClassifier {
             if (baseBody.length < 4) continue
             for (j in i + 1 until numberEntries.size) {
                 val other = numberEntries[j]
+                if (other.key - base.key > 1) break
                 val otherBody = bodyKey(chapterBodyOf(other.value))
                 if (otherBody.length < 4) continue
-                if (baseBody.contains(otherBody) || otherBody.contains(baseBody)) {
+                val minLen = minOf(baseBody.length, otherBody.length)
+                val maxLen = maxOf(baseBody.length, otherBody.length)
+                val ratio = minLen.toDouble() / maxLen
+                if (ratio >= 0.70 && (baseBody.startsWith(otherBody) || otherBody.startsWith(baseBody))) {
                     numberCanonical[other.key] = base.value
                 }
             }
@@ -172,12 +177,15 @@ object HeadingClassifier {
                 if (canon != n) out[n] = canon
                 continue
             }
-            // 没有章号：按章名本体找同一章
+            // 没有章号：精确匹配优先；模糊包含要求足够长且长度比 >= 0.75，避免短词误并到前章
             val key = bodyKey(n)
             if (key.length < 2) continue
             val hit = byBody[key]
                 ?: byBody.entries.firstOrNull { (b, _) ->
-                    b.length >= 2 && key.length >= 2 && (b.contains(key) || key.contains(b))
+                    val minLen = minOf(b.length, key.length)
+                    val maxLen = maxOf(b.length, key.length)
+                    minLen >= 4 && minLen.toDouble() / maxLen >= 0.75 &&
+                        (b.contains(key) || key.contains(b))
                 }?.value
             if (hit != null && hit != n) out[n] = hit
         }
@@ -399,5 +407,47 @@ object HeadingClassifier {
         }
         if (isNonChapterHeading(s)) return null
         return s
+    }
+
+    /**
+     * 填补导入序列中的「未分章」空档（仅当整份题库至少有一个有效章节时生效）：
+     * - 开头未分章 → 合并入首个有效章节；
+     * - 末尾未分章 → 合并入上一个章节；
+     * - 中间未分章 → 上下章号不连续（nextNo - prevNo > 1）时顺位新建「第(prevNo+1)章」，
+     *   连续（nextNo - prevNo == 1）或无章号时合并入上一章。
+     */
+    fun fillUnchapteredGaps(chapters: List<String?>): List<String?> {
+        if (chapters.isEmpty()) return chapters
+        val cleaned = chapters.map { it?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        if (cleaned.all { it == null }) return cleaned
+
+        val out = cleaned.toMutableList()
+        var i = 0
+        while (i < out.size) {
+            if (out[i] != null) {
+                i++
+                continue
+            }
+            val start = i
+            while (i < out.size && out[i] == null) i++
+            val end = i - 1
+            val prev = if (start > 0) out[start - 1] else null
+            val next = if (i < out.size) out[i] else null
+            val fill = when {
+                prev == null -> next
+                next == null -> prev
+                else -> {
+                    val prevNo = chapterNumberOf(prev)
+                    val nextNo = chapterNumberOf(next)
+                    if (prevNo != null && nextNo != null && nextNo - prevNo > 1) {
+                        "第${chineseNumber(prevNo + 1)}章"
+                    } else {
+                        prev
+                    }
+                }
+            }
+            for (k in start..end) out[k] = fill
+        }
+        return out
     }
 }
