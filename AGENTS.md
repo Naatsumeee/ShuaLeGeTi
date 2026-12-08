@@ -1,6 +1,6 @@
 ﻿# AGENTS.md — 刷了个题 (ShuaGeLeTi) 项目记忆
 
-> 本文件是项目的完整上下文记忆，供任何模型/Agent 无缝接手开发。最后更新：2026-12-07（当前 `main` 最新为 PR #19 merge commit `cd09090`：**6 套多材质 UI 主题风格**（暖纸赤陶/极简水墨/瑞士包豪斯/极简原生/复古书房/北欧极夜，含日夜双色、字体/圆角/边框/悬浮与通栏顶底栏切换、设置页 2×3 实时缩略色卡）、**中文排印与多段段间距优化**（`ChineseTypography` 严格禁则与零宽连字符避头尾/防断词）、**未配置模型点问 AI 卡死修复**及**切题动画闪屏修复**；全量 **380 项单测**与 Release R8 构建通过。线上最新正式发布仍为 **v1.5.0**：`versionCode 1153`、tag `v1.5.0` 固定在 PR #18 `aaccd12`，`update.json` 已同步至 `main` `4cde682` 与 Gitee `069d41c`）。
+> 本文件是项目的完整上下文记忆，供任何模型/Agent 无缝接手开发。最后更新：2026-12-08（当前 `main` 最新功能提交为 `eb15d10`：在 PR #19 `cd09090` 基础上，新增**神经图谱 Obsidian 风格调节面板**（默认按章节簇着色、外观 5 项含从根到叶生长动画 + 力度 4 项、DataStore 持久化）、**同级 LOD 标签全显压缩避让**（`LabelCollisionPlacer.placeGuaranteed`）与 **56dp 密度无关点击热区**；修复**做题页快速连点「上一题/下一题」丢步**（`StudyViewModel` 同步游标步进 + `Channel` 串行落库，动画与切题解耦）；新增**错题本「随机抽检」弹窗**与**「随机巩固」数量选择及正整数校验**，解锁随机模式「上一题」、右滑回看与答题卡且不删题；全量 **385 项单测**通过、已真机推装 `b18b0725` 验证。线上最新正式发布仍为 **v1.5.0**：`versionCode 1153`、tag `v1.5.0` 固定在 PR #18 `aaccd12`，`update.json` 已同步至 `main` `4cde682` 与 Gitee `069d41c`）。
 >
 > **文档分工**（别把三份混在一起）：
 > - `AGENTS.md`（本文件，**入库**）—— 项目的长期公共记忆：架构、决策、踩过的坑、待办。所有 Agent 都该读。
@@ -48,7 +48,7 @@ Android 离线刷题应用「刷了个题」（包名 `com.examhelper.shua`）�
     2. **邻卡 interactive = false**：`OptionRow(enabled = interactive && !state.answered)`、输入框 `readOnly`；解析卡条件必须是 `revealed && (interactive || answered)`。
     3. **当前卡投影与边框只在绘制期读 `drag`**：阴影随位移自 0 升到 2.5dp（`flatSurface` 风格为 0dp + 静态 `drawWithContent` 绘制边框，禁止动画途中动态增删 `Modifier.border` 重建 `RenderNode`）。
     4. **手势边界与动画不过冲**：`clampDragOffset` 保证左滑对应 `canNext`、右滑对应 `canPrev`；`computeFlipTarget` 严格取 `±width`。
-    5. **原子交接与精准解冻**：滑出完成帧用 `Snapshot.withMutableSnapshot` 原子写入 `snapCur`/`frozen = true`/`drag = 0f`，`LaunchedEffect(pageKey, session?.question?.id)` 通过 `shouldUnfreezeCard` 确认 `snapCur.id == session.question.id` 后原子撤快照。
+    5. **原子交接与精准解冻**：手势滑出完成帧用 `Snapshot.withMutableSnapshot` 原子写入快照并复位 `drag = 0f`；按钮翻页则由 `StudyViewModel` 维护 `sessionQueue` + 同步游标 `currentCursor`（`stepQueueIndex`）立即更新题号、`Channel` 串行落库，按钮动画通过 `btnAnimTick` 独立驱动、连点直接中断旧动画并追进最新目标题，绝不阻塞操作。随机模式（`StudyMode.RANDOM`）同样锁定题单并支持 `seek` 双向回看与答题卡。
 - **本轮完成页**（`FinishedView`）：「返回」是主按钮、「刷本轮错题（N）」进独立子会话（`brushRoundWrong`，用 `roundFilterKey()` 的独立进度指纹，刷完点「完成」只清子进度不 reload）。
 - 做题/测试页刻意压成一屏：`CompactTopBar` 48dp + 题干/选项紧凑卡 + 底部固定控制条，避免反复滚动。
 
@@ -162,7 +162,7 @@ RapidOCR 识别一页分两步：**先版面分析，再识别文字**。模型�
 
 ```bash
 export JAVA_HOME="/c/Program Files/Microsoft/jdk-17.0.20.101-hotspot"; export PATH="$JAVA_HOME/bin:$PATH"
-./gradlew assembleDebug testDebugUnitTest          # 构建 + 单测（当前 380 项）
+./gradlew assembleDebug testDebugUnitTest          # 构建 + 单测（当前 385 项）
 ./gradlew assembleRelease                          # → app/build/outputs/apk/release/Shualegeti-arm64-v8a-<版本>.apk
 ADB="/c/Users/xutia/AppData/Local/Android/Sdk/platform-tools/adb.exe"
 "$ADB" -s e87a3fe4 install -r app-arm64-v8a-debug.apk   # 模拟器/debug 签名机；手机若是正式签名包会拒绝
