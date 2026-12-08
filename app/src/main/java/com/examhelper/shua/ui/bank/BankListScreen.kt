@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -160,9 +161,11 @@ fun BankListScreen(
     val reorderScope = rememberCoroutineScope()
     var orderedBanks by remember { mutableStateOf(banks) }
     var draggingBankId by remember { mutableStateOf<Long?>(null) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var dragStartOffset by remember { mutableFloatStateOf(0f) }
+    var draggedHeight by remember { mutableFloatStateOf(0f) }
+    var dragTotalY by remember { mutableFloatStateOf(0f) }
     var suppressClickFor by remember { mutableStateOf<Long?>(null) }
-    val itemGapPx = with(LocalDensity.current) { 12.dp.toPx() }
+    val latestEditMode by androidx.compose.runtime.rememberUpdatedState(editMode)
 
     BackHandler(enabled = editMode) {
         editMode = false
@@ -321,14 +324,109 @@ fun BankListScreen(
                     }
                 }
         } else {
+            val listDragMod = Modifier.pointerInput(listState) {
+                var layoutInfoAtLastSwap: LazyListLayoutInfo? = null
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { offset ->
+                        if (latestEditMode) return@detectDragGesturesAfterLongPress
+                        val hit = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                            item.key is Long && offset.y >= item.offset && offset.y <= item.offset + item.size
+                        } ?: return@detectDragGesturesAfterLongPress
+                        val bankId = hit.key as Long
+                        layoutInfoAtLastSwap = null
+                        draggingBankId = bankId
+                        suppressClickFor = bankId
+                        dragStartOffset = hit.offset.toFloat()
+                        draggedHeight = hit.size.toFloat()
+                        dragTotalY = 0f
+                        Haptics.longPress()
+                    },
+                    onDrag = { change, drag ->
+                        val dragId = draggingBankId ?: return@detectDragGesturesAfterLongPress
+                        change.consume()
+                        dragTotalY += drag.y
+                        val layoutInfo = listState.layoutInfo
+                        if (layoutInfo === layoutInfoAtLastSwap) return@detectDragGesturesAfterLongPress
+                        val list = orderedBanks
+                        val currentIndex = list.indexOfFirst { it.id == dragId }
+                        if (currentIndex < 0) return@detectDragGesturesAfterLongPress
+                        val bank = list[currentIndex]
+                        val curInfo = layoutInfo.visibleItemsInfo
+                            .firstOrNull { it.key == dragId } ?: return@detectDragGesturesAfterLongPress
+                        val curSlot = com.examhelper.shua.ui.theme.VisibleSlot(curInfo.index, curInfo.offset, curInfo.size)
+                        val desiredCenter = dragStartOffset + dragTotalY + draggedHeight / 2f
+                        val next = list.getOrNull(currentIndex + 1)
+                        val previous = list.getOrNull(currentIndex - 1)
+                        val nextInfo = next?.let { cand ->
+                            layoutInfo.visibleItemsInfo.firstOrNull { it.key == cand.id }
+                        }
+                        val prevInfo = previous?.let { cand ->
+                            layoutInfo.visibleItemsInfo.firstOrNull { it.key == cand.id }
+                        }
+                        when {
+                            next != null && next.pinned == bank.pinned && nextInfo != null &&
+                                com.examhelper.shua.ui.theme.shouldSwapDown(
+                                    desiredCenter,
+                                    curSlot,
+                                    com.examhelper.shua.ui.theme.VisibleSlot(nextInfo.index, nextInfo.offset, nextInfo.size)
+                                ) -> {
+                                layoutInfoAtLastSwap = layoutInfo
+                                orderedBanks = list.toMutableList().apply {
+                                    add(currentIndex + 1, removeAt(currentIndex))
+                                }
+                            }
+                            previous != null && previous.pinned == bank.pinned && prevInfo != null &&
+                                com.examhelper.shua.ui.theme.shouldSwapUp(
+                                    desiredCenter,
+                                    curSlot,
+                                    com.examhelper.shua.ui.theme.VisibleSlot(prevInfo.index, prevInfo.offset, prevInfo.size)
+                                ) -> {
+                                layoutInfoAtLastSwap = layoutInfo
+                                orderedBanks = list.toMutableList().apply {
+                                    add(currentIndex - 1, removeAt(currentIndex))
+                                }
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        val dragId = draggingBankId ?: return@detectDragGesturesAfterLongPress
+                        val finalOrder = orderedBanks.map { it.id }
+                        layoutInfoAtLastSwap = null
+                        dragTotalY = 0f
+                        draggingBankId = null
+                        vm.reorderBanks(finalOrder)
+                        reorderScope.launch {
+                            delay(120)
+                            if (suppressClickFor == dragId) suppressClickFor = null
+                        }
+                    },
+                    onDragCancel = {
+                        val dragId = draggingBankId
+                        layoutInfoAtLastSwap = null
+                        dragTotalY = 0f
+                        draggingBankId = null
+                        orderedBanks = banks
+                        if (dragId != null) {
+                            reorderScope.launch {
+                                delay(120)
+                                if (suppressClickFor == dragId) suppressClickFor = null
+                            }
+                        }
+                    }
+                )
+            }
             LazyColumn(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 96.dp),
+                        .fillMaxWidth()
+                        .then(listDragMod),
+                    contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 0.dp, bottom = 96.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                     state = listState
                 ) {
+                    item(key = "banks_top_anchor") {
+                        Spacer(Modifier.height(0.dp))
+                    }
                     activeJobs.forEach { job ->
                         item(key = "job_${job.id}") {
                             var jobMenuOpen by remember(job.id) { mutableStateOf(false) }
@@ -475,43 +573,31 @@ fun BankListScreen(
                             label = "bankEditScale"
                         )
                         val cardShape = remember(extra.cardRadius) { RoundedCornerShape(extra.cardRadius) }
-                        val visualOffset by animateFloatAsState(
-                            targetValue = if (dragging) dragOffsetY else 0f,
-                            animationSpec = if (dragging) {
-                                snap()
-                            } else {
-                                spring(
-                                    dampingRatio = 0.76f,
-                                    stiffness = Spring.StiffnessMediumLow
-                                )
-                            },
-                            label = "bankDragOffset"
-                        )
                         Box(
                             Modifier
+                                .animateItem(
+                                    fadeInSpec = null,
+                                    fadeOutSpec = null,
+                                    placementSpec = if (dragging) null else spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    )
+                                )
                                 .zIndex(if (dragging) 2f else 0f)
                                 .graphicsLayer {
                                     alpha = itemAlpha
-                                    translationY = visualOffset
+                                    translationY = if (dragging) {
+                                        val curItemOffset = listState.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { it.key == bank.id }?.offset?.toFloat() ?: dragStartOffset
+                                        (dragStartOffset + dragTotalY) - curItemOffset
+                                    } else 0f
                                     val scale = (if (dragging) 1.012f else 1f) * itemScale
                                     scaleX = scale
                                     scaleY = scale
                                     shape = cardShape
-                                    clip = true
-                                    shadowElevation = if (dragging) 16f else 0f
+                                    clip = false
+                                    shadowElevation = if (dragging) 10.dp.toPx() else 0f
                                 }
-                                .then(
-                                    if (dragging) {
-                                        Modifier
-                                    } else {
-                                        Modifier.animateItemPlacement(
-                                            spring(
-                                                dampingRatio = 0.72f,
-                                                stiffness = Spring.StiffnessMediumLow
-                                            )
-                                        )
-                                    }
-                                )
                         ) {
                             BankCard(
                                 bank = bank,
@@ -534,80 +620,7 @@ fun BankListScreen(
                                 color = BankColors.fromStorage(bank.accentColor)
                                     ?: if (bank.isGroup) BankColors.Default else extra.terracotta,
                                 onToggle = { toggled(selected, bank.id) },
-                                dragging = dragging,
-                                dragModifier = Modifier.pointerInput(bank.id) {
-                                    detectDragGesturesAfterLongPress(
-                                        onDragStart = {
-                                            draggingBankId = bank.id
-                                            suppressClickFor = bank.id
-                                            dragOffsetY = 0f
-                                            Haptics.longPress()
-                                        },
-                                        onDrag = { change, drag ->
-                                            if (draggingBankId != bank.id) return@detectDragGesturesAfterLongPress
-                                            change.consume()
-                                            dragOffsetY += drag.y
-
-                                            // 长按后按真实卡片高度找相邻项；每跨过一张卡，
-                                            // 立即交换本地顺序。被拖卡片此时关闭位移动画，
-                                            // 其余卡片继续用 animateItemPlacement 弹簧让位。
-                                            var guard = 0
-                                            while (guard++ < orderedBanks.size) {
-                                                val currentIndex = orderedBanks.indexOfFirst { it.id == bank.id }
-                                                if (currentIndex < 0) break
-                                                val info = listState.layoutInfo.visibleItemsInfo
-                                                    .firstOrNull { it.key == bank.id } ?: break
-                                                val next = orderedBanks.getOrNull(currentIndex + 1)
-                                                val previous = orderedBanks.getOrNull(currentIndex - 1)
-                                                val nextInfo = next?.let { candidate ->
-                                                    listState.layoutInfo.visibleItemsInfo
-                                                        .firstOrNull { it.key == candidate.id }
-                                                }
-                                                val previousInfo = previous?.let { candidate ->
-                                                    listState.layoutInfo.visibleItemsInfo
-                                                        .firstOrNull { it.key == candidate.id }
-                                                }
-                                                when {
-                                                    next != null && next.pinned == bank.pinned && nextInfo != null &&
-                                                        dragOffsetY >= (info.size + nextInfo.size) / 2f + itemGapPx -> {
-                                                        val movedBy = nextInfo.size + itemGapPx
-                                                        orderedBanks = orderedBanks.toMutableList().apply {
-                                                            add(currentIndex + 1, removeAt(currentIndex))
-                                                        }
-                                                        dragOffsetY -= movedBy
-                                                    }
-                                                    previous != null && previous.pinned == bank.pinned && previousInfo != null &&
-                                                        dragOffsetY <= -((info.size + previousInfo.size) / 2f + itemGapPx) -> {
-                                                        val movedBy = previousInfo.size + itemGapPx
-                                                        orderedBanks = orderedBanks.toMutableList().apply {
-                                                            add(currentIndex - 1, removeAt(currentIndex))
-                                                        }
-                                                        dragOffsetY += movedBy
-                                                    }
-                                                    else -> break
-                                                }
-                                            }
-                                        },
-                                        onDragEnd = {
-                                            val finalOrder = orderedBanks.map { it.id }
-                                            dragOffsetY = 0f
-                                            draggingBankId = null
-                                            vm.reorderBanks(finalOrder)
-                                            reorderScope.launch {
-                                                delay(120)
-                                                if (suppressClickFor == bank.id) suppressClickFor = null
-                                            }
-                                        },
-                                        onDragCancel = {
-                                            dragOffsetY = 0f
-                                            draggingBankId = null
-                                            reorderScope.launch {
-                                                delay(120)
-                                                if (suppressClickFor == bank.id) suppressClickFor = null
-                                            }
-                                        }
-                                    )
-                                }
+                                dragging = dragging
                             )
                         }
                     }

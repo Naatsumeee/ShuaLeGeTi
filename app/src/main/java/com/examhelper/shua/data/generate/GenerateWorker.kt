@@ -273,11 +273,11 @@ class GenerateWorker(
                                 // 避免「选项识别不清时 AI 编一个」；一致则标记已核对。
                                 val bankAnswer = q.answer?.takeIf { it.isNotBlank() }
                                 val match = bankAnswer != null &&
-                                    AnswerGenerator.answersMatch(bankAnswer, v.answer)
+                                    AnswerGenerator.answersMatch(bankAnswer, if (q.type == com.examhelper.shua.data.db.QuestionType.JUDGE) com.examhelper.shua.data.model.JudgeOptions.letterFor(v.answer) ?: v.answer else v.answer, q.type)
                                 bankRepo.updateQuestion(
                                     q.copy(
-                                        answer = bankAnswer ?: v.answer,
-                                        aiAnswer = v.answer,
+                                        answer = bankAnswer ?: (if (q.type == com.examhelper.shua.data.db.QuestionType.JUDGE) com.examhelper.shua.data.model.JudgeOptions.letterFor(v.answer) ?: v.answer else v.answer),
+                                        aiAnswer = if (q.type == com.examhelper.shua.data.db.QuestionType.JUDGE) com.examhelper.shua.data.model.JudgeOptions.letterFor(v.answer) ?: v.answer else v.answer,
                                         answerVerified = match,
                                         analysis = v.analysis ?: q.analysis,
                                         aiGenerated = true,

@@ -44,6 +44,7 @@ include_directories(include)
 file(GLOB OCR_SRC src/*.cpp)
 set(OCR_COMPILE_CODE ${OCR_SRC})
 list(APPEND OCR_COMPILE_CODE ${CMAKE_CURRENT_SOURCE_DIR}/src/LayoutNet.cpp)
+list(APPEND OCR_COMPILE_CODE ${CMAKE_CURRENT_SOURCE_DIR}/src/DocumentScanner.cpp)
 list(REMOVE_DUPLICATES OCR_COMPILE_CODE)
 
 add_library(RapidOcr SHARED ${OCR_COMPILE_CODE})

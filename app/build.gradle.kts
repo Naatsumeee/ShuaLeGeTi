@@ -26,7 +26,7 @@ android {
         minSdk = 26
         targetSdk = 35
         versionCode = generatedVersionCode
-        versionName = "1.5.0"
+        versionName = "1.6.0"
     }
 
     // 正式签名：从仓库根目录的 keystore.properties 读取（该文件与 release.jks 都在 .gitignore 里）。
@@ -178,6 +178,10 @@ dependencies {
     implementation(libs.pdfbox.android)
     implementation(libs.coil.compose)
     implementation(libs.androidx.documentfile)
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

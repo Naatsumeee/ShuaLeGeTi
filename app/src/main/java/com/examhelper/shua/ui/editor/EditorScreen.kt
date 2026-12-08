@@ -1,9 +1,20 @@
 package com.examhelper.shua.ui.editor
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +33,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListLayoutInfo
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -32,11 +44,15 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -57,7 +73,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -95,9 +114,10 @@ fun EditorScreen(
     bankId: Long,
     onBack: () -> Unit
 ) {
-    BackHandler(onBack = onBack)
     val vm: EditorViewModel = viewModel()
     val state by vm.state.collectAsState()
+    BackHandler(enabled = state.multiSelectMode) { vm.toggleMultiSelect() }
+    BackHandler(enabled = !state.multiSelectMode, onBack = onBack)
     val extra = shuaColors
     val scope = rememberCoroutineScope()
     var toast by remember { mutableStateOf<String?>(null) }
@@ -114,6 +134,13 @@ fun EditorScreen(
             title = "编辑 · 章节划分",
             onBack = onBack,
             actions = {
+                TextButton(onClick = vm::toggleMultiSelect) {
+                    Text(
+                        if (state.multiSelectMode) "完成" else "多选",
+                        color = if (state.multiSelectMode) extra.terracottaDeep else MaterialTheme.colorScheme.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
                 TextButton(onClick = vm::openBatchDialog) {
                     Text("按范围分章", color = extra.terracotta, style = MaterialTheme.typography.labelMedium)
                 }
@@ -128,20 +155,32 @@ fun EditorScreen(
         }
 
         val listState = rememberLazyListState()
-        val blockHeaderListIndices = remember(state.chapterBlocks) {
+        var orderedQuestions by remember { mutableStateOf(state.questions) }
+        var draggingQuestionId by remember { mutableStateOf<Long?>(null) }
+        var dragStartOffset by remember { mutableFloatStateOf(0f) }
+        var draggedHeight by remember { mutableFloatStateOf(0f) }
+        var dragTotalY by remember { mutableFloatStateOf(0f) }
+        var suppressClickFor by remember { mutableStateOf<Long?>(null) }
+        LaunchedEffect(state.questions) {
+            if (draggingQuestionId == null) orderedQuestions = state.questions
+        }
+        val activeBlocks = remember(orderedQuestions, state.chapterBlocks, draggingQuestionId) {
+            if (draggingQuestionId == null) state.chapterBlocks else buildChapterBlocks(orderedQuestions)
+        }
+        val blockHeaderListIndices = remember(activeBlocks) {
             val map = mutableMapOf<Int, Int>()
             // 0 = 章节概况卡片；1 = SectionLabel
             var itemIdx = 2
-            state.chapterBlocks.forEach { block ->
+            activeBlocks.forEach { block ->
                 map[block.blockIndex] = itemIdx
                 itemIdx += 1 + block.questions.size
             }
             map
         }
-        val questionToListIndex = remember(state.chapterBlocks) {
-            val arr = IntArray(state.questions.size)
+        val questionToListIndex = remember(activeBlocks, orderedQuestions.size) {
+            val arr = IntArray(orderedQuestions.size)
             var itemIdx = 2
-            state.chapterBlocks.forEach { block ->
+            activeBlocks.forEach { block ->
                 itemIdx += 1 // 跳过 ChapterBlockHeader
                 block.questions.indices.forEach { local ->
                     arr[block.startIndex + local] = itemIdx++
@@ -151,9 +190,93 @@ fun EditorScreen(
         }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
+            val listDragMod = if (state.multiSelectMode) Modifier else Modifier.pointerInput(listState) {
+                var layoutInfoAtLastSwap: LazyListLayoutInfo? = null
+                detectDragGesturesAfterLongPress(
+                    onDragStart = { offset ->
+                        val hit = listState.layoutInfo.visibleItemsInfo.firstOrNull { item ->
+                            val k = item.key as? String ?: return@firstOrNull false
+                            k.startsWith("q_") && offset.y >= item.offset && offset.y <= item.offset + item.size
+                        } ?: return@detectDragGesturesAfterLongPress
+                        val qId = (hit.key as String).removePrefix("q_").toLongOrNull() ?: return@detectDragGesturesAfterLongPress
+                        layoutInfoAtLastSwap = null
+                        draggingQuestionId = qId
+                        suppressClickFor = qId
+                        dragStartOffset = hit.offset.toFloat()
+                        draggedHeight = hit.size.toFloat()
+                        dragTotalY = 0f
+                        com.examhelper.shua.ui.sound.Haptics.longPress()
+                    },
+                    onDrag = { change, drag ->
+                        val dragId = draggingQuestionId ?: return@detectDragGesturesAfterLongPress
+                        change.consume()
+                        dragTotalY += drag.y
+                        val layoutInfo = listState.layoutInfo
+                        if (layoutInfo === layoutInfoAtLastSwap) return@detectDragGesturesAfterLongPress
+                        val list = orderedQuestions
+                        val curIdx = list.indexOfFirst { it.id == dragId }
+                        if (curIdx < 0) return@detectDragGesturesAfterLongPress
+                        val curInfo = layoutInfo.visibleItemsInfo
+                            .firstOrNull { it.key == "q_$dragId" } ?: return@detectDragGesturesAfterLongPress
+                        val curSlot = com.examhelper.shua.ui.theme.VisibleSlot(curInfo.index, curInfo.offset, curInfo.size)
+                        val desiredCenter = dragStartOffset + dragTotalY + draggedHeight / 2f
+                        val next = list.getOrNull(curIdx + 1)
+                        val prev = list.getOrNull(curIdx - 1)
+                        val nextInfo = next?.let { cand ->
+                            layoutInfo.visibleItemsInfo.firstOrNull { it.key == "q_${cand.id}" }
+                        }
+                        val prevInfo = prev?.let { cand ->
+                            layoutInfo.visibleItemsInfo.firstOrNull { it.key == "q_${cand.id}" }
+                        }
+                        when {
+                            nextInfo != null && com.examhelper.shua.ui.theme.shouldSwapDown(
+                                desiredCenter,
+                                curSlot,
+                                com.examhelper.shua.ui.theme.VisibleSlot(nextInfo.index, nextInfo.offset, nextInfo.size)
+                            ) -> {
+                                layoutInfoAtLastSwap = layoutInfo
+                                orderedQuestions = computeDragReorderQuestion(list, curIdx, curIdx + 1)
+                            }
+                            prevInfo != null && com.examhelper.shua.ui.theme.shouldSwapUp(
+                                desiredCenter,
+                                curSlot,
+                                com.examhelper.shua.ui.theme.VisibleSlot(prevInfo.index, prevInfo.offset, prevInfo.size)
+                            ) -> {
+                                layoutInfoAtLastSwap = layoutInfo
+                                orderedQuestions = computeDragReorderQuestion(list, curIdx, curIdx - 1)
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        val dragId = draggingQuestionId ?: return@detectDragGesturesAfterLongPress
+                        val finalOrder = orderedQuestions
+                        layoutInfoAtLastSwap = null
+                        dragTotalY = 0f
+                        draggingQuestionId = null
+                        vm.commitDragReorder(finalOrder)
+                        scope.launch {
+                            kotlinx.coroutines.delay(120)
+                            if (suppressClickFor == dragId) suppressClickFor = null
+                        }
+                    },
+                    onDragCancel = {
+                        val dragId = draggingQuestionId
+                        layoutInfoAtLastSwap = null
+                        dragTotalY = 0f
+                        draggingQuestionId = null
+                        orderedQuestions = state.questions
+                        if (dragId != null) {
+                            scope.launch {
+                                kotlinx.coroutines.delay(120)
+                                if (suppressClickFor == dragId) suppressClickFor = null
+                            }
+                        }
+                    }
+                )
+            }
             LazyColumn(
                 state = listState,
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier.fillMaxSize().then(listDragMod),
                 contentPadding = PaddingValues(start = 16.dp, end = 24.dp, top = 2.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
@@ -221,33 +344,81 @@ fun EditorScreen(
                 }
 
                 item(key = "list_label") {
-                    SectionLabel("题目与分章", trailing = "点题卡编辑 · 题间可新建分章")
+                    SectionLabel(
+                        "题目与分章",
+                        trailing = if (state.multiSelectMode) "点击题目或整章多选移动" else "点题卡编辑 · 长按拖动调序"
+                    )
                 }
 
-                state.chapterBlocks.forEach { block ->
-                    item(key = "block_${block.blockIndex}_${block.startIndex}") {
-                        ChapterBlockHeader(
-                            block = block,
-                            canRemoveBreak = block.startIndex > 0 || block.chapter != null,
-                            onRename = { vm.openRenameBlock(block) },
-                            onRemoveBreak = { vm.openRemoveBreak(block) }
-                        )
+                activeBlocks.forEach { block ->
+                    item(key = "block_${block.blockIndex}") {
+                        val blockIds = block.questions.map { it.id }
+                        val blockAllSelected = blockIds.isNotEmpty() && blockIds.all { it in state.selectedIds }
+                        Box(
+                            Modifier.animateItem(
+                                fadeInSpec = null,
+                                fadeOutSpec = null,
+                                placementSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = Spring.StiffnessMedium
+                                )
+                            )
+                        ) {
+                            ChapterBlockHeader(
+                                block = block,
+                                canRemoveBreak = block.startIndex > 0 || block.chapter != null,
+                                multiSelectMode = state.multiSelectMode,
+                                blockSelected = blockAllSelected,
+                                onToggleSelectBlock = { vm.toggleSelectBlock(block) },
+                                onRename = { vm.openRenameBlock(block) },
+                                onRemoveBreak = { vm.openRemoveBreak(block) }
+                            )
+                        }
                     }
                     itemsIndexed(
                         items = block.questions,
                         key = { _, q -> "q_${q.id}" }
                     ) { localIdx, q ->
                         val globalIdx = block.startIndex + localIdx
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val dragging = draggingQuestionId == q.id
+                        val itemKey = "q_${q.id}"
+                        Column(
+                            Modifier
+                                .animateItem(
+                                    fadeInSpec = null,
+                                    fadeOutSpec = null,
+                                    placementSpec = if (dragging) null else spring(
+                                        dampingRatio = Spring.DampingRatioNoBouncy,
+                                        stiffness = Spring.StiffnessMedium
+                                    )
+                                )
+                                .zIndex(if (dragging) 2f else 0f)
+                                .graphicsLayer {
+                                    translationY = if (dragging) {
+                                        val curItemOffset = listState.layoutInfo.visibleItemsInfo
+                                            .firstOrNull { it.key == itemKey }?.offset?.toFloat() ?: dragStartOffset
+                                        (dragStartOffset + dragTotalY) - curItemOffset
+                                    } else 0f
+                                },
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             QuestionRow(
                                 index = globalIdx + 1,
                                 q = q,
-                                onClick = { vm.openEdit(q.id) }
+                                multiSelectMode = state.multiSelectMode,
+                                checked = q.id in state.selectedIds,
+                                dragging = dragging,
+                                onClick = {
+                                    if (suppressClickFor == q.id) return@QuestionRow
+                                    if (state.multiSelectMode) vm.toggleSelectQuestion(q.id)
+                                    else vm.openEdit(q.id)
+                                }
                             )
-                            if (localIdx < block.questions.lastIndex) {
+                            if (!state.multiSelectMode && localIdx < block.questions.lastIndex) {
                                 BetweenQuestionBreakBar(
                                     nextQuestionNumber = globalIdx + 2,
-                                    onClick = { vm.openInsertBreak(globalIdx + 1) }
+                                    modifier = Modifier.graphicsLayer { alpha = if (draggingQuestionId == null) 1f else 0f },
+                                    onClick = { if (draggingQuestionId == null) vm.openInsertBreak(globalIdx + 1) }
                                 )
                             }
                         }
@@ -255,7 +426,7 @@ fun EditorScreen(
                 }
             }
 
-            if (state.questions.size > 4) {
+            if (state.questions.size > 4 && !state.multiSelectMode) {
                 EditorFastScrollbar(
                     listState = listState,
                     questions = state.questions,
@@ -266,6 +437,56 @@ fun EditorScreen(
                         .fillMaxHeight()
                         .padding(top = 6.dp, bottom = 12.dp, end = 2.dp)
                 )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = state.multiSelectMode && state.selectedIds.isNotEmpty(),
+            enter = slideInVertically(
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
+                initialOffsetY = { it }
+            ) + fadeIn(tween(120)),
+            exit = slideOutVertically(animationSpec = tween(150), targetOffsetY = { it }) + fadeOut(tween(100))
+        ) {
+            GlassSurface(
+                Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(18.dp),
+                elevation = 12.dp
+            ) {
+                Row(
+                    Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        "已选 ${state.selectedIds.size} 题",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = extra.terracottaDeep,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = vm::openMoveDialog,
+                        shape = RoundedCornerShape(11.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = extra.terracotta),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Text("移动到某章后", style = MaterialTheme.typography.labelMedium)
+                    }
+                    TextButton(
+                        onClick = vm::openMultiRenameDialog,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Text("改章名", style = MaterialTheme.typography.labelMedium, color = extra.amber)
+                    }
+                    TextButton(
+                        onClick = vm::clearSelection,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
+                    ) {
+                        Text("清空", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         }
     }
@@ -321,6 +542,23 @@ fun EditorScreen(
         QuestionEditDialog(q = q, onDismiss = vm::closeEdit, onSave = vm::saveQuestion)
     }
 
+    if (state.showMoveDialog) {
+        MoveToChapterDialog(
+            selectedCount = state.selectedIds.size,
+            blocks = state.chapterBlocks,
+            onDismiss = vm::closeMoveDialog,
+            onConfirm = { targetIdx, renameToTarget -> vm.confirmMoveAfterBlock(targetIdx, renameToTarget) }
+        )
+    }
+
+    if (state.showMultiRenameDialog) {
+        MultiRenameChapterDialog(
+            selectedCount = state.selectedIds.size,
+            onDismiss = vm::closeMultiRenameDialog,
+            onConfirm = vm::confirmMultiRename
+        )
+    }
+
     toast?.let { msg ->
         LaunchedEffect(msg) {
             kotlinx.coroutines.delay(1800)
@@ -344,6 +582,9 @@ fun EditorScreen(
 private fun ChapterBlockHeader(
     block: ChapterBlock,
     canRemoveBreak: Boolean,
+    multiSelectMode: Boolean = false,
+    blockSelected: Boolean = false,
+    onToggleSelectBlock: () -> Unit = {},
     onRename: () -> Unit,
     onRemoveBreak: () -> Unit
 ) {
@@ -394,33 +635,54 @@ private fun ChapterBlockHeader(
                     }
                 }
             }
-            Row(
-                Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(onClick = onRename)
-                    .padding(horizontal = 7.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(13.dp), tint = extra.terracotta)
-                Text(
-                    if (block.chapter == null) "设章" else "改名",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = extra.terracotta
-                )
-            }
-            if (canRemoveBreak) {
-                Spacer(Modifier.width(2.dp))
+            if (multiSelectMode) {
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(8.dp))
-                        .clickable(onClick = onRemoveBreak)
+                        .background(if (blockSelected) extra.terracottaSoft else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+                        .clickable(onClick = onToggleSelectBlock)
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (blockSelected) {
+                        Icon(Icons.Filled.Check, contentDescription = null, modifier = Modifier.size(13.dp), tint = extra.terracottaDeep)
+                    }
+                    Text(
+                        if (blockSelected) "已选本章" else "全选本章",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (blockSelected) extra.terracottaDeep else extra.terracotta
+                    )
+                }
+            } else {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onRename)
                         .padding(horizontal = 7.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(13.dp), tint = extra.sage)
-                    Text("删分章", style = MaterialTheme.typography.labelSmall, color = extra.sage)
+                    Icon(Icons.Filled.Edit, contentDescription = null, modifier = Modifier.size(13.dp), tint = extra.terracotta)
+                    Text(
+                        if (block.chapter == null) "设章" else "改名",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extra.terracotta
+                    )
+                }
+                if (canRemoveBreak) {
+                    Spacer(Modifier.width(2.dp))
+                    Row(
+                        Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(onClick = onRemoveBreak)
+                            .padding(horizontal = 7.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(13.dp), tint = extra.sage)
+                        Text("删分章", style = MaterialTheme.typography.labelSmall, color = extra.sage)
+                    }
                 }
             }
         }
@@ -430,11 +692,12 @@ private fun ChapterBlockHeader(
 @Composable
 private fun BetweenQuestionBreakBar(
     nextQuestionNumber: Int,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     val extra = shuaColors
     Row(
-        Modifier
+        modifier
             .fillMaxWidth()
             .padding(horizontal = 6.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -708,10 +971,45 @@ private fun RemoveChapterBreakDialog(
 }
 
 @Composable
-private fun QuestionRow(index: Int, q: Question, onClick: () -> Unit) {
+private fun QuestionRow(
+    index: Int,
+    q: Question,
+    multiSelectMode: Boolean = false,
+    checked: Boolean = false,
+    dragging: Boolean = false,
+    onClick: () -> Unit
+) {
     val extra = shuaColors
-    PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(15.dp), onClick = onClick) {
+    val cardShape = remember { RoundedCornerShape(15.dp) }
+    PaperCard(
+        Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                shape = cardShape
+                clip = false
+                shadowElevation = if (dragging) 10.dp.toPx() else 0f
+                val sc = if (dragging) 1.015f else 1f
+                scaleX = sc
+                scaleY = sc
+            },
+        shape = cardShape,
+        borderColor = if (multiSelectMode && checked) extra.terracotta.copy(alpha = 0.68f) else extra.creamLine,
+        onClick = onClick
+    ) {
         Row(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (multiSelectMode) {
+                Box(
+                    Modifier
+                        .size(20.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(if (checked) extra.terracotta else Color.Transparent)
+                        .border(1.5.dp, if (checked) extra.terracotta else extra.inkFaint, RoundedCornerShape(6.dp)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (checked) Icon(Icons.Filled.Check, null, tint = Color.White, modifier = Modifier.size(13.dp))
+                }
+                Spacer(Modifier.width(9.dp))
+            }
             QuestionNumberBadge(index)
             Spacer(Modifier.width(9.dp))
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -736,9 +1034,157 @@ private fun QuestionRow(index: Int, q: Question, onClick: () -> Unit) {
                     )
                 }
             }
-            Text("编辑 ›", style = MaterialTheme.typography.labelSmall, color = extra.terracotta)
+            if (!multiSelectMode) {
+                Icon(
+                    Icons.Filled.DragHandle,
+                    contentDescription = "长按拖动",
+                    modifier = Modifier.size(15.dp),
+                    tint = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text("编辑 ›", style = MaterialTheme.typography.labelSmall, color = extra.terracotta)
+            }
         }
     }
+}
+
+@Composable
+private fun MoveToChapterDialog(
+    selectedCount: Int,
+    blocks: List<ChapterBlock>,
+    onDismiss: () -> Unit,
+    onConfirm: (targetBlockIndex: Int?, renameToTarget: Boolean) -> Unit
+) {
+    var selectedTarget by remember { mutableStateOf<Int?>(blocks.firstOrNull()?.blockIndex) }
+    var moveToFront by remember { mutableStateOf(false) }
+    var renameToTarget by remember { mutableStateOf(true) }
+    val extra = shuaColors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(22.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text("移动 $selectedCount 题到章节后", style = serifTitle(17.sp, FontWeight.Medium)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { renameToTarget = !renameToTarget }
+                        .padding(vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(
+                        checked = renameToTarget,
+                        onCheckedChange = { renameToTarget = it },
+                        colors = CheckboxDefaults.colors(checkedColor = extra.terracotta)
+                    )
+                    Text(
+                        "同时将所选题目改名为目标章节",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
+                Column(
+                    Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 280.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    val frontPicked = moveToFront
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (frontPicked) extra.terracottaSoft else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                            .clickable { moveToFront = true }
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "移到题库最前面",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = if (frontPicked) extra.terracottaDeep else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    blocks.forEach { block ->
+                        val picked = !moveToFront && selectedTarget == block.blockIndex
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (picked) extra.terracottaSoft else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                .clickable {
+                                    moveToFront = false
+                                    selectedTarget = block.blockIndex
+                                }
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                block.chapter ?: "未分章",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                color = if (picked) extra.terracottaDeep else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            MonoText(
+                                "#${block.startIndex + 1}–#${block.endIndexInclusive + 1} (${block.questions.size})",
+                                size = 11.sp,
+                                color = if (picked) extra.terracottaDeep else MaterialTheme.colorScheme.outline
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(if (moveToFront) null else selectedTarget, renameToTarget) },
+                shape = RoundedCornerShape(13.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = extra.terracotta)
+            ) { Text("确认移动") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+}
+
+@Composable
+private fun MultiRenameChapterDialog(
+    selectedCount: Int,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var name by remember { mutableStateOf("") }
+    val extra = shuaColors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(22.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text("批量修改 $selectedCount 题章节名", style = serifTitle(17.sp, FontWeight.Medium)) },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                label = { Text("章节名称（留空则设为未分章）") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp)
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(name) },
+                shape = RoundedCornerShape(13.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = extra.terracotta)
+            ) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
 }
 
 @Composable

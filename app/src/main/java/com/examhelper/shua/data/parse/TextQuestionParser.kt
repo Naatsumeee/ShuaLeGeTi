@@ -215,7 +215,10 @@ object TextQuestionParser {
 
         val withChapters = fillMissingChapterNumbers(questions)
         applyAnswers(withChapters, answerTables)
-        return unifyChapterNames(withChapters)
+        val unified = unifyChapterNames(withChapters)
+        val filled = HeadingClassifier.fillUnchapteredGaps(unified.map { it.chapter })
+        filled.forEachIndexed { idx, ch -> unified[idx].chapter = ch }
+        return unified
     }
 
     /**

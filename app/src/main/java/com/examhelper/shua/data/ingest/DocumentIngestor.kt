@@ -408,6 +408,83 @@ class DocumentIngestor(
 
     // ---------- 图片 ----------
 
+    /** 多图批量 OCR（已按页序落盘的预处理图片），复用 OrderedPageAccumulator 与并行 worker */
+    suspend fun ingestImageBatch(
+        files: List<java.io.File>,
+        onProgress: suspend (IngestProgress) -> Unit = {}
+    ): String = withContext(Dispatchers.IO) {
+        if (files.isEmpty()) throw IllegalArgumentException("没有可识别的图片")
+        usedOcr = true
+        val total = files.size
+        val startPage = resumeFrom.coerceIn(1, total + 1)
+        val accumulator = OrderedPageAccumulator(startPage, resumePrefix)
+        val pendingPages = (startPage..total).toList()
+        if (pendingPages.isNotEmpty()) {
+            onProgress(
+                IngestProgress(
+                    "ocr", 0, total,
+                    if (ocrEngine.concurrency > 1) "正在并行识别 ${pendingPages.size} 张图片…" else "准备识别 ${pendingPages.size} 张图片"
+                )
+            )
+            coroutineScope {
+                val lanes = ocrEngine.concurrency.coerceIn(1, pendingPages.size.coerceAtLeast(1))
+                val queue = Channel<Int>(Channel.RENDEZVOUS)
+                val recognized = Channel<RecognizedPdfPage>(lanes)
+                val writer = launch {
+                    for (res in recognized) {
+                        accumulator.put(res.page, res.text)?.let { flushed ->
+                            onProgress(
+                                IngestProgress(
+                                    "ocr",
+                                    (flushed - startPage + 1).coerceAtLeast(1),
+                                    total,
+                                    "OCR 第 $flushed/$total 张图片"
+                                )
+                            )
+                            onPageDone?.invoke(flushed, accumulator.snapshot())
+                        }
+                    }
+                }
+                val workers = List(lanes) {
+                    launch(Dispatchers.Default) {
+                        for (pageNum in queue) {
+                            val file = files[pageNum - 1]
+                            val bitmap = decodeImageFile(file)
+                                ?: throw IllegalArgumentException("无法解码第 $pageNum 张图片")
+                            try {
+                                val text = ocrEngine.recognize(bitmap).text
+                                recognized.send(RecognizedPdfPage(pageNum, text))
+                            } finally {
+                                bitmap.recycle()
+                            }
+                        }
+                    }
+                }
+                try {
+                    for (p in pendingPages) queue.send(p)
+                    queue.close()
+                    workers.joinAll()
+                } finally {
+                    queue.close()
+                    recognized.close()
+                }
+                writer.join()
+            }
+        }
+        val result = accumulator.snapshot()
+        if (result.isBlank()) throw IllegalArgumentException("图片中未识别到有效文字")
+        result
+    }
+
+    private fun decodeImageFile(file: java.io.File): Bitmap? = runCatching {
+        val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
+        var sample = 1
+        while (bounds.outWidth / sample > 2200) sample *= 2
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+        android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
+    }.getOrNull()
+
     private suspend fun ingestImage(uri: Uri, onProgress: suspend (IngestProgress) -> Unit): String {
         onProgress(IngestProgress("ocr", 1, 1, "识别图片文字"))
         val bitmap = decodeImage(uri)

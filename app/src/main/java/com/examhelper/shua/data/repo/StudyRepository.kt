@@ -542,13 +542,16 @@ class StudyRepository(
         analysis: String,
         deepAnswer: String? = null
     ): Question {
-        val newAnswer = deepAnswer?.trim()?.takeIf { it.isNotEmpty() }
+        val rawNewAnswer = deepAnswer?.trim()?.takeIf { it.isNotEmpty() }
+        val newAnswer = if (question.type == com.examhelper.shua.data.db.QuestionType.JUDGE && rawNewAnswer != null) {
+            com.examhelper.shua.data.model.JudgeOptions.letterFor(rawNewAnswer) ?: rawNewAnswer
+        } else rawNewAnswer
         // 题库原答案（权威旁证）：优先取已存的 originalAnswer（生成阶段与 AI 冲突时留下的），
         // 其次取「已核对过与题库一致」的当前答案。二者都没有说明题库本来就没答案。
         val bankAnswer = question.originalAnswer?.takeIf { it.isNotBlank() }
             ?: question.answer?.takeIf { it.isNotBlank() && question.answerVerified }
         val sameAsBank = newAnswer != null && bankAnswer != null &&
-            com.examhelper.shua.data.generate.AnswerGenerator.answersMatch(bankAnswer, newAnswer)
+            com.examhelper.shua.data.generate.AnswerGenerator.answersMatch(bankAnswer, newAnswer, question.type)
         val conflict = newAnswer != null && bankAnswer != null && !sameAsBank
         val updated = question.copy(
             analysis = analysis,

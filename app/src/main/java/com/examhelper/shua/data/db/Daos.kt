@@ -110,6 +110,16 @@ interface QuestionDao {
     @Query("UPDATE questions SET bankId = :bankId, orderInBank = :order WHERE id = :id")
     suspend fun moveQuestion(id: Long, bankId: Long, order: Int)
 
+    @Query("UPDATE questions SET orderInBank = :order, chapter = :chapter WHERE id = :id")
+    suspend fun updateOrderAndChapter(id: Long, order: Int, chapter: String?)
+
+    @Transaction
+    suspend fun applyOrderAndChapters(updates: List<Triple<Long, Int, String?>>) {
+        updates.forEach { (id, order, chapter) ->
+            updateOrderAndChapter(id, order, chapter)
+        }
+    }
+
     @Query("SELECT * FROM questions WHERE id IN (:ids)")
     suspend fun getByIds(ids: List<Long>): List<Question>
 

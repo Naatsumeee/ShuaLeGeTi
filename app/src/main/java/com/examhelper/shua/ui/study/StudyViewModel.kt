@@ -389,7 +389,7 @@ class StudyViewModel(
         if (s.answered) return
         val duration = elapsedMs()
         _state.value = s.copy(answered = true, correct = correct, revealed = true)
-        roundAnswers[q.id] = s.textInput.take(200) to correct
+        roundAnswers[q.id] = s.textInput.trim().take(2000) to correct
         if (!correct) roundWrongIds.add(q.id)
         _state.value = _state.value.copy(
             answeredQuestionIds = roundAnswers.keys.toSet(),
@@ -401,7 +401,7 @@ class StudyViewModel(
             runCatching {
                 studyRepo.submitAnswer(
                     question = q, mode = mode,
-                    userAnswer = s.textInput.take(200),
+                    userAnswer = s.textInput.trim().take(2000),
                     correct = correct, correctKnown = true, selfRated = true,
                     runId = s.session?.roundId,
                     durationMs = duration,
