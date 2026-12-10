@@ -15,12 +15,14 @@ CrnnNet::~CrnnNet() {
 
 void CrnnNet::setNumThread(int numOfThread) {
     numThread = (std::max)(1, numOfThread);
-    // 48x320 小裁片上每层做多线程同步反而拖慢；Session 设为单线程，
-    // 由 getTextLines 用 std::thread 共享同一个 Session 并行识别多行。
+    // 48x320 小裁片上每层做多线程同步反而拖慢；Session 设为单线程 CPU EP，
+    // 由 getTextLines 用 std::thread 池共享同一个 Session 并行识别多行（省 ~400MB 内存且实测最快）。
+    sessionOptions = Ort::SessionOptions();
     sessionOptions.SetIntraOpNumThreads(1);
     sessionOptions.SetInterOpNumThreads(1);
     sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
     sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_EXTENDED);
+    xnnpackEnabled = false;
 }
 
 char *readKeysFromAssets(AAssetManager *mgr, const std::string &keysName) {
@@ -54,9 +56,9 @@ void CrnnNet::initModel(AAssetManager *mgr, const std::string &name, const std::
     void *dbModelData = getModelDataFromAssets(mgr, name.c_str(), dbModelDataLength);
     if (session != nullptr) {
         delete session;
+        session = nullptr;
     }
-    session = new Ort::Session(ortEnv, dbModelData, dbModelDataLength,
-                               sessionOptions);
+    session = new Ort::Session(ortEnv, dbModelData, dbModelDataLength, sessionOptions);
     free(dbModelData);
     inputNamesPtr = getInputNames(session);
     outputNamesPtr = getOutputNames(session);
@@ -132,8 +134,8 @@ TextLine CrnnNet::scoreToTextLine(const float *outputData, size_t dataSize, int 
     return {strRes, scores};
 }
 
-TextLine CrnnNet::getTextLine(const cv::Mat &src) const {
-    if (src.empty() || src.rows <= 0 || src.cols <= 0) {
+TextLine CrnnNet::getTextLine(const cv::Mat &src, Ort::Session *sess) const {
+    if (sess == nullptr || src.empty() || src.rows <= 0 || src.cols <= 0) {
         return {"", {}, 0.0};
     }
     float scale = (float) dstHeight / (float) src.rows;
@@ -154,8 +156,8 @@ TextLine CrnnNet::getTextLine(const cv::Mat &src) const {
                                                              inputShape.data(),
                                                              inputShape.size());
     assert(inputTensor.IsTensor());
-    auto outputTensor = session->Run(Ort::RunOptions{nullptr}, inputNames.data(), &inputTensor,
-                                     inputNames.size(), outputNames.data(), outputNames.size());
+    auto outputTensor = sess->Run(Ort::RunOptions{nullptr}, inputNames.data(), &inputTensor,
+                                  inputNames.size(), outputNames.data(), outputNames.size());
 
     assert(outputTensor.size() == 1 && outputTensor.front().IsTensor());
 
@@ -169,12 +171,17 @@ TextLine CrnnNet::getTextLine(const cv::Mat &src) const {
 }
 
 std::vector<TextLine> CrnnNet::getTextLines(std::vector<cv::Mat> &partImg) {
+    std::lock_guard<std::mutex> lock(poolMutex);
     int size = static_cast<int>(partImg.size());
     std::vector<TextLine> textLines(size);
-    if (numThread <= 1 || size <= 1) {
+    if (session == nullptr || size <= 0) {
+        return textLines;
+    }
+    const int workerCount = (std::min)(numThread, size);
+    if (workerCount <= 1) {
         for (int i = 0; i < size; ++i) {
             double startCrnnTime = getCurrentTime();
-            TextLine textLine = getTextLine(partImg[i]);
+            TextLine textLine = getTextLine(partImg[i], session);
             double endCrnnTime = getCurrentTime();
             textLine.time = endCrnnTime - startCrnnTime;
             textLines[i] = std::move(textLine);
@@ -182,7 +189,6 @@ std::vector<TextLine> CrnnNet::getTextLines(std::vector<cv::Mat> &partImg) {
         return textLines;
     }
 
-    const int workerCount = (std::min)(numThread, size);
     std::atomic<int> nextIdx{0};
     std::vector<std::thread> workers;
     workers.reserve(workerCount);
@@ -192,7 +198,7 @@ std::vector<TextLine> CrnnNet::getTextLines(std::vector<cv::Mat> &partImg) {
                 int i = nextIdx.fetch_add(1, std::memory_order_relaxed);
                 if (i >= size) break;
                 double startCrnnTime = getCurrentTime();
-                TextLine textLine = getTextLine(partImg[i]);
+                TextLine textLine = getTextLine(partImg[i], session);
                 double endCrnnTime = getCurrentTime();
                 textLine.time = endCrnnTime - startCrnnTime;
                 textLines[i] = std::move(textLine);

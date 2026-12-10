@@ -6,7 +6,8 @@ import android.util.Log
 import com.benjaminwan.ocrlibrary.LayoutEngine
 import com.examhelper.shua.BuildConfig
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.Closeable
 
@@ -27,77 +28,63 @@ class RapidOcrEngine(
 ) : OcrProvider, Closeable {
 
     private val appContext = context.applicationContext
-    override val concurrency: Int = RapidOcrConcurrency.clamp(concurrency)
+    private val level: Int = RapidOcrConcurrency.clamp(concurrency)
+    override val concurrency: Int = RapidOcrConcurrency.pipelineSlotsForLevel(level)
+    override val displayLanes: Int = level
 
     private val lock = Any()
-    private val workers = mutableListOf<RapidOcrWorker>()
+    private val permit = Semaphore(this.concurrency)
     @Volatile
-    private var available: Channel<RapidOcrWorker>? = null
+    private var sharedWorker: RapidOcrWorker? = null
     @Volatile
     private var closed = false
 
     /** 版面分析模型是否可用（供导入页显示引擎能力） */
     val layoutEngineAvailable: Boolean
-        get() = workerSlots().let { slots ->
-            workers.firstOrNull()?.layoutEngineAvailable == true
-        }
+        get() = getOrCreateWorker().layoutEngineAvailable
 
     override suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean): OcrPageResult {
-        val slots = workerSlots()
-        val worker = slots.receive()
-        return try {
+        val worker = getOrCreateWorker()
+        return permit.withPermit {
             withContext(Dispatchers.Default) { worker.recognize(bitmap, detectOrientation) }
-        } finally {
-            slots.trySend(worker)
         }
     }
 
-    private fun workerSlots(): Channel<RapidOcrWorker> {
+    private fun getOrCreateWorker(): RapidOcrWorker {
+        sharedWorker?.let { return it }
         synchronized(lock) {
-            available?.let { return it }
+            sharedWorker?.let { return it }
             check(!closed) { "RapidOCR 已释放" }
-            val created = mutableListOf<RapidOcrWorker>()
-            try {
-                repeat(concurrency) {
-                    created += RapidOcrWorker(
-                        appContext = appContext,
-                        ocrThreads = RapidOcrConcurrency.ocrThreadsPerLane(concurrency),
-                        layoutThreads = RapidOcrConcurrency.layoutThreadsPerLane(concurrency)
-                    )
-                }
-            } catch (t: Throwable) {
-                created.forEach { it.close() }
-                throw t
-            }
-            workers += created
-            return Channel<RapidOcrWorker>(created.size).also { channel ->
-                created.forEach { channel.trySend(it) }
-                available = channel
-            }
+            val created = RapidOcrWorker(
+                appContext = appContext,
+                dbThreads = RapidOcrConcurrency.dbThreadsForLevel(level),
+                recWorkers = RapidOcrConcurrency.recWorkersForLevel(level),
+                layoutThreads = 2
+            )
+            sharedWorker = created
+            return created
         }
     }
 
     override fun close() {
-        val slots = synchronized(lock) {
+        val toClose = synchronized(lock) {
             if (closed) return
             closed = true
-            available.also { available = null }
+            sharedWorker.also { sharedWorker = null }
         }
-        slots?.close()
-        synchronized(lock) {
-            workers.forEach { it.close() }
-            workers.clear()
-        }
+        toClose?.close()
     }
 }
 
 /**
- * 一路 OCR 的完整原生会话。实例之间不共享 OcrEngine/LayoutEngine，
- * 因为 JNI 侧每个实例都会持有自己的 ONNX Session 和可变工作区。
+ * 共享单实例 OCR 原生会话：DbNet / LayoutNet / AngleNet 各持 1 份会话（内部由 C++ mutex 串行），
+ * CrnnNet 持 recWorkers 份单线程 XNNPACK 会话池。两页流水线并发时，一页在 CrnnNet 识别文字，
+ * 下一页可同时在 LayoutNet/DbNet 检测文本框，避免多路复制全套模型权重导致内存翻倍。
  */
 private class RapidOcrWorker(
     private val appContext: Context,
-    private val ocrThreads: Int,
+    private val dbThreads: Int,
+    private val recWorkers: Int,
     private val layoutThreads: Int
 ) : Closeable {
     /**
@@ -107,7 +94,11 @@ private class RapidOcrWorker(
      */
     private val detectMaxSideLen: Int = 1920
 
-    private val engine = com.benjaminwan.ocrlibrary.OcrEngine(appContext, ocrThreads).apply {
+    private val engine = com.benjaminwan.ocrlibrary.OcrEngine(
+        appContext,
+        threads = dbThreads,
+        recWorkers = recWorkers
+    ).apply {
         padding = 50
         boxScoreThresh = 0.5f
         boxThresh = 0.2f
@@ -186,6 +177,25 @@ object RapidOcrConcurrency {
         else -> 1
     }
     fun layoutThreadsPerLane(lanes: Int): Int = if (clamp(lanes) <= 2) 2 else 1
+
+    fun dbThreadsForLevel(level: Int, cpuCores: Int = Runtime.getRuntime().availableProcessors()): Int {
+        val cores = cpuCores.coerceAtLeast(1)
+        // 真机实测 DbNet 在 CPU EP 2 线程最快（1143ms/pg），避免调度小核拖慢屏障同步
+        return 2.coerceAtMost(cores)
+    }
+
+    fun recWorkersForLevel(level: Int, cpuCores: Int = Runtime.getRuntime().availableProcessors()): Int {
+        val cores = cpuCores.coerceAtLeast(1)
+        val desired = when (clamp(level)) {
+            1 -> 4
+            2 -> 5
+            3 -> 5
+            else -> 6
+        }
+        return desired.coerceAtMost(cores)
+    }
+
+    fun pipelineSlotsForLevel(level: Int): Int = if (clamp(level) <= 1) 1 else 2
 }
 
 /**

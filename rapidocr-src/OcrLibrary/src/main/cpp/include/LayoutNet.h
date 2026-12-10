@@ -1,6 +1,7 @@
 #ifndef __LAYOUT_NET_H__
 #define __LAYOUT_NET_H__
 
+#include <mutex>
 #include "OcrStruct.h"
 #include "onnxruntime/core/session/onnxruntime_cxx_api.h"
 #include <opencv2/core.hpp>
@@ -37,6 +38,8 @@ public:
 
     void setNumThread(int numOfThread);
 
+    bool isXnnpackEnabled() const { return xnnpackEnabled; }
+
     /** 返回是否加载成功：模型缺失时只降级为「不做版面分析」，不能崩。 */
     bool initModel(AAssetManager *mgr, const std::string &name);
 
@@ -48,6 +51,9 @@ private:
     Ort::Session *session = nullptr;
     Ort::Env ortEnv = Ort::Env(ORT_LOGGING_LEVEL_ERROR, "LayoutNet");
     Ort::SessionOptions sessionOptions = Ort::SessionOptions();
+    int numThread = 0;
+    bool xnnpackEnabled = false;
+    std::mutex runMutex;
 
     std::vector<Ort::AllocatedStringPtr> inputNamesPtr;
     std::vector<Ort::AllocatedStringPtr> outputNamesPtr;

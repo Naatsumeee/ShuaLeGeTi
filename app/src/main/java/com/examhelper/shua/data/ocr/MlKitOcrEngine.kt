@@ -34,8 +34,10 @@ suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { cont ->
 
 /** OCR 引擎统一接口（ML Kit / RapidOCR） */
 interface OcrProvider {
-    /** 可并行识别的页数；ML Kit 固定单路，RapidOCR 由设置决定。 */
+    /** 内部流水线并发槽位数；ML Kit 固定单路，RapidOCR 由并发策略决定。 */
     val concurrency: Int get() = 1
+    /** 向用户展示的并发档位（1~4 路），与内部流水线协程槽位数 [concurrency] 解耦。 */
+    val displayLanes: Int get() = concurrency
     suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean = true): OcrPageResult
     fun close() = Unit
 }

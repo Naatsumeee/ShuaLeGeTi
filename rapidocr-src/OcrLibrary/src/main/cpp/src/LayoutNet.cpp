@@ -43,10 +43,13 @@ LayoutNet::~LayoutNet() {
 }
 
 void LayoutNet::setNumThread(int numOfThread) {
-    sessionOptions.SetIntraOpNumThreads(numOfThread);
+    numThread = (std::max)(1, numOfThread);
+    sessionOptions = Ort::SessionOptions();
     sessionOptions.SetInterOpNumThreads(1);
     sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
     sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_EXTENDED);
+    xnnpackEnabled = tryAppendXnnpack(sessionOptions, numThread);
+    sessionOptions.SetIntraOpNumThreads(xnnpackEnabled ? 1 : numThread);
 }
 
 bool LayoutNet::initModel(AAssetManager *mgr, const std::string &name) {
@@ -56,6 +59,10 @@ bool LayoutNet::initModel(AAssetManager *mgr, const std::string &name) {
         LOGE("LayoutNet model [%s] not found in assets, layout analysis disabled", name.c_str());
         if (data != nullptr) free(data);
         return false;
+    }
+    if (session != nullptr) {
+        delete session;
+        session = nullptr;
     }
     session = new Ort::Session(ortEnv, data, length, sessionOptions);
     free(data);
@@ -70,6 +77,7 @@ bool LayoutNet::initModel(AAssetManager *mgr, const std::string &name) {
 }
 
 std::vector<LayoutBox> LayoutNet::detect(cv::Mat &src, float scoreThresh) {
+    std::lock_guard<std::mutex> lock(runMutex);
     std::vector<LayoutBox> boxes;
     if (session == nullptr) return boxes;
 

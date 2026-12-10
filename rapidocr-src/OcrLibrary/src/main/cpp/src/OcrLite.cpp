@@ -8,11 +8,14 @@ OcrLite::OcrLite() {}
 OcrLite::~OcrLite() {}
 
 void OcrLite::init(JNIEnv *jniEnv, jobject assetManager, int numThread, std::string detName,
-                   std::string clsName, std::string recName, std::string keysName) {
+                   std::string clsName, std::string recName, std::string keysName,
+                   int recWorkers) {
     AAssetManager *mgr = AAssetManager_fromJava(jniEnv, assetManager);
     if (mgr == NULL) {
         LOGE(" %s", "AAssetManager==NULL");
     }
+
+    int actualRecWorkers = recWorkers > 0 ? recWorkers : numThread;
 
     Logger("--- Init DbNet ---\n");
     dbNet.setNumThread(numThread);
@@ -23,10 +26,14 @@ void OcrLite::init(JNIEnv *jniEnv, jobject assetManager, int numThread, std::str
     angleNet.initModel(mgr, clsName);
 
     Logger("--- Init CrnnNet ---\n");
-    crnnNet.setNumThread(numThread);
+    crnnNet.setNumThread(actualRecWorkers);
     crnnNet.initModel(mgr, recName, keysName);
 
-    LOGI("初始化完成!");
+    LOGI("初始化完成! dbT=%d recW=%d xnn=(db:%d,cls:%d,rec:%d)",
+         dbNet.getNumThread(), crnnNet.getNumThread(),
+         dbNet.isXnnpackEnabled() ? 1 : 0,
+         angleNet.isXnnpackEnabled() ? 1 : 0,
+         crnnNet.isXnnpackEnabled() ? 1 : 0);
 }
 
 /*void OcrLite::initLogger(bool isDebug) {
@@ -153,8 +160,11 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
 
     double endTime = getCurrentTime();
     double fullTime = endTime - startTime;
-    LOGI("OcrTiming: db=%.0fms crop=%.0fms angle=%.0fms crnn=%.0fms total=%.0fms boxes=%zu recThreads=%d",
-         dbNetTime, cropTime, angleTime, crnnTime, fullTime, textBlocks.size(), crnnNet.getNumThread());
+    LOGI("OcrTiming: db=%.0fms crop=%.0fms angle=%.0fms crnn=%.0fms total=%.0fms boxes=%zu dbT=%d recW=%d xnn=(db:%d,rec:%d)",
+         dbNetTime, cropTime, angleTime, crnnTime, fullTime, textBlocks.size(),
+         dbNet.getNumThread(), crnnNet.getNumThread(),
+         dbNet.isXnnpackEnabled() ? 1 : 0,
+         crnnNet.isXnnpackEnabled() ? 1 : 0);
     Logger("=====End detect=====");
     Logger("FullDetectTime(%fms)", fullTime);
 

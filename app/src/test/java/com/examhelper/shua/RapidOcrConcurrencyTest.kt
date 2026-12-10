@@ -21,6 +21,24 @@ class RapidOcrConcurrencyTest {
     }
 
     @Test
+    fun `shared engine pipeline thread budgets scale up to cpu core cap`() {
+        assertEquals(2, RapidOcrConcurrency.dbThreadsForLevel(1, cpuCores = 8))
+        assertEquals(2, RapidOcrConcurrency.dbThreadsForLevel(2, cpuCores = 8))
+        assertEquals(2, RapidOcrConcurrency.dbThreadsForLevel(4, cpuCores = 8))
+        assertEquals(1, RapidOcrConcurrency.dbThreadsForLevel(4, cpuCores = 1))
+
+        assertEquals(4, RapidOcrConcurrency.recWorkersForLevel(1, cpuCores = 8))
+        assertEquals(5, RapidOcrConcurrency.recWorkersForLevel(2, cpuCores = 8))
+        assertEquals(5, RapidOcrConcurrency.recWorkersForLevel(3, cpuCores = 8))
+        assertEquals(6, RapidOcrConcurrency.recWorkersForLevel(4, cpuCores = 8))
+        assertEquals(4, RapidOcrConcurrency.recWorkersForLevel(4, cpuCores = 4))
+
+        assertEquals(1, RapidOcrConcurrency.pipelineSlotsForLevel(1))
+        assertEquals(2, RapidOcrConcurrency.pipelineSlotsForLevel(2))
+        assertEquals(2, RapidOcrConcurrency.pipelineSlotsForLevel(4))
+    }
+
+    @Test
     fun `parallel page results wait for gaps and flush in page order`() {
         val accumulator = OrderedPageAccumulator(firstPage = 2, prefix = "[[PG:1]]\nold\n")
 

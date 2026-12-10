@@ -12,11 +12,13 @@ DbNet::~DbNet() {
 }
 
 void DbNet::setNumThread(int numOfThread) {
-    numThread = numOfThread;
+    numThread = (std::max)(1, numOfThread);
+    sessionOptions = Ort::SessionOptions();
     sessionOptions.SetIntraOpNumThreads(numThread);
     sessionOptions.SetInterOpNumThreads(1);
     sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
     sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_EXTENDED);
+    xnnpackEnabled = false;
 }
 
 void DbNet::initModel(AAssetManager *mgr, const std::string &name) {
@@ -100,6 +102,7 @@ std::vector<TextBox> findRsBoxes(const cv::Mat &predMat, const cv::Mat &dilateMa
 std::vector<TextBox>
 DbNet::getTextBoxes(cv::Mat &src, ScaleParam &s, float boxScoreThresh, float boxThresh,
                     float unClipRatio) {
+    std::lock_guard<std::mutex> lock(runMutex);
     cv::Mat srcResize;
     resize(src, srcResize, cv::Size(s.dstWidth, s.dstHeight));
     std::vector<float> inputTensorValues = substractMeanNormalize(srcResize, meanValues,

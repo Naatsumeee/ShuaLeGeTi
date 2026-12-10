@@ -1,6 +1,7 @@
 #ifndef __OCR_DBNET_H__
 #define __OCR_DBNET_H__
 
+#include <mutex>
 #include "OcrStruct.h"
 #include "onnxruntime/core/session/onnxruntime_cxx_api.h"
 #include <opencv2/core.hpp>
@@ -16,6 +17,10 @@ public:
 
     void setNumThread(int numOfThread);
 
+    bool isXnnpackEnabled() const { return xnnpackEnabled; }
+
+    int getNumThread() const { return numThread; }
+
     void initModel(AAssetManager *mgr, const std::string &name);
 
     std::vector<TextBox> getTextBoxes(cv::Mat &src, ScaleParam &s, float boxScoreThresh,
@@ -27,6 +32,8 @@ private:
     Ort::Env ortEnv = Ort::Env(ORT_LOGGING_LEVEL_ERROR, "DbNet");
     Ort::SessionOptions sessionOptions = Ort::SessionOptions();
     int numThread = 0;
+    bool xnnpackEnabled = false;
+    std::mutex runMutex;
 
     std::vector<Ort::AllocatedStringPtr> inputNamesPtr;
     std::vector<Ort::AllocatedStringPtr> outputNamesPtr;

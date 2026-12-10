@@ -15,10 +15,13 @@ AngleNet::~AngleNet() {
 
 void AngleNet::setNumThread(int numOfThread) {
     numThread = (std::max)(1, numOfThread);
-    sessionOptions.SetIntraOpNumThreads(1);
+    sessionOptions = Ort::SessionOptions();
     sessionOptions.SetInterOpNumThreads(1);
     sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
     sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_EXTENDED);
+    int angleThreads = (std::min)(2, numThread);
+    xnnpackEnabled = tryAppendXnnpack(sessionOptions, angleThreads);
+    sessionOptions.SetIntraOpNumThreads(xnnpackEnabled ? 1 : angleThreads);
 }
 
 void AngleNet::initModel(AAssetManager *mgr, const std::string &name) {
@@ -86,38 +89,17 @@ Angle AngleNet::getAngle(const cv::Mat &src) const {
 
 std::vector<Angle> AngleNet::getAngles(std::vector<cv::Mat> &partImgs,
                                        bool doAngle, bool mostAngle) {
+    std::lock_guard<std::mutex> lock(runMutex);
     int size = static_cast<int>(partImgs.size());
     std::vector<Angle> angles(size);
     if (doAngle) {
-        if (numThread <= 1 || size <= 1) {
-            for (int i = 0; i < size; ++i) {
-                double startAngle = getCurrentTime();
-                auto angleImg = adjustTargetImg(partImgs[i], dstWidth, dstHeight);
-                Angle angle = getAngle(angleImg);
-                double endAngle = getCurrentTime();
-                angle.time = endAngle - startAngle;
-                angles[i] = angle;
-            }
-        } else {
-            const int workerCount = (std::min)(numThread, size);
-            std::atomic<int> nextIdx{0};
-            std::vector<std::thread> workers;
-            workers.reserve(workerCount);
-            for (int w = 0; w < workerCount; ++w) {
-                workers.emplace_back([&]() {
-                    while (true) {
-                        int i = nextIdx.fetch_add(1, std::memory_order_relaxed);
-                        if (i >= size) break;
-                        double startAngle = getCurrentTime();
-                        auto angleImg = adjustTargetImg(partImgs[i], dstWidth, dstHeight);
-                        Angle angle = getAngle(angleImg);
-                        double endAngle = getCurrentTime();
-                        angle.time = endAngle - startAngle;
-                        angles[i] = angle;
-                    }
-                });
-            }
-            for (auto &t : workers) t.join();
+        for (int i = 0; i < size; ++i) {
+            double startAngle = getCurrentTime();
+            auto angleImg = adjustTargetImg(partImgs[i], dstWidth, dstHeight);
+            Angle angle = getAngle(angleImg);
+            double endAngle = getCurrentTime();
+            angle.time = endAngle - startAngle;
+            angles[i] = angle;
         }
     } else {
         for (int i = 0; i < size; ++i) {

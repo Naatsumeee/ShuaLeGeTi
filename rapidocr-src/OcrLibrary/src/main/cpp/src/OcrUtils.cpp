@@ -1,4 +1,6 @@
 #include <opencv2/imgproc.hpp>
+#include <string>
+#include <unordered_map>
 #include "OcrUtils.h"
 #include "clipper.hpp"
 
@@ -489,4 +491,22 @@ jstring newJStringUtf8(JNIEnv *env, const std::string &utf8) {
     }
 
     return env->NewString(utf16.data(), (jsize) utf16.size());
+}
+
+bool tryAppendXnnpack(Ort::SessionOptions &options, int xnnThreads) {
+    try {
+        int threads = (std::max)(1, xnnThreads);
+        options.AddConfigEntry("session.intra_op.allow_spinning", "0");
+        options.AppendExecutionProvider(
+                "XNNPACK",
+                {{"intra_op_num_threads", std::to_string(threads)}}
+        );
+        return true;
+    } catch (const std::exception &e) {
+        LOGW("XNNPACK EP unavailable, falling back to CPU EP: %s", e.what());
+        return false;
+    } catch (...) {
+        LOGW("XNNPACK EP unavailable, falling back to CPU EP");
+        return false;
+    }
 }

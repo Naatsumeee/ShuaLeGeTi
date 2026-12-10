@@ -235,8 +235,8 @@ class DocumentIngestor(
                 onProgress(
                     IngestProgress(
                         "ocr", 0, total,
-                        if (ocrEngine.concurrency > 1) {
-                            "RapidOCR 已启动 ${ocrEngine.concurrency} 路并行识别"
+                        if (ocrEngine.displayLanes > 1) {
+                            "RapidOCR 已启动 ${ocrEngine.displayLanes} 路并行识别"
                         } else {
                             "准备识别扫描页"
                         }
@@ -346,8 +346,8 @@ class DocumentIngestor(
                             "ocr",
                             (flushed - startPage + 1).coerceAtLeast(1),
                             total,
-                            if (lanes > 1) {
-                                "RapidOCR 已完成 ${flushed - startPage + 1}/$total 页（$lanes 路）"
+                            if (ocrEngine.displayLanes > 1) {
+                                "RapidOCR 已完成 ${flushed - startPage + 1}/$total 页（${ocrEngine.displayLanes} 路）"
                             } else {
                                 "OCR 第 $flushed/$total 页"
                             }
@@ -368,7 +368,7 @@ class DocumentIngestor(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (t: Throwable) {
-                            val hint = if (lanes > 1) {
+                            val hint = if (ocrEngine.displayLanes > 1) {
                                 "RapidOCR 并行识别失败，请到设置把 OCR 并发调回 1 路后重试"
                             } else {
                                 "OCR 识别失败"
@@ -429,7 +429,7 @@ class DocumentIngestor(
             onProgress(
                 IngestProgress(
                     "ocr", 0, total,
-                    if (ocrEngine.concurrency > 1) "正在并行识别 ${pendingPages.size} 张图片…" else "准备识别 ${pendingPages.size} 张图片"
+                    if (ocrEngine.displayLanes > 1) "正在并行识别 ${pendingPages.size} 张图片…" else "准备识别 ${pendingPages.size} 张图片"
                 )
             )
             coroutineScope {

@@ -1,6 +1,7 @@
 #ifndef __OCR_ANGLENET_H__
 #define __OCR_ANGLENET_H__
 
+#include <mutex>
 #include "OcrStruct.h"
 #include "onnxruntime/core/session/onnxruntime_cxx_api.h"
 #include <opencv2/core.hpp>
@@ -15,6 +16,8 @@ public:
 
     void setNumThread(int numOfThread);
 
+    bool isXnnpackEnabled() const { return xnnpackEnabled; }
+
     void initModel(AAssetManager *mgr, const std::string &name);
 
     std::vector<Angle> getAngles(std::vector<cv::Mat> &partImgs, bool doAngle, bool mostAngle);
@@ -25,6 +28,8 @@ private:
     Ort::Env ortEnv = Ort::Env(ORT_LOGGING_LEVEL_ERROR, "AngleNet");
     Ort::SessionOptions sessionOptions = Ort::SessionOptions();
     int numThread = 0;
+    bool xnnpackEnabled = false;
+    std::mutex runMutex;
 
     std::vector<Ort::AllocatedStringPtr> inputNamesPtr;
     std::vector<Ort::AllocatedStringPtr> outputNamesPtr;

@@ -1,6 +1,8 @@
 #ifndef __OCR_CRNNNET_H__
 #define __OCR_CRNNNET_H__
 
+#include <mutex>
+#include <vector>
 #include "OcrStruct.h"
 #include "onnxruntime/core/session/onnxruntime_cxx_api.h"
 #include <opencv2/core.hpp>
@@ -23,12 +25,15 @@ public:
 
     int getNumThread() const { return numThread; }
 
+    bool isXnnpackEnabled() const { return xnnpackEnabled; }
+
 private:
-    // 必须显式初始化为 nullptr：旧代码留空、构造函数又是空的，if (session != nullptr) delete session; 读到的是随机值，首次 init 就 SIGSEGV（CrnnNet::initModel 崩过）。
     Ort::Session *session = nullptr;
+    std::mutex poolMutex;
     Ort::Env ortEnv = Ort::Env(ORT_LOGGING_LEVEL_ERROR, "CrnnNet");
     Ort::SessionOptions sessionOptions = Ort::SessionOptions();
     int numThread = 0;
+    bool xnnpackEnabled = false;
 
     std::vector<Ort::AllocatedStringPtr> inputNamesPtr;
     std::vector<Ort::AllocatedStringPtr> outputNamesPtr;
@@ -43,7 +48,7 @@ private:
 
     TextLine scoreToTextLine(const float *outputData, size_t dataSize, int h, int w) const;
 
-    TextLine getTextLine(const cv::Mat &src) const;
+    TextLine getTextLine(const cv::Mat &src, Ort::Session *sess) const;
 };
 
 

@@ -5,7 +5,11 @@ import android.content.res.AssetManager
 import android.graphics.Bitmap
 import java.io.Closeable
 
-class OcrEngine(context: Context, threads: Int = DEFAULT_THREADS) : Closeable {
+class OcrEngine(
+    context: Context,
+    threads: Int = DEFAULT_THREADS,
+    recWorkers: Int = threads
+) : Closeable {
     companion object {
         const val DEFAULT_THREADS: Int = 4
 
@@ -27,7 +31,9 @@ class OcrEngine(context: Context, threads: Int = DEFAULT_THREADS) : Closeable {
     init {
         System.loadLibrary("RapidOcr")
         handle = nativeCreate(
-            context.assets, threads.coerceAtLeast(1),
+            context.assets,
+            threads.coerceAtLeast(1),
+            recWorkers.coerceAtLeast(1),
             DET_MODEL,
             CLS_MODEL,
             REC_MODEL,
@@ -63,7 +69,7 @@ class OcrEngine(context: Context, threads: Int = DEFAULT_THREADS) : Closeable {
 
     private external fun nativeCreate(
         assetManager: AssetManager,
-        numThread: Int, detName: String,
+        numThread: Int, recWorkers: Int, detName: String,
         clsName: String, recName: String, keysName: String
     ): Long
 

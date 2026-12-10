@@ -7,6 +7,7 @@
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeCreate(JNIEnv *env, jobject thiz,
                                                        jobject assetManager, jint numThread,
+                                                       jint recWorkers,
                                                        jstring detName, jstring clsName,
                                                        jstring recName, jstring keysName) {
     std::string modelDetName = jstringTostring(env, detName);
@@ -15,7 +16,7 @@ Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeCreate(JNIEnv *env, jobject thiz
     std::string modelKeysName = jstringTostring(env, keysName);
     auto *engine = new OcrLite();
     engine->init(env, assetManager, numThread, modelDetName, modelClsName, modelRecName,
-                 modelKeysName);
+                 modelKeysName, recWorkers);
     return reinterpret_cast<jlong>(engine);
 }
 

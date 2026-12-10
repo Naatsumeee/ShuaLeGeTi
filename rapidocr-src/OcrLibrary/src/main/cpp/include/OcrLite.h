@@ -15,7 +15,8 @@ public:
     ~OcrLite();
 
     void init(JNIEnv *jniEnv, jobject assetManager, int numOfThread, std::string detName,
-              std::string clsName, std::string recName, std::string keysName);
+              std::string clsName, std::string recName, std::string keysName,
+              int recWorkers = -1);
 
     //void initLogger(bool isDebug);
 

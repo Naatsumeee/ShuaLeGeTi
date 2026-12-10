@@ -94,6 +94,8 @@ std::vector<Ort::AllocatedStringPtr> getOutputNames(Ort::Session *session);
 
 void *getModelDataFromAssets(AAssetManager *mgr, const char *modelName, int &size);
 
+bool tryAppendXnnpack(Ort::SessionOptions &options, int xnnThreads);
+
 std::string jstringTostring(JNIEnv *env, jstring input);
 
 /**

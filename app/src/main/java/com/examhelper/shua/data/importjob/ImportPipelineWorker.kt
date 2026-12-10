@@ -259,7 +259,7 @@ class ImportPipelineWorker(
                             rapidOcrConcurrency
                         )
                     }
-                    val guardStarted = ocrEngine != "mlkit" && ocr.concurrency > 1
+                    val guardStarted = ocrEngine != "mlkit" && ocr.displayLanes > 1
                     var ocrSucceeded = false
                     if (guardStarted) {
                         com.examhelper.shua.data.ocr.RapidOcrRuntimeGuard
