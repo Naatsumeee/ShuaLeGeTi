@@ -186,6 +186,7 @@ GH_TOKEN=$TOKEN gh release list                    # GitHub API 操作
 9. 用 `scripts/generate-update-json.ps1` 写入刚构建 APK 的实际 `versionName/versionCode/SHA256`、GitHub/Gitee 下载地址与三段式摘要；提交 `update.json` 到 `main` 并推送。
 10. 用 `scripts/sync-gitee-manifest.ps1` 把同一 `update.json` 同步到 Gitee 小仓库 `master`，确保 Gitee Raw、jsDelivr、GitHub Raw 三源一致。
 11. 端到端复核：GitHub/Gitee 资产可下载且 SHA256 与 `update.json` 一致；GitHub Release `draft=false` 且 latest 指向新版本；Gitee/GitHub raw manifest 必须返回新 `versionCode`。jsDelivr `@main` 可能短时命中旧边缘缓存，应 purge 并用提交哈希确认源文件，Gitee 是 App 首选源。
+12. 同步更新官网介绍页（独立本地目录 `E:\Projects\Naatsumeee.top`、私有仓库 `Naatsumeee/Naatsumeee.top`，已绑定 Cloudflare Pages `naatsumeee-top` 自动部署）：更新 `assets/main.js` 中 `CONFIG.version`、`gitee`/`github` 下载链接（及网盘链接），同步 `index.html` 的版本号、包体积、`#shaCode`（SHA-256）及新版本亮点文案；提交并 `git push origin main` 触发自动部署，确认线上页面（`naatsumeee.top` / `naatsumeee-top.pages.dev`）下载链接与校验值已刷新。
 
 > `update.json` 的 SHA 只有在 APK 构建后才能确定，因此通常会在 tag 后多一个“清单收尾”提交。tag/Release 仍固定在实际构建的那个 merge commit；清单提交只发布元数据，不重新构建 APK。
 
