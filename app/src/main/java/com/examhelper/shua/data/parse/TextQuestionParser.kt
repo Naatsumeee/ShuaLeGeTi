@@ -138,20 +138,69 @@ object TextQuestionParser {
     }
 
     private val questionStartRegex = Regex("""^\s*\(?\s*(\d{1,4})\s*\)?\s*[、.．,，:：)）]\s*(.*)$""")
-    private val optionRegex = Regex("""^\s*[(（]?\s*([A-Ea-e])\s*[)）、.．,，:：]?\s+(.*)$""")
-    private val optionTightRegex = Regex("""^\s*[(（]?\s*([A-Ea-e])\s*[)）、.．,，:：]\s*(.*)$""")
-    private val answerRegex = Regex("""^\s*[\[【(（]?\s*(?:参考)?答案\s*[\]】)）]?\s*[:：is]?\s*(.*)$""")
+    private val leadingTypeTagRegex = Regex(
+        """^\s*[\[【(（]\s*(单项选择题|多项选择题|单选题|多选题|判断题|是非题|填空题|名词解释|简答题|论述题|单选|多选|判断|是非|填空|简答|论述|问答|A[1-4]型?题?|B[12]型?题?|X型?题?)\s*[\]】)）]\s*(.*)$"""
+    )
+    private val parenQuestionStartRegex = Regex("""^\s*[（(【\[]\s*(\d{1,4})\s*[）)\]】]\s*[、.．,，:：)）]?\s*(.*)$""")
+    private val diQuestionStartRegex = Regex("""^\s*第\s*(\d{1,4})\s*题\s*[、.．,，:：]?\s*(.*)$""")
+
+    private data class QuestionStartMatch(
+        val number: Int,
+        val rest: String,
+        val isParenStyle: Boolean,
+        val typeTag: String? = null
+    )
+
+    private fun matchQuestionStart(line: String): QuestionStartMatch? {
+        var restLine = line
+        var tag: String? = null
+        leadingTypeTagRegex.find(restLine)?.let { tm ->
+            tag = tm.groupValues[1]
+            restLine = tm.groupValues[2]
+        }
+        val m1 = questionStartRegex.find(restLine)
+        if (m1 != null) {
+            val no = m1.groupValues[1].toIntOrNull() ?: return null
+            val rest = m1.groupValues[2]
+            if (isLikelyNotQuestion(m1.groupValues[1], rest)) return null
+            val paren = restLine.trimStart().startsWith("(") || restLine.trimStart().startsWith("（")
+            return QuestionStartMatch(no, rest, isParenStyle = paren, typeTag = tag)
+        }
+        val m2 = parenQuestionStartRegex.find(restLine)
+        if (m2 != null) {
+            val no = m2.groupValues[1].toIntOrNull() ?: return null
+            val rest = m2.groupValues[2]
+            if (rest.isBlank() || isLikelyNotQuestion(m2.groupValues[1], rest)) return null
+            val isRoundParen = restLine.trimStart().let { it.startsWith("(") || it.startsWith("（") }
+            return QuestionStartMatch(no, rest, isParenStyle = isRoundParen, typeTag = tag)
+        }
+        val m3 = diQuestionStartRegex.find(restLine)
+        if (m3 != null) {
+            val no = m3.groupValues[1].toIntOrNull() ?: return null
+            val rest = m3.groupValues[2]
+            if (rest.isBlank() || isLikelyNotQuestion(m3.groupValues[1], rest)) return null
+            return QuestionStartMatch(no, rest, isParenStyle = false, typeTag = tag)
+        }
+        return null
+    }
+
+    private val optionRegex = Regex("""^\s*[(（]?\s*([A-Ha-h])\s*[)）、.．,，:：]?\s+(.*)$""")
+    private val optionTightRegex = Regex("""^\s*[(（]?\s*([A-Ha-h])\s*[)）、.．,，:：]\s*(.*)$""")
+    private val inlineOptionSepRegex = Regex("""(?:[\s\u3000;；,，。]+)[(（]?\s*([A-Ha-h])\s*[)）、.．:：]\s*""")
+    private val answerRegex = Regex("""^\s*[\[【(（]?\s*(?:参考|正确|标准|本题)?答案\s*[\]】)）]?\s*[:：is]?\s*(.*)$""")
     private val analysisRegex = Regex(
-        """^\s*[\[【(（]?\s*(?:参考|答案|试题|题目)?\s*解析\s*[\]】)）]?\s*[:：]?\s*(.*)$"""
+        """^\s*[\[【(（]?\s*(?:(?:参考|答案|试题|题目)?\s*解析|详解|解题思路|思路|考点|分析|点评|提示)\s*[\]】)）]?\s*[:：]?\s*(.*)$"""
     )
     private val sectionRegex = Regex("""^\s*(?:第?\s*[一二三四五六七八九十百]+\s*部分|[\(（]\s*[一二三四五六七八九十]+\s*[\)）]).*$|^\s*[一二三四五六七八九十]+\s*[、.．]\s*\S{0,20}$""")
-    private val trailingColonAnswerRegex = Regex("""[:：]\s*[(（]?\s*([A-Ea-e])\s*[)）]?\s*$""")
-    private val sharedStemHintRegex = Regex("""共用题干|共同题干|共用材料|以下材料""")
-    private val sharedOptionsHintRegex = Regex("""共用备选答案|共用选项|备选答案""")
+    private val bracketTypeHeadingRegex = Regex("""^\s*[\[【［]\s*([^】\]］]{1,16})\s*[\]】］]\s*[：:]?\s*$""")
+    private val trailingColonAnswerRegex = Regex("""[:：]\s*[(（]?\s*([A-Ha-h]{1,8})\s*[)）]?\s*$""")
+    private val sharedStemHintRegex = Regex("""共用题干|共同题干|共用材料|共用病例|共用案例|以下材料|根据以下(?:病例|案例|材料|资料)|以下(?:病例|案例|资料)""")
+    private val sharedOptionsHintRegex = Regex("""共用备选答案|共用选项|备选答案|共用答案|备选选项""")
     /** 「(21~25题共用备选答案)」「第1-5题共用备选答案」「（21～25）」里的题号区间 */
     private val sharedRangeRegex = Regex("""(?:第)?\s*(\d{1,4})\s*[~～\-－—至到]\s*(\d{1,4})\s*(?:题)?""")
     private val caseStartRegex = Regex("""^(患者|某男|某女|某患|男[，,].{0,3}\d|女[，,].{0,3}\d|病历|病例|一[名位].{0,6}(岁|男|女))""")
     private val pageMarkerRegex = Regex("""^\[\[PG:(\d+)\]\]$""")
+    private val explicitMultiHintRegex = Regex("""[\[【(（]\s*多项?选择?题?\s*[\]】)）]""")
 
     /**
      * 非题目小节的标题：「学习目标 / 本章要求 / 教学要求 / 重点难点」。
@@ -166,7 +215,7 @@ object TextQuestionParser {
      * 允许为空——为空时把「第X章」暂存为 pending，等下一行标题本体来了再拼起来。
      */
     private val chapterHeadingRegex =
-        Regex("""^\s*第\s*([一二三四五六七八九十百零\d]{1,4})\s*([章节篇卷])\s*[、.．:：]?\s*(.*)$""")
+        Regex("""^\s*第\s*([一二三四五六七八九十百零\d]{1,4})\s*(单元|[章节篇卷讲])\s*[、.．:：]?\s*(.*)$""")
     /** Markdown 标题行 `# xxx` ~ `###### xxx` 当作章节标题；组1=井号、组2=标题（井号后必须有空白，避免误吃题干） */
     private val headingRegex = Regex("""^\s{0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$""")
 
@@ -251,7 +300,7 @@ object TextQuestionParser {
      * 整个输入的首尾，结果一个章标题都找不到，切段形同失效。
      */
     private val chapterHeadingMultilineRegex = Regex(
-        """(?m)^[ \t]*第\s*([一二三四五六七八九十百零\d]{1,4})\s*([章节篇卷])\s*[、.．:：]?\s*(.*)$"""
+        """(?m)^[ \t]*第\s*([一二三四五六七八九十百零\d]{1,4})\s*(?:单元|[章节篇卷讲])\s*[、.．:：]?\s*(.*)$"""
     )
 
     private fun splitIntoChapterSegments(text: String): List<Pair<String?, String>> {
@@ -338,7 +387,8 @@ object TextQuestionParser {
             // 实测坑：答案区里「（一）名词解释」紧跟在上一个题型后面时，会误继承
             // 前一题的 sharedOptions（「分子病」挂了 5 个共用选项），于是被当成选择题，
             // 按题号 1 从字母池取到 D，把名词解释的正文答案覆盖掉了。
-            val proseWins = proseHit != null && q.options.isEmpty()
+            val proseWins = proseHit != null && q.options.isEmpty() &&
+                (q.sharedOptions.isEmpty() || q.sectionType == QuestionType.TERM || q.sectionType == QuestionType.SHORT_ANSWER)
             if (proseWins) {
                 q.answer = proseHit
                 return@forEach
@@ -455,8 +505,11 @@ object TextQuestionParser {
         // 既不会丢掉上层信息，也不会把整份文档的题都塞进同一个叫「单选」的章里。
         val headingStack = mutableMapOf<Int, String>()
         var appendingTo = 0 // 0=stem 1=analysis 2=option-last 3=sharedStem 4=sharedOptions
+        var inAnalysisSubList = false
 
         var sharedStemBuf = StringBuilder()
+        var sharedStemNoFrom: Int? = null
+        var sharedStemNoTo: Int? = null
         var sharedOptionsBuf = mutableListOf<QuestionOption>()
         // 「(21~25题共用备选答案)」给出的题号范围。**必须用它封住 sharedOptions 的作用域**：
         // 旧实现只设置不清空，于是同一章后面所有题（包括简答题）都挂上这 5 个备选答案，
@@ -479,6 +532,7 @@ object TextQuestionParser {
                 if (q.stem.isNotBlank()) questions += q
             }
             current = null
+            inAnalysisSubList = false
         }
 
         for (rawLine in text.lines()) {
@@ -515,7 +569,14 @@ object TextQuestionParser {
                 // 也不能把「## 单项选择题」当成章节名落库。
                 currentSection = chain.lastOrNull { !HeadingClassifier.isPureTypeHeading(it) }
                     ?.let { HeadingClassifier.cleanChapter(it) }
+                currentSectionType = sectionTypeFromHeading(chain.lastOrNull().orEmpty())
                 currentSectionSubtype = subtypeFromHeading(chain.lastOrNull().orEmpty())
+                sharedStemBuf = StringBuilder()
+                sharedStemNoFrom = null
+                sharedStemNoTo = null
+                sharedOptionsBuf = mutableListOf()
+                sharedNoFrom = null
+                sharedNoTo = null
                 appendingTo = 0
                 continue
             }
@@ -528,6 +589,12 @@ object TextQuestionParser {
                 headingStack.clear()
                 currentSectionType = null
                 currentSectionSubtype = null
+                sharedStemBuf = StringBuilder()
+                sharedStemNoFrom = null
+                sharedStemNoTo = null
+                sharedOptionsBuf = mutableListOf()
+                sharedNoFrom = null
+                sharedNoTo = null
                 skipObjectiveSection = false
                 val no = chm.groupValues[1]
                 val unit = chm.groupValues[2]
@@ -604,20 +671,39 @@ object TextQuestionParser {
                 // 旧实现在「全文没有第X章」时会退而拿它当章节，结果题库里真的出现了
                 // 名为「（一）名词解释」的章节（用户反复报的那个 bug）。题型分组是章内
                 // 的段，不是章；宁可不分章，也不要给用户一个假章节。
-                currentSectionType = when {
-                    label.contains("名词解释") || line.contains("名词解释") -> QuestionType.TERM
-                    label.contains("简答") || label.contains("问答") || label.contains("论述") -> QuestionType.SHORT_ANSWER
-                    label.contains("填空") -> QuestionType.FILL
-                    label.contains("判断") -> QuestionType.JUDGE
-                    label.contains("多选") -> QuestionType.MULTIPLE
-                    label.contains("单选") -> QuestionType.SINGLE
-                    else -> null
-                }
+                currentSectionType = sectionTypeFromHeading(label) ?: sectionTypeFromHeading(line)
                 currentSectionSubtype = subtypeFromHeading(line)
                 val typeHeading = HeadingClassifier.isPureTypeHeading(label) ||
                     HeadingClassifier.isPureTypeHeading(line)
                 if (!typeHeading && (currentSection.isNullOrBlank() || !hasChapterHeading)) {
                     HeadingClassifier.cleanChapter(label)?.let { currentSection = it }
+                }
+                if (currentSectionSubtype != "A3" && currentSectionSubtype != "B1" && currentSectionSubtype != "B2") {
+                    sharedStemBuf = StringBuilder()
+                    sharedStemNoFrom = null
+                    sharedStemNoTo = null
+                    sharedOptionsBuf = mutableListOf()
+                    sharedNoFrom = null
+                    sharedNoTo = null
+                }
+                appendingTo = 0
+                continue
+            }
+
+            // 独立一行的方括号题型标签：【A1型题】、【X型题】、【多选题】、【判断题】等
+            val btm = bracketTypeHeadingRegex.find(line)
+            if (btm != null && HeadingClassifier.isTypeHeading(btm.groupValues[1])) {
+                flush()
+                val tag = btm.groupValues[1].trim()
+                currentSectionType = sectionTypeFromHeading(tag) ?: currentSectionType
+                currentSectionSubtype = subtypeFromHeading(tag)
+                if (currentSectionSubtype != "A3" && currentSectionSubtype != "B1" && currentSectionSubtype != "B2") {
+                    sharedStemBuf = StringBuilder()
+                    sharedStemNoFrom = null
+                    sharedStemNoTo = null
+                    sharedOptionsBuf = mutableListOf()
+                    sharedNoFrom = null
+                    sharedNoTo = null
                 }
                 appendingTo = 0
                 continue
@@ -634,6 +720,9 @@ object TextQuestionParser {
             if (sharedStemHintRegex.containsMatchIn(line)) {
                 flush()
                 sharedStemBuf = StringBuilder()
+                val range = sharedRangeRegex.find(line)
+                sharedStemNoFrom = range?.groupValues?.get(1)?.toIntOrNull()
+                sharedStemNoTo = range?.groupValues?.get(2)?.toIntOrNull()
                 sharedOptionsBuf = mutableListOf()
                 sharedNoFrom = null
                 sharedNoTo = null
@@ -643,6 +732,8 @@ object TextQuestionParser {
             if (sharedOptionsHintRegex.containsMatchIn(line)) {
                 flush()
                 sharedStemBuf = StringBuilder()
+                sharedStemNoFrom = null
+                sharedStemNoTo = null
                 sharedOptionsBuf = mutableListOf()
                 // 记下共用区间，超界的题就不再继承这组备选答案
                 val range = sharedRangeRegex.find(line)
@@ -652,28 +743,43 @@ object TextQuestionParser {
                 continue
             }
 
-            val qm = questionStartRegex.find(line)
-            if (qm != null && !isLikelyNotQuestion(qm)) {
+            val qm = matchQuestionStart(line)
+            val isAnalysisSubItem = qm != null && qm.isParenStyle && appendingTo == 1 && (
+                qm.number == 1 ||
+                    inAnalysisSubList ||
+                    (current?.sourceNumber != null && qm.number <= current!!.sourceNumber!!)
+                )
+            if (isAnalysisSubItem) {
+                inAnalysisSubList = true
+            }
+            if (qm != null && !isAnalysisSubItem) {
                 flush()
-                val no = qm.groupValues[1].toIntOrNull()
+                val no = qm.number
+                val tagType = qm.typeTag?.let { sectionTypeFromHeading(it) }
+                val tagSubtype = qm.typeTag?.let { subtypeFromHeading(it) }
+                val effectiveSectionType = tagType ?: currentSectionType
+                val effectiveSubtype = tagSubtype ?: currentSectionSubtype
                 // 共用备选答案只对「(21~25题共用备选答案)」声明的区间生效。
                 // 没写区间时退化成「一直有效到下一个共用块」，兼容旧行为。
                 val inSharedScope = sharedOptionsBuf.isNotEmpty() && when {
                     sharedNoFrom == null || sharedNoTo == null -> true
-                    no == null -> true
                     else -> no in sharedNoFrom!!..sharedNoTo!!
+                }
+                val inSharedStemScope = sharedStemBuf.isNotBlank() && when {
+                    sharedStemNoFrom == null || sharedStemNoTo == null -> true
+                    else -> no in sharedStemNoFrom!!..sharedStemNoTo!!
                 }
                 current = ParsedQuestion(
                     chapter = currentSection,
-                    type = currentSectionType ?: QuestionType.SINGLE,
-                    subtype = currentSectionSubtype
+                    type = effectiveSectionType ?: QuestionType.SINGLE,
+                    subtype = effectiveSubtype
                 ).apply {
-                    sectionType = currentSectionType
-                    stem = qm.groupValues[2].trim()
+                    sectionType = effectiveSectionType
+                    stem = qm.rest.trim()
                     // 记下原题号：stem 里的题号已被剥掉，但章末答案表按题号索引
                     sourceNumber = no
                     sourcePage = currentPage
-                    if (sharedStemBuf.isNotBlank()) sharedStem = sharedStemBuf.toString().trim()
+                    if (inSharedStemScope) sharedStem = sharedStemBuf.toString().trim()
                     if (inSharedScope) sharedOptions.addAll(sharedOptionsBuf)
                 }
                 if (!inSharedScope) {
@@ -681,6 +787,11 @@ object TextQuestionParser {
                     sharedOptionsBuf = mutableListOf()
                     sharedNoFrom = null
                     sharedNoTo = null
+                }
+                if (!inSharedStemScope && sharedStemBuf.isNotBlank()) {
+                    sharedStemBuf = StringBuilder()
+                    sharedStemNoFrom = null
+                    sharedStemNoTo = null
                 }
                 appendingTo = 0
                 continue
@@ -692,12 +803,17 @@ object TextQuestionParser {
                 when (appendingTo) {
                     3 -> sharedStemBuf.appendLine(line)
                     4 -> {
-                        val om = optionTightRegex.find(line) ?: optionRegex.find(line)
-                        if (om != null && om.groupValues[2].isNotBlank()) {
-                            sharedOptionsBuf += QuestionOption(om.groupValues[1].uppercase(), om.groupValues[2].trim())
-                        } else if (sharedOptionsBuf.isNotEmpty()) {
-                            val last = sharedOptionsBuf.removeAt(sharedOptionsBuf.lastIndex)
-                            sharedOptionsBuf += last.copy(text = last.text + line)
+                        val inlineOpts = splitInlineOptions(line)
+                        if (inlineOpts.size >= 2) {
+                            sharedOptionsBuf.addAll(inlineOpts)
+                        } else {
+                            val om = optionTightRegex.find(line) ?: optionRegex.find(line)
+                            if (om != null && om.groupValues[2].isNotBlank()) {
+                                sharedOptionsBuf += QuestionOption(om.groupValues[1].uppercase(), om.groupValues[2].trim())
+                            } else if (sharedOptionsBuf.isNotEmpty()) {
+                                val last = sharedOptionsBuf.removeAt(sharedOptionsBuf.lastIndex)
+                                sharedOptionsBuf += last.copy(text = appendContinuation(last.text, line))
+                            }
                         }
                     }
                 }
@@ -706,25 +822,32 @@ object TextQuestionParser {
 
             // 「D. 选项正文　参考答案：A」——答案和选项在同一行。必须先于选项
             // 正则处理，否则整行会被当成 D 的正文，答案永远丢掉。
-            // 注意：D. 开头的行必须以当前选项字母为前缀，避免把「答案解析：」
-            // 开头的解析正文误判成答案。
+            // OfflineAnswerExtractor 已会过滤「答案解析：因为乙正确」，此处不再用 contains("答案解析") 误杀「答案解析：B，因为…」。
             val inlineAnswer = OfflineAnswerExtractor.find(line)
-                ?.takeIf { it.answer.isNotBlank() && !line.contains("答案解析") }
+                ?.takeIf { it.answer.isNotBlank() }
             if (inlineAnswer != null && q.answer == null) {
                 val before = inlineAnswer.before.trim()
-                val omBefore = optionTightRegex.find(before) ?: optionRegex.find(before)
-                if (omBefore != null && before.isNotEmpty()) {
-                    val optText = omBefore.groupValues[2].trim()
-                    if (optText.isNotBlank()) {
-                        q.options += QuestionOption(omBefore.groupValues[1].uppercase(), optText)
-                        appendingTo = 2
+                val inlineBeforeOpts = splitInlineOptions(before)
+                if (inlineBeforeOpts.size >= 2) {
+                    appendParsedOptions(q.options, inlineBeforeOpts) { tickAns ->
+                        q.answer = mergeTickAnswer(q.answer, tickAns)
                     }
-                } else if (before.isNotEmpty()) {
-                    q.stem = if (q.stem.isBlank()) before else q.stem + "\n" + before
+                    appendingTo = 2
+                } else {
+                    val omBefore = optionTightRegex.find(before) ?: optionRegex.find(before)
+                    if (omBefore != null && before.isNotEmpty()) {
+                        val optText = omBefore.groupValues[2].trim()
+                        if (optText.isNotBlank()) {
+                            q.options += QuestionOption(omBefore.groupValues[1].uppercase(), optText)
+                            appendingTo = 2
+                        }
+                    } else if (before.isNotEmpty()) {
+                        q.stem = if (q.stem.isBlank()) before else q.stem + "\n" + before
+                    }
                 }
                 q.answer = inlineAnswer.answer
-                val inlineAnalysis = inlineAnswer.analysis
-                    ?: inlineAnswer.after.takeIf { it.isNotBlank() }
+                val inlineAnalysis = (inlineAnswer.analysis
+                    ?: inlineAnswer.after.trimStart('，', ',', '。', '；', ';', '：', ':', ' ').takeIf { it.isNotBlank() })
                 inlineAnalysis?.let { a ->
                     // 答案后还有一句没有「解析」标签：保守地当解析续文，不塞回题干/选项。
                     q.analysis = listOfNotNull(q.analysis?.takeIf { it.isNotBlank() }, a)
@@ -749,24 +872,33 @@ object TextQuestionParser {
                 continue
             }
 
+            val inlineOpts = if (q.stem.isNotBlank()) splitInlineOptions(line) else emptyList()
+            if (inlineOpts.size >= 2) {
+                appendParsedOptions(q.options, inlineOpts) { tickAns ->
+                    q.answer = mergeTickAnswer(q.answer, tickAns)
+                }
+                appendingTo = 2
+                continue
+            }
+
             val om = optionTightRegex.find(line) ?: optionRegex.find(line)
             if (om != null && q.stem.isNotBlank()) {
-                var optText = om.groupValues[2].trim()
-                if (optText.contains("√") || optText.contains("✔") || optText.contains("✓")) {
-                    q.answer = om.groupValues[1].uppercase()
-                    optText = optText.replace(Regex("""[√✔✓]"""), "").trim()
+                appendParsedOptions(
+                    q.options,
+                    listOf(QuestionOption(om.groupValues[1].uppercase(), om.groupValues[2].trim()))
+                ) { tickAns ->
+                    q.answer = mergeTickAnswer(q.answer, tickAns)
                 }
-                q.options += QuestionOption(om.groupValues[1].uppercase(), optText)
                 appendingTo = 2
                 continue
             }
 
             when (appendingTo) {
-                0 -> q.stem = if (q.stem.endsWith("-")) q.stem.dropLast(1) + line else q.stem + line
+                0 -> q.stem = appendContinuation(q.stem, line)
                 1 -> q.analysis = (q.analysis ?: "").let { if (it.isEmpty()) line else it + "\n" + line }
                 2 -> if (q.options.isNotEmpty()) {
                     val last = q.options.removeAt(q.options.lastIndex)
-                    q.options += last.copy(text = last.text + line)
+                    q.options += last.copy(text = appendContinuation(last.text, line))
                 }
                 else -> Unit
             }
@@ -795,7 +927,7 @@ object TextQuestionParser {
 
     /** 从章节名里取出章号（阿拉伯或中文数字）；取不到返回 null */
     private fun chapterNumber(name: String): Int? {
-        val m = Regex("""第\s*([一二三四五六七八九十百零\d]{1,4})\s*[章节篇卷]""").find(name) ?: return null
+        val m = Regex("""第\s*([一二三四五六七八九十百零\d]{1,4})\s*(?:单元|[章节篇卷讲])""").find(name) ?: return null
         return parseChineseNumber(m.groupValues[1])
     }
 
@@ -829,11 +961,75 @@ object TextQuestionParser {
     }
 
     /** 避免把 "3.5厘米"、"2023.1" 之类识别为题号 */
-    private fun isLikelyNotQuestion(m: MatchResult): Boolean {
-        val number = m.groupValues[1]
-        val rest = m.groupValues[2]
+    private fun isLikelyNotQuestion(number: String, rest: String): Boolean {
         if (number.length > 4) return true
         return rest.isNotEmpty() && rest[0].isDigit()
+    }
+
+    private val bracketObjectiveAnswerRegex = Regex(
+        """([（(])\s*([A-Ha-h](?:\s*[,，、/\s]?\s*[A-Ha-h]){0,7})\s*([）)])\s*[。．.?!？！:：]?\s*$"""
+    )
+    private val bracketJudgeAnswerRegex = Regex(
+        """([（(])\s*(对|错|正确|错误|√|✔|✓|×|✗|T|F)\s*([）)])\s*[。．.?!？！:：]?\s*$"""
+    )
+    private val medicalPrefixBeforeParenRegex = Regex("""(?:维生素|维他命|亚型|基因|抗原|抗体|[型族链区组级期度])\s*$""")
+
+    internal fun splitInlineOptions(line: String): List<QuestionOption> {
+        val firstMatch = optionTightRegex.find(line) ?: optionRegex.find(line) ?: return emptyList()
+        val firstKey = firstMatch.groupValues[1].uppercase()[0]
+        val contentStart = firstMatch.range.last + 1 - firstMatch.groupValues[2].length
+        val seps = inlineOptionSepRegex.findAll(line, startIndex = contentStart).toList()
+        if (seps.isEmpty()) return emptyList()
+
+        val result = mutableListOf<QuestionOption>()
+        var curKey = firstKey
+        var curTextStart = contentStart
+        for (sep in seps) {
+            val nextKey = sep.groupValues[1].uppercase()[0]
+            if (nextKey <= curKey) continue
+            val segText = line.substring(curTextStart, sep.range.first).trim()
+            if (segText.isEmpty()) return emptyList()
+            result += QuestionOption(curKey.toString(), segText)
+            curKey = nextKey
+            curTextStart = sep.range.last + 1
+        }
+        if (result.isEmpty()) return emptyList()
+        val tailText = line.substring(curTextStart).trim()
+        if (tailText.isEmpty()) return emptyList()
+        result += QuestionOption(curKey.toString(), tailText)
+        return result
+    }
+
+    private fun appendParsedOptions(
+        target: MutableList<QuestionOption>,
+        parsed: List<QuestionOption>,
+        onTickAnswer: (String) -> Unit
+    ) {
+        for (opt in parsed) {
+            var text = opt.text.trim()
+            if (text.contains("√") || text.contains("✔") || text.contains("✓")) {
+                onTickAnswer(opt.key.uppercase())
+                text = text.replace(Regex("""[√✔✓]"""), "").trim()
+            }
+            target += QuestionOption(opt.key.uppercase(), text)
+        }
+    }
+
+    private fun mergeTickAnswer(existing: String?, tick: String): String {
+        val cur = existing.orEmpty().uppercase().filter { it in 'A'..'H' }
+        val t = tick.uppercase().filter { it in 'A'..'H' }
+        return (cur + t).toList().distinct().sorted().joinToString("")
+    }
+
+    private fun appendContinuation(prev: String, next: String): String {
+        if (prev.isEmpty()) return next
+        if (prev.endsWith("-")) return prev.dropLast(1) + next
+        if (prev.trimEnd().endsWith("|") || next.trimStart().startsWith("|")) return prev + "\n" + next
+        val last = prev.last()
+        val first = next.first()
+        val needSpace = (last.isLetterOrDigit() && last.code < 128) &&
+            (first.isLetterOrDigit() && first.code < 128)
+        return if (needSpace) "$prev $next" else prev + next
     }
 
     private fun normalizeQuestion(q: ParsedQuestion) {
@@ -851,6 +1047,42 @@ object TextQuestionParser {
             trailingColonAnswerRegex.find(q.stem)?.let {
                 q.answer = it.groupValues[1].uppercase()
                 q.stem = q.stem.removeSuffix(it.value).trimEnd('：', ':', ' ')
+            }
+        }
+
+        // 题干末尾括号内嵌答案：如 `下列哪项正确（ B ）`、`（AC）`、`（√）`、`（对）`
+        if (q.answer == null) {
+            val allOptKeys = (q.options + q.sharedOptions)
+                .map { it.key.trim().uppercase() }
+                .filter { it.isNotEmpty() }
+                .toSet()
+            if (allOptKeys.isNotEmpty()) {
+                bracketObjectiveAnswerRegex.find(q.stem)?.let { m ->
+                    val prefix = q.stem.substring(0, m.range.first)
+                    val letters = m.groupValues[2].uppercase().filter { it in 'A'..'H' }
+                    val validLetters = letters.isNotEmpty() &&
+                        letters.length == letters.toSet().size &&
+                        letters.all { it.toString() in allOptKeys } &&
+                        !medicalPrefixBeforeParenRegex.containsMatchIn(prefix)
+                    if (validLetters) {
+                        q.answer = letters
+                        val open = m.groupValues[1]
+                        val close = m.groupValues[3]
+                        val suffix = q.stem.substring(m.range.first + open.length + m.groupValues[2].length + close.length)
+                        val blankParen = if (open == "（") "（  ）" else "(  )"
+                        q.stem = prefix + blankParen + suffix
+                    }
+                }
+            } else {
+                bracketJudgeAnswerRegex.find(q.stem)?.let { m ->
+                    val prefix = q.stem.substring(0, m.range.first)
+                    q.answer = m.groupValues[2]
+                    val open = m.groupValues[1]
+                    val close = m.groupValues[3]
+                    val suffix = q.stem.substring(m.range.first + open.length + m.groupValues[2].length + close.length)
+                    val blankParen = if (open == "（") "（  ）" else "(  )"
+                    q.stem = prefix + blankParen + suffix
+                }
             }
         }
 
@@ -873,7 +1105,9 @@ object TextQuestionParser {
             q.options.size == 2 && q.options.all { it.text in trueWords || it.text in falseWords } -> QuestionType.JUDGE
             q.options.isEmpty() && q.sectionType == QuestionType.TERM -> QuestionType.TERM
             q.options.isEmpty() && q.sectionType == QuestionType.SHORT_ANSWER -> QuestionType.SHORT_ANSWER
-            q.options.isEmpty() -> {
+            q.options.isEmpty() && q.sharedOptions.isEmpty() && q.sectionType == QuestionType.JUDGE -> QuestionType.JUDGE
+            q.options.isEmpty() && q.sharedOptions.isEmpty() && q.sectionType == QuestionType.FILL -> QuestionType.FILL
+            q.options.isEmpty() && q.sharedOptions.isEmpty() -> {
                 val a = q.answer
                 when {
                     a != null && (a == "对" || a == "错") -> QuestionType.JUDGE
@@ -886,7 +1120,8 @@ object TextQuestionParser {
                     else -> QuestionType.SHORT_ANSWER
                 }
             }
-            q.answer != null && q.answer!!.length >= 2 && q.answer!!.all { it in 'A'..'E' } -> QuestionType.MULTIPLE
+            q.answer != null && q.answer!!.length >= 2 && q.answer!!.all { it in 'A'..'H' } -> QuestionType.MULTIPLE
+            q.sectionType == QuestionType.MULTIPLE || explicitMultiHintRegex.containsMatchIn(q.stem) -> QuestionType.MULTIPLE
             else -> QuestionType.SINGLE
         }
 
@@ -912,9 +1147,21 @@ object TextQuestionParser {
         }
     }
 
+    private fun sectionTypeFromHeading(text: String): QuestionType? = when {
+        text.contains("名词解释") -> QuestionType.TERM
+        text.contains("简答") || text.contains("问答") || text.contains("论述") ||
+            text.contains("案例分析") || text.contains("病例分析") -> QuestionType.SHORT_ANSWER
+        text.contains("填空") -> QuestionType.FILL
+        text.contains("判断") || text.contains("是非") || text.contains("对错") -> QuestionType.JUDGE
+        text.contains("多选") || text.contains("多项") || Regex("""(?i)\bX\s*型?题?""").containsMatchIn(text) -> QuestionType.MULTIPLE
+        text.contains("单选") || Regex("""(?i)\b(?:A[1-4]|B[12])\s*型?题?""").containsMatchIn(text) -> QuestionType.SINGLE
+        else -> null
+    }
+
     private fun subtypeFromHeading(text: String): String? = when {
         Regex("""(?i)\bB1\s*型?题?""").containsMatchIn(text) -> "B1"
         Regex("""(?i)\bB2\s*型?题?""").containsMatchIn(text) -> "B2"
+        text.contains("A4型") -> "A4"
         text.contains("A3型") -> "A3"
         text.contains("A2型") -> "A2"
         text.contains("A1型") -> "A1"
@@ -933,7 +1180,7 @@ object TextQuestionParser {
     /** 该行是否已经是题目/选项/答案等实质内容（用于判断「第六章」下一行到底是不是章名） */
     private fun looksLikeQuestionOrSection(line: String): Boolean {
         if (line.length > 30) return true
-        if (questionStartRegex.find(line)?.let { !isLikelyNotQuestion(it) } == true) return true
+        if (matchQuestionStart(line) != null) return true
         if (answerRegex.matches(line) || analysisRegex.matches(line)) return true
         if (optionTightRegex.matches(line)) return true
         return false

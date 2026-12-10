@@ -1,6 +1,8 @@
 #include "CrnnNet.h"
 #include "OcrUtils.h"
+#include <atomic>
 #include <numeric>
+#include <thread>
 
 CrnnNet::CrnnNet() {}
 
@@ -12,23 +14,12 @@ CrnnNet::~CrnnNet() {
 }
 
 void CrnnNet::setNumThread(int numOfThread) {
-    numThread = numOfThread;
-    //===session options===
-    // Sets the number of threads used to parallelize the execution within nodes
-    // A value of 0 means ORT will pick a default
-    sessionOptions.SetIntraOpNumThreads(numThread);
-    //set OMP_NUM_THREADS=16
-
-    // Sets the number of threads used to parallelize the execution of the graph (across nodes)
-    // If sequential execution is enabled this value is ignored
-    // A value of 0 means ORT will pick a default
-    sessionOptions.SetInterOpNumThreads(numThread);
-
-    // Sets graph optimization level
-    // ORT_DISABLE_ALL -> To disable all optimizations
-    // ORT_ENABLE_BASIC -> To enable basic optimizations (Such as redundant node removals)
-    // ORT_ENABLE_EXTENDED -> To enable extended optimizations (Includes level 1 + more complex optimizations like node fusions)
-    // ORT_ENABLE_ALL -> To Enable All possible opitmizations
+    numThread = (std::max)(1, numOfThread);
+    // 48x320 小裁片上每层做多线程同步反而拖慢；Session 设为单线程，
+    // 由 getTextLines 用 std::thread 共享同一个 Session 并行识别多行。
+    sessionOptions.SetIntraOpNumThreads(1);
+    sessionOptions.SetInterOpNumThreads(1);
+    sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
     sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_EXTENDED);
 }
 
@@ -69,6 +60,10 @@ void CrnnNet::initModel(AAssetManager *mgr, const std::string &name, const std::
     free(dbModelData);
     inputNamesPtr = getInputNames(session);
     outputNamesPtr = getOutputNames(session);
+    inputNames.clear();
+    for (auto &n : inputNamesPtr) inputNames.push_back(n.get());
+    outputNames.clear();
+    for (auto &n : outputNamesPtr) outputNames.push_back(n.get());
 
     //load keys
     // 重要：keys 是成员变量，initModel 可能在同一进程里被调用多次（每次新建
@@ -107,25 +102,28 @@ inline static size_t argmax(ForwardIterator first, ForwardIterator last) {
     return std::distance(first, std::max_element(first, last));
 }
 
-TextLine CrnnNet::scoreToTextLine(const std::vector<float> &outputData, int h, int w) {
+TextLine CrnnNet::scoreToTextLine(const float *outputData, size_t dataSize, int h, int w) const {
     auto keySize = keys.size();
-    auto dataSize = outputData.size();
     std::string strRes;
     std::vector<float> scores;
     int lastIndex = 0;
-    int maxIndex;
-    float maxValue;
 
     for (int i = 0; i < h; i++) {
-        int start = i * w;
-        int stop = (i + 1) * w;
-        if (stop > dataSize - 1) {
-            stop = (i + 1) * w - 1;
+        size_t start = static_cast<size_t>(i) * static_cast<size_t>(w);
+        size_t stop = (std::min)(static_cast<size_t>(i + 1) * static_cast<size_t>(w), dataSize);
+        if (start >= stop) break;
+        int maxIndex = 0;
+        float maxValue = outputData[start];
+        const float *row = outputData + start;
+        const size_t len = stop - start;
+        for (size_t c = 1; c < len; ++c) {
+            if (row[c] > maxValue) {
+                maxValue = row[c];
+                maxIndex = static_cast<int>(c);
+            }
         }
-        maxIndex = int(argmax(&outputData[start], &outputData[stop]));
-        maxValue = float(*std::max_element(&outputData[start], &outputData[stop]));
 
-        if (maxIndex > 0 && maxIndex < keySize && (!(i > 0 && maxIndex == lastIndex))) {
+        if (maxIndex > 0 && static_cast<size_t>(maxIndex) < keySize && (!(i > 0 && maxIndex == lastIndex))) {
             scores.emplace_back(maxValue);
             strRes.append(keys[maxIndex]);
         }
@@ -134,9 +132,12 @@ TextLine CrnnNet::scoreToTextLine(const std::vector<float> &outputData, int h, i
     return {strRes, scores};
 }
 
-TextLine CrnnNet::getTextLine(cv::Mat &src) {
+TextLine CrnnNet::getTextLine(const cv::Mat &src) const {
+    if (src.empty() || src.rows <= 0 || src.cols <= 0) {
+        return {"", {}, 0.0};
+    }
     float scale = (float) dstHeight / (float) src.rows;
-    int dstWidth = int((float) src.cols * scale);
+    int dstWidth = (std::max)(1, int((float) src.cols * scale));
 
     cv::Mat srcResize;
     resize(src, srcResize, cv::Size(dstWidth, dstHeight));
@@ -153,8 +154,6 @@ TextLine CrnnNet::getTextLine(cv::Mat &src) {
                                                              inputShape.data(),
                                                              inputShape.size());
     assert(inputTensor.IsTensor());
-    std::vector<const char *> inputNames = {inputNamesPtr.data()->get()};
-    std::vector<const char *> outputNames = {outputNamesPtr.data()->get()};
     auto outputTensor = session->Run(Ort::RunOptions{nullptr}, inputNames.data(), &inputTensor,
                                      inputNames.size(), outputNames.data(), outputNames.size());
 
@@ -162,24 +161,44 @@ TextLine CrnnNet::getTextLine(cv::Mat &src) {
 
     std::vector<int64_t> outputShape = outputTensor[0].GetTensorTypeAndShapeInfo().GetShape();
 
-    int64_t outputCount = std::accumulate(outputShape.begin(), outputShape.end(), 1,
-                                          std::multiplies<int64_t>());
+    size_t outputCount = static_cast<size_t>(std::accumulate(outputShape.begin(), outputShape.end(), 1LL,
+                                                             std::multiplies<int64_t>()));
 
-    float *floatArray = outputTensor.front().GetTensorMutableData<float>();
-    std::vector<float> outputData(floatArray, floatArray + outputCount);
-    return scoreToTextLine(outputData, outputShape[1], outputShape[2]);
+    const float *floatArray = outputTensor.front().GetTensorMutableData<float>();
+    return scoreToTextLine(floatArray, outputCount, static_cast<int>(outputShape[1]), static_cast<int>(outputShape[2]));
 }
 
 std::vector<TextLine> CrnnNet::getTextLines(std::vector<cv::Mat> &partImg) {
-    int size = partImg.size();
+    int size = static_cast<int>(partImg.size());
     std::vector<TextLine> textLines(size);
-    for (int i = 0; i < size; ++i) {
-        //getTextLine
-        double startCrnnTime = getCurrentTime();
-        TextLine textLine = getTextLine(partImg[i]);
-        double endCrnnTime = getCurrentTime();
-        textLine.time = endCrnnTime - startCrnnTime;
-        textLines[i] = textLine;
+    if (numThread <= 1 || size <= 1) {
+        for (int i = 0; i < size; ++i) {
+            double startCrnnTime = getCurrentTime();
+            TextLine textLine = getTextLine(partImg[i]);
+            double endCrnnTime = getCurrentTime();
+            textLine.time = endCrnnTime - startCrnnTime;
+            textLines[i] = std::move(textLine);
+        }
+        return textLines;
     }
+
+    const int workerCount = (std::min)(numThread, size);
+    std::atomic<int> nextIdx{0};
+    std::vector<std::thread> workers;
+    workers.reserve(workerCount);
+    for (int w = 0; w < workerCount; ++w) {
+        workers.emplace_back([&]() {
+            while (true) {
+                int i = nextIdx.fetch_add(1, std::memory_order_relaxed);
+                if (i >= size) break;
+                double startCrnnTime = getCurrentTime();
+                TextLine textLine = getTextLine(partImg[i]);
+                double endCrnnTime = getCurrentTime();
+                textLine.time = endCrnnTime - startCrnnTime;
+                textLines[i] = std::move(textLine);
+            }
+        });
+    }
+    for (auto &t : workers) t.join();
     return textLines;
 }

@@ -51,6 +51,8 @@ private:
 
     std::vector<Ort::AllocatedStringPtr> inputNamesPtr;
     std::vector<Ort::AllocatedStringPtr> outputNamesPtr;
+    std::vector<const char *> inputNames;
+    std::vector<const char *> outputNames;
 };
 
 /** labelId -> 标签名（与模型输出严格对齐，顺序即类别下标）。 */

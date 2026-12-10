@@ -16,9 +16,13 @@ private:
     JNIEnv *jniEnv;
     jobject jOcrResult;
 
-    jclass newJListClass();
-
-    jmethodID getListConstructor(jclass clazz);
+    jclass jListClass = nullptr;
+    jmethodID jListConstructor = nullptr;
+    jmethodID jListAdd = nullptr;
+    jclass jPointClass = nullptr;
+    jmethodID jPointConstructor = nullptr;
+    jclass jTextBlockClass = nullptr;
+    jmethodID jTextBlockConstructor = nullptr;
 
     jobject getTextBlock(TextBlock &textBlock);
 

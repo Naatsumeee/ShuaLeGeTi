@@ -9,7 +9,7 @@ void bitmapToMat(JNIEnv *env, jobject bitmap, Mat &dst) {
     void *pixels = 0;
 
     try {
-        LOGI("nBitmapToMat");
+        Logger("nBitmapToMat");
         CV_Assert(AndroidBitmap_getInfo(env, bitmap, &info) >= 0);
         CV_Assert(info.format == ANDROID_BITMAP_FORMAT_RGBA_8888 ||
                   info.format == ANDROID_BITMAP_FORMAT_RGB_565);
@@ -17,14 +17,14 @@ void bitmapToMat(JNIEnv *env, jobject bitmap, Mat &dst) {
         CV_Assert(pixels);
         dst.create(info.height, info.width, CV_8UC4);
         if (info.format == ANDROID_BITMAP_FORMAT_RGBA_8888) {
-            LOGI("nBitmapToMat: RGBA_8888 -> CV_8UC4");
+            Logger("nBitmapToMat: RGBA_8888 -> CV_8UC4");
             Mat tmp(info.height, info.width, CV_8UC4, pixels);
             //if (needUnPremultiplyAlpha) cvtColor(tmp, dst, COLOR_mRGBA2RGBA);
             //else
             tmp.copyTo(dst);
         } else {
             // info.format == ANDROID_BITMAP_FORMAT_RGB_565
-            LOGI("nBitmapToMat: RGB_565 -> CV_8UC4");
+            Logger("nBitmapToMat: RGB_565 -> CV_8UC4");
             Mat tmp(info.height, info.width, CV_8UC2, pixels);
             cvtColor(tmp, dst, COLOR_BGR5652RGBA);
         }
@@ -51,7 +51,7 @@ void matToBitmap(JNIEnv *env, cv::Mat &src, jobject bitmap) {
     void *pixels = 0;
 
     try {
-        LOGI("nMatToBitmap");
+        Logger("nMatToBitmap");
         CV_Assert(AndroidBitmap_getInfo(env, bitmap, &info) >= 0);
         CV_Assert(info.format == ANDROID_BITMAP_FORMAT_RGBA_8888 ||
                   info.format == ANDROID_BITMAP_FORMAT_RGB_565);
@@ -63,13 +63,13 @@ void matToBitmap(JNIEnv *env, cv::Mat &src, jobject bitmap) {
         if (info.format == ANDROID_BITMAP_FORMAT_RGBA_8888) {
             Mat tmp(info.height, info.width, CV_8UC4, pixels);
             if (src.type() == CV_8UC1) {
-                LOGI("nMatToBitmap: CV_8UC1 -> RGBA_8888");
+                Logger("nMatToBitmap: CV_8UC1 -> RGBA_8888");
                 cvtColor(src, tmp, COLOR_GRAY2RGBA);
             } else if (src.type() == CV_8UC3) {
-                LOGI("nMatToBitmap: CV_8UC3 -> RGBA_8888");
+                Logger("nMatToBitmap: CV_8UC3 -> RGBA_8888");
                 cvtColor(src, tmp, COLOR_RGB2RGBA);
             } else if (src.type() == CV_8UC4) {
-                LOGI("nMatToBitmap: CV_8UC4 -> RGBA_8888");
+                Logger("nMatToBitmap: CV_8UC4 -> RGBA_8888");
                 //if (needPremultiplyAlpha) cvtColor(src, tmp, COLOR_RGBA2mRGBA);
                 //else
                 src.copyTo(tmp);
@@ -78,13 +78,13 @@ void matToBitmap(JNIEnv *env, cv::Mat &src, jobject bitmap) {
             // info.format == ANDROID_BITMAP_FORMAT_RGB_565
             Mat tmp(info.height, info.width, CV_8UC2, pixels);
             if (src.type() == CV_8UC1) {
-                LOGI("nMatToBitmap: CV_8UC1 -> RGB_565");
+                Logger("nMatToBitmap: CV_8UC1 -> RGB_565");
                 cvtColor(src, tmp, COLOR_GRAY2BGR565);
             } else if (src.type() == CV_8UC3) {
-                LOGI("nMatToBitmap: CV_8UC3 -> RGB_565");
+                Logger("nMatToBitmap: CV_8UC3 -> RGB_565");
                 cvtColor(src, tmp, COLOR_RGB2BGR565);
             } else if (src.type() == CV_8UC4) {
-                LOGI("nMatToBitmap: CV_8UC4 -> RGB_565");
+                Logger("nMatToBitmap: CV_8UC4 -> RGB_565");
                 cvtColor(src, tmp, COLOR_RGBA2BGR565);
             }
         }

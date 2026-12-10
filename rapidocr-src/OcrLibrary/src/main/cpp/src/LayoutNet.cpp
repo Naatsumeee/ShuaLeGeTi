@@ -1,6 +1,7 @@
 #include "LayoutNet.h"
 #include "OcrUtils.h"
 #include <algorithm>
+#include <mutex>
 
 namespace {
 const int INPUT_SIZE = 480;
@@ -43,7 +44,8 @@ LayoutNet::~LayoutNet() {
 
 void LayoutNet::setNumThread(int numOfThread) {
     sessionOptions.SetIntraOpNumThreads(numOfThread);
-    sessionOptions.SetInterOpNumThreads(numOfThread);
+    sessionOptions.SetInterOpNumThreads(1);
+    sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
     sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_EXTENDED);
 }
 
@@ -59,6 +61,10 @@ bool LayoutNet::initModel(AAssetManager *mgr, const std::string &name) {
     free(data);
     inputNamesPtr = getInputNames(session);
     outputNamesPtr = getOutputNames(session);
+    inputNames.clear();
+    for (auto &n : inputNamesPtr) inputNames.push_back(n.get());
+    outputNames.clear();
+    for (auto &n : outputNamesPtr) outputNames.push_back(n.get());
     LOGI("LayoutNet ready, inputs=%zu outputs=%zu", inputNamesPtr.size(), outputNamesPtr.size());
     return true;
 }
@@ -82,19 +88,29 @@ std::vector<LayoutBox> LayoutNet::detect(cv::Mat &src, float scoreThresh) {
     cv::Mat canvas(INPUT_SIZE, INPUT_SIZE, src.type(), cv::Scalar(255, 255, 255));
     resized.copyTo(canvas(cv::Rect(0, 0, newW, newH)));
 
-    // HWC uint8 BGR -> CHW float32 RGB，ImageNet 归一化
-    cv::Mat rgb;
-    cv::cvtColor(canvas, rgb, cv::COLOR_BGR2RGB);
-    rgb.convertTo(rgb, CV_32FC3, 1.0 / 255.0);
-
+    // HWC uint8 BGR -> CHW float32 RGB，ImageNet 归一化（查表快路径，省去 cvtColor + convertTo）
+    static float lutR[256], lutG[256], lutB[256];
+    static std::once_flag lutOnce;
+    std::call_once(lutOnce, []() {
+        for (int v = 0; v < 256; ++v) {
+            const float f = static_cast<float>(v) * (1.0f / 255.0f);
+            lutR[v] = (f - MEAN[0]) / STD[0];
+            lutG[v] = (f - MEAN[1]) / STD[1];
+            lutB[v] = (f - MEAN[2]) / STD[2];
+        }
+    });
     std::vector<float> inputValues(3 * INPUT_SIZE * INPUT_SIZE);
     const int plane = INPUT_SIZE * INPUT_SIZE;
+    float *outR = inputValues.data();
+    float *outG = outR + plane;
+    float *outB = outG + plane;
+    int pid = 0;
     for (int y = 0; y < INPUT_SIZE; ++y) {
-        const cv::Vec3f *row = rgb.ptr<cv::Vec3f>(y);
-        for (int x = 0; x < INPUT_SIZE; ++x) {
-            for (int c = 0; c < 3; ++c) {
-                inputValues[c * plane + y * INPUT_SIZE + x] = (row[x][c] - MEAN[c]) / STD[c];
-            }
+        const uint8_t *row = canvas.ptr<uint8_t>(y);
+        for (int x = 0; x < INPUT_SIZE; ++x, row += 3, ++pid) {
+            outB[pid] = lutB[row[0]];
+            outG[pid] = lutG[row[1]];
+            outR[pid] = lutR[row[2]];
         }
     }
 
@@ -110,11 +126,6 @@ std::vector<LayoutBox> LayoutNet::detect(cv::Mat &src, float scoreThresh) {
                                                      imageShape.size()));
     inputs.push_back(Ort::Value::CreateTensor<float>(memoryInfo, scaleValues, 2,
                                                      scaleShape.data(), scaleShape.size()));
-
-    std::vector<const char *> inputNames;
-    for (auto &n : inputNamesPtr) inputNames.push_back(n.get());
-    std::vector<const char *> outputNames;
-    for (auto &n : outputNamesPtr) outputNames.push_back(n.get());
 
     auto outputs = session->Run(Ort::RunOptions{nullptr}, inputNames.data(), inputs.data(),
                                 inputs.size(), outputNames.data(), outputNames.size());

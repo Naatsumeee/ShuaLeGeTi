@@ -40,7 +40,7 @@ object OptionNormalizer {
         if (currentKeys != canonical) {
             val oldToNew = currentKeys.mapIndexed { i, k -> k to canonical[i] }.toMap()
             opts = opts.mapIndexed { i, o -> o.copy(key = canonical[i]) }
-            if (ans != null && ans.length <= 5 && ans.all { it in 'A'..'E' }) {
+            if (ans != null && ans.length <= 8 && ans.all { it in 'A'..'H' }) {
                 val mapped = ans.map { oldToNew[it.toString()] }
                 // 答案字母都在旧字母表中才重映射，否则保留原值
                 if (mapped.all { it != null }) ans = mapped.joinToString("")

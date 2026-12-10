@@ -79,6 +79,15 @@ class ImportPipelineWorker(
         /** 单份原始文本上限：超过后明确拒绝，避免“长时间无响应” */
         private const val MAX_RAW_TEXT_CHARS = 5_000_000
 
+        const val NO_MODEL_FALLBACK_NOTICE = "未配置 AI 模型，已自动切换为离线正则解析"
+
+        fun resolveEffectiveParseMode(requestedMode: String, hasProvider: Boolean): Pair<String, String?> =
+            if (requestedMode == "ai" && !hasProvider) {
+                "offline" to NO_MODEL_FALLBACK_NOTICE
+            } else {
+                requestedMode to null
+            }
+
         fun enqueue(
             context: Context,
             jobId: String,
@@ -329,95 +338,25 @@ class ImportPipelineWorker(
             val text = raw.readText()
 
             if (parseMode == "offline") {
-                // 离线长文本的安全切块、重叠与去重统一放在 TextQuestionParser.parseLong，
-                // 避免 Worker 与解析器各维护一份规则。短文本内部会直接走 parse。
-                val offlineChunkList = ChunkPlanner.plan(text, TextQuestionParser.OFFLINE_CHUNK_SIZE, overlapLines = 18)
-                val offlineChunks = offlineChunkList.size
-                val offlineTotalUnits = offlineChunks + if (offlineChunks > 1) 1 else 0
-                updateJob(jobId) {
-                    it.copy(
-                        stage = "PARSE",
-                        message = if (offlineChunks > 1) "离线解析中（$offlineChunks 段）" else "离线解析中",
-                        totalUnits = offlineTotalUnits.coerceAtLeast(1),
-                        doneUnits = 0
-                    )
-                }
-                val offlineParsed = if (offlineChunks <= 1) {
-                    TextQuestionParser.parse(text)
-                } else {
-                    val merged = mutableListOf<com.examhelper.shua.data.model.ParsedQuestion>()
-                    offlineChunkList.forEachIndexed { i, chunk ->
-                        if (isStopped) return Result.failure()
-                        merged += TextQuestionParser.parseLongChunk(chunk)
-                        updateJob(jobId) {
-                            it.copy(
-                                stage = "PARSE",
-                                message = "离线解析：已生成 ${i + 1}/$offlineChunks 段",
-                                totalUnits = offlineTotalUnits,
-                                doneUnits = i + 1
-                            )
-                        }
-                        kotlinx.coroutines.yield()
-                    }
-                    updateJob(jobId) {
-                        it.copy(
-                            stage = "PARSE",
-                            message = "离线解析：正在合并、去重并回填答案…",
-                            totalUnits = offlineTotalUnits,
-                            doneUnits = offlineChunks
-                        )
-                    }
-                    TextQuestionParser.mergeLongResults(merged, text)
-                }
-                val questions = offlineParsed
-                if (questions.isEmpty()) {
-                    parsed.writeText("")
-                    updateJob(jobId) {
-                        it.copy(
-                            stage = "DONE",
-                            totalUnits = 1,
-                            doneUnits = 1,
-                            parsedCount = 0,
-                            rawTextPath = raw.absolutePath,
-                            parsedPath = parsed.absolutePath,
-                            message = "未识别到题目，可舍弃或确认导入"
-                        )
-                    }
-                    notifyDone(jobId, bankName, 0)
-                    return Result.success()
-                }
-                kotlinx.coroutines.yield()
-                parsed.writeText(
-                    questions.mapIndexed { i, q ->
-                        JsonCodec.json.encodeToString(
-                            ParsedLine(
-                                chunkIndex = 0, indexInChunk = i,
-                                chapter = q.chapter, type = q.type.name, subtype = q.subtype,
-                                number = q.sourceNumber,
-                                stem = q.stem, sharedStem = q.sharedStem,
-                                sharedOptions = q.sharedOptions, options = q.options,
-                                answer = q.answer, analysis = q.analysis, page = q.sourcePage
-                            )
-                        )
-                    }.joinToString("\n")
-                )
-                updateJob(jobId) {
-                    it.copy(
-                        stage = "DONE", totalUnits = 1, doneUnits = 1, parsedCount = questions.size,
-                        rawTextPath = raw.absolutePath, parsedPath = parsed.absolutePath,
-                        message = "离线解析完成"
-                    )
-                }
-                notifyDone(jobId, bankName, questions.size)
-                return Result.success()
+                return runOfflineParse(jobId, bankName, text, raw, parsed)
             }
 
-            // AI 并行分块解析
+            // AI 并行分块解析：无可用模型时不报失败/0题，提示并自动回退到离线正则解析
             val provider = runCatching {
                 if (providerId > 0) container.database.providerDao().getById(providerId)
                 else container.database.providerDao().getPrimary()
+                    ?: container.database.providerDao().observeAll().first().firstOrNull { it.enabled }
             }.getOrNull()
-                ?: return fail(jobId, "未找到可用的大模型配置，请先到设置中添加并启用")
+            if (provider == null) {
+                return runOfflineParse(
+                    jobId = jobId,
+                    bankName = bankName,
+                    text = text,
+                    raw = raw,
+                    parsed = parsed,
+                    fallbackNotice = NO_MODEL_FALLBACK_NOTICE
+                )
+            }
 
             val chunkList = ChunkPlanner.plan(text, LlmQuestionParser.CHUNK_SIZE)
             val chunks = chunkList.map { it.text }
@@ -866,6 +805,110 @@ class ImportPipelineWorker(
             analysis = q.analysis,
             page = q.sourcePage
         )
+    }
+
+    private suspend fun runOfflineParse(
+        jobId: String,
+        bankName: String,
+        text: String,
+        raw: File,
+        parsed: File,
+        fallbackNotice: String? = null
+    ): Result {
+        // 离线长文本的安全切块、重叠与去重统一放在 TextQuestionParser.parseLong，
+        // 避免 Worker 与解析器各维护一份规则。短文本内部会直接走 parse。
+        val offlineChunkList = ChunkPlanner.plan(text, TextQuestionParser.OFFLINE_CHUNK_SIZE, overlapLines = 18)
+        val offlineChunks = offlineChunkList.size
+        val offlineTotalUnits = offlineChunks + if (offlineChunks > 1) 1 else 0
+        val prefix = fallbackNotice?.let { "$it · " }.orEmpty()
+        updateJob(jobId) {
+            it.copy(
+                stage = "PARSE",
+                message = if (offlineChunks > 1) "${prefix}离线解析中（$offlineChunks 段）" else "${prefix}离线解析中",
+                totalUnits = offlineTotalUnits.coerceAtLeast(1),
+                doneUnits = 0
+            )
+        }
+        val offlineParsed = if (offlineChunks <= 1) {
+            TextQuestionParser.parse(text)
+        } else {
+            val merged = mutableListOf<com.examhelper.shua.data.model.ParsedQuestion>()
+            offlineChunkList.forEachIndexed { i, chunk ->
+                if (isStopped) return Result.failure()
+                merged += TextQuestionParser.parseLongChunk(chunk)
+                updateJob(jobId) {
+                    it.copy(
+                        stage = "PARSE",
+                        message = "${prefix}离线解析：已生成 ${i + 1}/$offlineChunks 段",
+                        totalUnits = offlineTotalUnits,
+                        doneUnits = i + 1
+                    )
+                }
+                kotlinx.coroutines.yield()
+            }
+            updateJob(jobId) {
+                it.copy(
+                    stage = "PARSE",
+                    message = "${prefix}离线解析：正在合并、去重并回填答案…",
+                    totalUnits = offlineTotalUnits,
+                    doneUnits = offlineChunks
+                )
+            }
+            TextQuestionParser.mergeLongResults(merged, text)
+        }
+        val questions = offlineParsed
+        if (questions.isEmpty()) {
+            parsed.writeText("")
+            updateJob(jobId) {
+                it.copy(
+                    stage = "DONE",
+                    totalUnits = 1,
+                    doneUnits = 1,
+                    parsedCount = 0,
+                    rawTextPath = raw.absolutePath,
+                    parsedPath = parsed.absolutePath,
+                    message = if (fallbackNotice != null) {
+                        "未配置 AI 模型，已自动切换离线解析，但未识别到题目"
+                    } else {
+                        "未识别到题目，可舍弃或确认导入"
+                    }
+                )
+            }
+            notifyDone(jobId, bankName, 0)
+            return Result.success()
+        }
+        kotlinx.coroutines.yield()
+        parsed.writeText(
+            questions.mapIndexed { i, q ->
+                JsonCodec.json.encodeToString(
+                    ParsedLine(
+                        chunkIndex = 0, indexInChunk = i,
+                        chapter = q.chapter, type = q.type.name, subtype = q.subtype,
+                        number = q.sourceNumber,
+                        stem = q.stem, sharedStem = q.sharedStem,
+                        sharedOptions = q.sharedOptions, options = q.options,
+                        answer = q.answer, analysis = q.analysis, page = q.sourcePage
+                    )
+                )
+            }.joinToString("\n")
+        )
+        updateJob(jobId) {
+            it.copy(
+                stage = "DONE",
+                totalUnits = 1,
+                doneUnits = 1,
+                parsedCount = questions.size,
+                rawTextPath = raw.absolutePath,
+                parsedPath = parsed.absolutePath,
+                message = if (fallbackNotice != null) {
+                    "未配置 AI 模型，已自动使用离线正则解析完成"
+                } else {
+                    "离线解析完成"
+                }
+            )
+        }
+        notifyDone(jobId, bankName, questions.size)
+        return Result.success()
     }
 
     private fun engineLabel(engine: String): String =

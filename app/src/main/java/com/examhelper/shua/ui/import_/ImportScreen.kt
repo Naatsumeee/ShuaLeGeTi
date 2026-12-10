@@ -167,6 +167,12 @@ fun ImportScreen(
         if (uri != null) vm.confirmImagesAndNext(exportPdfUri = uri)
     }
 
+    LaunchedEffect(state.notice) {
+        val msg = state.notice ?: return@LaunchedEffect
+        android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_LONG).show()
+        vm.clearNotice()
+    }
+
     if (state.stage == ImportViewModel.Stage.CAMERA_CAPTURE) {
         androidx.activity.compose.BackHandler { vm.finishCameraCapture() }
         val lastPage = state.imagePages.lastOrNull()
@@ -589,7 +595,11 @@ fun ImportScreen(
                                 Text(
                                     when (job?.stage) {
                                         "INGEST" -> "正在识别文件（OCR）…"
-                                        "PARSE" -> "AI 后台解析中"
+                                        "PARSE" -> if (job.message?.contains("离线") == true) {
+                                            "离线正则解析中"
+                                        } else {
+                                            "AI 后台解析中"
+                                        }
                                         "FAILED" -> "解析失败"
                                         "CANCELED" -> "已取消"
                                         else -> "准备中…"

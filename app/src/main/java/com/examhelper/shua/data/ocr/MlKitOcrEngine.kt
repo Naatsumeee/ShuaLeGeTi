@@ -36,7 +36,7 @@ suspend fun <T> Task<T>.awaitTask(): T = suspendCancellableCoroutine { cont ->
 interface OcrProvider {
     /** 可并行识别的页数；ML Kit 固定单路，RapidOCR 由设置决定。 */
     val concurrency: Int get() = 1
-    suspend fun recognize(bitmap: Bitmap): OcrPageResult
+    suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean = true): OcrPageResult
     fun close() = Unit
 }
 
@@ -57,7 +57,7 @@ class MlKitOcrEngine : OcrProvider {
         recognizerInstance = null
     }
 
-    override suspend fun recognize(bitmap: Bitmap): OcrPageResult {
+    override suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean): OcrPageResult {
         val text: Text = recognizer.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
         val blocks = text.textBlocks.mapNotNull { b ->
             OcrBlock(

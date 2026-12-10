@@ -1,6 +1,8 @@
 #include "AngleNet.h"
 #include "OcrUtils.h"
+#include <atomic>
 #include <numeric>
+#include <thread>
 
 AngleNet::AngleNet() {}
 
@@ -12,23 +14,10 @@ AngleNet::~AngleNet() {
 }
 
 void AngleNet::setNumThread(int numOfThread) {
-    numThread = numOfThread;
-    //===session options===
-    // Sets the number of threads used to parallelize the execution within nodes
-    // A value of 0 means ORT will pick a default
-    sessionOptions.SetIntraOpNumThreads(numThread);
-    //set OMP_NUM_THREADS=16
-
-    // Sets the number of threads used to parallelize the execution of the graph (across nodes)
-    // If sequential execution is enabled this value is ignored
-    // A value of 0 means ORT will pick a default
-    sessionOptions.SetInterOpNumThreads(numThread);
-
-    // Sets graph optimization level
-    // ORT_DISABLE_ALL -> To disable all optimizations
-    // ORT_ENABLE_BASIC -> To enable basic optimizations (Such as redundant node removals)
-    // ORT_ENABLE_EXTENDED -> To enable extended optimizations (Includes level 1 + more complex optimizations like node fusions)
-    // ORT_ENABLE_ALL -> To Enable All possible opitmizations
+    numThread = (std::max)(1, numOfThread);
+    sessionOptions.SetIntraOpNumThreads(1);
+    sessionOptions.SetInterOpNumThreads(1);
+    sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
     sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_EXTENDED);
 }
 
@@ -46,6 +35,10 @@ void AngleNet::initModel(AAssetManager *mgr, const std::string &name) {
     free(dbModelData);
     inputNamesPtr = getInputNames(session);
     outputNamesPtr = getOutputNames(session);
+    inputNames.clear();
+    for (auto &n : inputNamesPtr) inputNames.push_back(n.get());
+    outputNames.clear();
+    for (auto &n : outputNamesPtr) outputNames.push_back(n.get());
 }
 
 Angle scoreToAngle(const std::vector<float> &outputData) {
@@ -60,11 +53,14 @@ Angle scoreToAngle(const std::vector<float> &outputData) {
     return {maxIndex, maxScore};
 }
 
-Angle AngleNet::getAngle(cv::Mat &src) {
+Angle AngleNet::getAngle(const cv::Mat &src) const {
+    if (src.empty() || src.rows <= 0 || src.cols <= 0) {
+        return {-1, 0.f};
+    }
+    cv::Mat srcCopy = src;
+    std::vector<float> inputTensorValues = substractMeanNormalize(srcCopy, meanValues, normValues);
 
-    std::vector<float> inputTensorValues = substractMeanNormalize(src, meanValues, normValues);
-
-    std::array<int64_t, 4> inputShape{1, src.channels(), src.rows, src.cols};
+    std::array<int64_t, 4> inputShape{1, srcCopy.channels(), srcCopy.rows, srcCopy.cols};
 
     auto memoryInfo = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeCPU);
 
@@ -73,8 +69,6 @@ Angle AngleNet::getAngle(cv::Mat &src) {
                                                              inputShape.data(),
                                                              inputShape.size());
     assert(inputTensor.IsTensor());
-    std::vector<const char *> inputNames = {inputNamesPtr.data()->get()};
-    std::vector<const char *> outputNames = {outputNamesPtr.data()->get()};
     auto outputTensor = session->Run(Ort::RunOptions{nullptr}, inputNames.data(), &inputTensor,
                                      inputNames.size(), outputNames.data(), outputNames.size());
 
@@ -92,18 +86,38 @@ Angle AngleNet::getAngle(cv::Mat &src) {
 
 std::vector<Angle> AngleNet::getAngles(std::vector<cv::Mat> &partImgs,
                                        bool doAngle, bool mostAngle) {
-    int size = partImgs.size();
+    int size = static_cast<int>(partImgs.size());
     std::vector<Angle> angles(size);
     if (doAngle) {
-        for (int i = 0; i < size; ++i) {
-            double startAngle = getCurrentTime();
-            auto angleImg = adjustTargetImg(partImgs[i], dstWidth, dstHeight);
-            Angle angle = getAngle(angleImg);
-            double endAngle = getCurrentTime();
-            angle.time = endAngle - startAngle;
-
-            angles[i] = angle;
-
+        if (numThread <= 1 || size <= 1) {
+            for (int i = 0; i < size; ++i) {
+                double startAngle = getCurrentTime();
+                auto angleImg = adjustTargetImg(partImgs[i], dstWidth, dstHeight);
+                Angle angle = getAngle(angleImg);
+                double endAngle = getCurrentTime();
+                angle.time = endAngle - startAngle;
+                angles[i] = angle;
+            }
+        } else {
+            const int workerCount = (std::min)(numThread, size);
+            std::atomic<int> nextIdx{0};
+            std::vector<std::thread> workers;
+            workers.reserve(workerCount);
+            for (int w = 0; w < workerCount; ++w) {
+                workers.emplace_back([&]() {
+                    while (true) {
+                        int i = nextIdx.fetch_add(1, std::memory_order_relaxed);
+                        if (i >= size) break;
+                        double startAngle = getCurrentTime();
+                        auto angleImg = adjustTargetImg(partImgs[i], dstWidth, dstHeight);
+                        Angle angle = getAngle(angleImg);
+                        double endAngle = getCurrentTime();
+                        angle.time = endAngle - startAngle;
+                        angles[i] = angle;
+                    }
+                });
+            }
+            for (auto &t : workers) t.join();
         }
     } else {
         for (int i = 0; i < size; ++i) {

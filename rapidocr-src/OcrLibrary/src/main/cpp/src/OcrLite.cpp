@@ -55,10 +55,15 @@ std::vector<cv::Mat> getPartImages(cv::Mat &src, std::vector<TextBox> &textBoxes
 
 OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
                           float boxScoreThresh, float boxThresh,
-                          float unClipRatio, bool doAngle, bool mostAngle) {
+                          float unClipRatio, bool doAngle, bool mostAngle,
+                          bool drawBoxImg) {
 
-    cv::Mat textBoxPaddingImg = src.clone();
-    int thickness = getThickness(src);
+    cv::Mat textBoxPaddingImg;
+    int thickness = 0;
+    if (drawBoxImg) {
+        textBoxPaddingImg = src.clone();
+        thickness = getThickness(src);
+    }
 
     Logger("=====Start detect=====");
     Logger("ScaleParam(sw:%d,sh:%d,dw:%d,dh:%d,%f,%f)", scale.srcWidth, scale.srcHeight,
@@ -83,15 +88,21 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
                textBoxes[i].boxPoint[3].x, textBoxes[i].boxPoint[3].y);
     }
 
-    Logger("---------- step: drawTextBoxes ----------");
-    drawTextBoxes(textBoxPaddingImg, textBoxes, thickness);
+    if (drawBoxImg) {
+        Logger("---------- step: drawTextBoxes ----------");
+        drawTextBoxes(textBoxPaddingImg, textBoxes, thickness);
+    }
 
     //---------- getPartImages ----------
+    double startCropTime = getCurrentTime();
     std::vector<cv::Mat> partImages = getPartImages(src, textBoxes);
+    double cropTime = getCurrentTime() - startCropTime;
 
     Logger("---------- step: angleNet getAngles ----------");
+    double startAngleTime = getCurrentTime();
     std::vector<Angle> angles;
     angles = angleNet.getAngles(partImages, doAngle, mostAngle);
+    double angleTime = getCurrentTime() - startAngleTime;
 
     //Log Angles
     for (int i = 0; i < angles.size(); ++i) {
@@ -100,26 +111,30 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
 
     //Rotate partImgs
     for (int i = 0; i < partImages.size(); ++i) {
-        if (angles[i].index == 1) {
+        if (!partImages[i].empty() && angles[i].index == 1) {
             partImages.at(i) = matRotateClockWise180(partImages[i]);
         }
     }
 
     Logger("---------- step: crnnNet getTextLine ----------");
+    double startCrnnTime = getCurrentTime();
     std::vector<TextLine> textLines = crnnNet.getTextLines(partImages);
-    //Log TextLines
-    for (int i = 0; i < textLines.size(); ++i) {
-        Logger("textLine[%d](%s)", i, textLines[i].text.c_str());
-        std::ostringstream txtScores;
-        for (int s = 0; s < textLines[i].charScores.size(); ++s) {
-            if (s == 0) {
-                txtScores << textLines[i].charScores[s];
-            } else {
-                txtScores << " ," << textLines[i].charScores[s];
+    double crnnTime = getCurrentTime() - startCrnnTime;
+    if (__ENABLE_CONSOLE__) {
+        //Log TextLines
+        for (int i = 0; i < textLines.size(); ++i) {
+            Logger("textLine[%d](%s)", i, textLines[i].text.c_str());
+            std::ostringstream txtScores;
+            for (int s = 0; s < textLines[i].charScores.size(); ++s) {
+                if (s == 0) {
+                    txtScores << textLines[i].charScores[s];
+                } else {
+                    txtScores << " ," << textLines[i].charScores[s];
+                }
             }
+            Logger("textScores[%d]{%s}", i, std::string(txtScores.str()).c_str());
+            Logger("crnnTime[%d](%fms)", i, textLines[i].time);
         }
-        Logger("textScores[%d]{%s}", i, std::string(txtScores.str()).c_str());
-        Logger("crnnTime[%d](%fms)", i, textLines[i].time);
     }
 
     std::vector<TextBlock> textBlocks;
@@ -138,15 +153,19 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
 
     double endTime = getCurrentTime();
     double fullTime = endTime - startTime;
+    LOGI("OcrTiming: db=%.0fms crop=%.0fms angle=%.0fms crnn=%.0fms total=%.0fms boxes=%zu recThreads=%d",
+         dbNetTime, cropTime, angleTime, crnnTime, fullTime, textBlocks.size(), crnnNet.getNumThread());
     Logger("=====End detect=====");
     Logger("FullDetectTime(%fms)", fullTime);
 
     //cropped to original size
     cv::Mat textBoxImg;
-    if (originRect.x > 0 && originRect.y > 0) {
-        textBoxPaddingImg(originRect).copyTo(textBoxImg);
-    } else {
-        textBoxImg = textBoxPaddingImg;
+    if (drawBoxImg) {
+        if (originRect.x > 0 && originRect.y > 0) {
+            textBoxPaddingImg(originRect).copyTo(textBoxImg);
+        } else {
+            textBoxImg = textBoxPaddingImg;
+        }
     }
 
     std::string strRes;

@@ -13,22 +13,9 @@ DbNet::~DbNet() {
 
 void DbNet::setNumThread(int numOfThread) {
     numThread = numOfThread;
-    //===session options===
-    // Sets the number of threads used to parallelize the execution within nodes
-    // A value of 0 means ORT will pick a default
     sessionOptions.SetIntraOpNumThreads(numThread);
-    //set OMP_NUM_THREADS=16
-
-    // Sets the number of threads used to parallelize the execution of the graph (across nodes)
-    // If sequential execution is enabled this value is ignored
-    // A value of 0 means ORT will pick a default
-    sessionOptions.SetInterOpNumThreads(numThread);
-
-    // Sets graph optimization level
-    // ORT_DISABLE_ALL -> To disable all optimizations
-    // ORT_ENABLE_BASIC -> To enable basic optimizations (Such as redundant node removals)
-    // ORT_ENABLE_EXTENDED -> To enable extended optimizations (Includes level 1 + more complex optimizations like node fusions)
-    // ORT_ENABLE_ALL -> To Enable All possible opitmizations
+    sessionOptions.SetInterOpNumThreads(1);
+    sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
     sessionOptions.SetGraphOptimizationLevel(GraphOptimizationLevel::ORT_ENABLE_EXTENDED);
 }
 
@@ -45,6 +32,10 @@ void DbNet::initModel(AAssetManager *mgr, const std::string &name) {
     free(dbModelData);
     inputNamesPtr = getInputNames(session);
     outputNamesPtr = getOutputNames(session);
+    inputNames.clear();
+    for (auto &n : inputNamesPtr) inputNames.push_back(n.get());
+    outputNames.clear();
+    for (auto &n : outputNamesPtr) outputNames.push_back(n.get());
 }
 
 std::vector<TextBox> findRsBoxes(const cv::Mat &predMat, const cv::Mat &dilateMat, ScaleParam &s,
@@ -123,32 +114,26 @@ DbNet::getTextBoxes(cv::Mat &src, ScaleParam &s, float boxScoreThresh, float box
                                                              inputShape.data(),
                                                              inputShape.size());
     assert(inputTensor.IsTensor());
-    std::vector<const char *> inputNames = {inputNamesPtr.data()->get()};
-    std::vector<const char *> outputNames = {outputNamesPtr.data()->get()};
     auto outputTensor = session->Run(Ort::RunOptions{nullptr}, inputNames.data(), &inputTensor,
                                      inputNames.size(), outputNames.data(), outputNames.size());
     assert(outputTensor.size() == 1 && outputTensor.front().IsTensor());
     std::vector<int64_t> outputShape = outputTensor[0].GetTensorTypeAndShapeInfo().GetShape();
-    int64_t outputCount = std::accumulate(outputShape.begin(), outputShape.end(), 1,
-                                          std::multiplies<int64_t>());
     float *floatArray = outputTensor.front().GetTensorMutableData<float>();
-    std::vector<float> outputData(floatArray, floatArray + outputCount);
 
     //-----Data preparation-----
-    int outHeight = outputShape[2];
-    int outWidth = outputShape[3];
+    int outHeight = static_cast<int>(outputShape[2]);
+    int outWidth = static_cast<int>(outputShape[3]);
     int area = outHeight * outWidth;
 
-    std::vector<float> predData(area, 0.0);
-    std::vector<unsigned char> cbufData(area, ' ');
-
+    cv::Mat predMat(outHeight, outWidth, CV_32F, floatArray);
+    cv::Mat cBufMat(outHeight, outWidth, CV_8UC1);
+    unsigned char *cbufPtr = cBufMat.data;
     for (int i = 0; i < area; i++) {
-        predData[i] = float(outputData[i]);
-        cbufData[i] = (unsigned char) ((outputData[i]) * 255);
+        float v = floatArray[i] * 255.0f;
+        if (v < 0.0f) v = 0.0f;
+        else if (v > 255.0f) v = 255.0f;
+        cbufPtr[i] = static_cast<unsigned char>(v);
     }
-
-    cv::Mat predMat(outHeight, outWidth, CV_32F, (float *) predData.data());
-    cv::Mat cBufMat(outHeight, outWidth, CV_8UC1, (unsigned char *) cbufData.data());
 
     //-----boxThresh-----
     const double maxValue = 255;

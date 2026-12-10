@@ -42,11 +42,11 @@ class RapidOcrEngine(
             workers.firstOrNull()?.layoutEngineAvailable == true
         }
 
-    override suspend fun recognize(bitmap: Bitmap): OcrPageResult {
+    override suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean): OcrPageResult {
         val slots = workerSlots()
         val worker = slots.receive()
         return try {
-            withContext(Dispatchers.Default) { worker.recognize(bitmap) }
+            withContext(Dispatchers.Default) { worker.recognize(bitmap, detectOrientation) }
         } finally {
             slots.trySend(worker)
         }
@@ -122,51 +122,51 @@ private class RapidOcrWorker(
 
     val layoutEngineAvailable: Boolean get() = layoutEngine != null
 
-    suspend fun recognize(bitmap: Bitmap): OcrPageResult = withContext(Dispatchers.Default) {
-        val output = Bitmap.createBitmap(bitmap.width, bitmap.height, Bitmap.Config.ARGB_8888)
-        try {
-            // 第一步：版面分析。给出页眉页脚、表格、公式的位置。
-            // 注意栏缝**不**由它决定——段落粒度的框会把双栏并成一整块，
-            // 栏缝必须等 OCR 行块出来后再算（见下面 withGutters）。
-            val rawLayout = LayoutAnalyzer.analyze(layoutEngine, bitmap)
+    suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean = true): OcrPageResult = withContext(Dispatchers.Default) {
+        // 第一步：版面分析。给出页眉页脚、表格、公式的位置。
+        // 注意栏缝**不**由它决定——段落粒度的框会把双栏并成一整块，
+        // 栏缝必须等 OCR 行块出来后再算（见下面 withGutters）。
+        val rawLayout = LayoutAnalyzer.analyze(layoutEngine, bitmap)
 
-            val result = engine.detect(bitmap, output, maxSideLen = detectMaxSideLen)
-            val blocks = result.textBlocks.map { tb ->
-                val xs = tb.boxPoint.map { it.x }
-                val ys = tb.boxPoint.map { it.y }
-                OcrBlock(
-                    text = tb.text,
-                    box = Box.of(
-                        xs.minOrNull() ?: 0, ys.minOrNull() ?: 0,
-                        xs.maxOrNull() ?: 0, ys.maxOrNull() ?: 0
-                    )
+        // 跳过调试框图克隆与绘制（直接走 nativeDetectFast），省去每页 11MB Bitmap 分配与拷贝
+        val result = engine.detectBoxes(
+            bitmap,
+            maxSideLen = detectMaxSideLen,
+            doAngle = detectOrientation
+        )
+        val blocks = result.textBlocks.map { tb ->
+            val xs = tb.boxPoint.map { it.x }
+            val ys = tb.boxPoint.map { it.y }
+            OcrBlock(
+                text = tb.text,
+                box = Box.of(
+                    xs.minOrNull() ?: 0, ys.minOrNull() ?: 0,
+                    xs.maxOrNull() ?: 0, ys.maxOrNull() ?: 0
                 )
-            }
-
-            // 第二步：用 OCR 行块重算栏缝，覆盖版面模型给的（通常是空的）结论
-            val layout = LayoutAnalyzer.withGutters(rawLayout, blocks.mapNotNull { it.box }, bitmap.width)
-
-            if (BuildConfig.DEBUG) {
-                Log.d(
-                    "ShuaLayout",
-                    "page ${bitmap.width}x${bitmap.height} analyzed=${layout.analyzed} " +
-                        "cols=${layout.columnCount} cuts=${layout.columnCuts} " +
-                        "blocks=${blocks.size} " +
-                        "table=${layout.tableBoxes.size} formula=${layout.formulaBoxes.size} " +
-                        "noise=${layout.noiseBoxes.size}"
-                )
-            }
-
-            OcrPageResult(
-                text = MlKitOcrEngine.rebuildReadingOrder(blocks, bitmap.width, layout),
-                blocks = blocks,
-                pageWidth = bitmap.width,
-                pageHeight = bitmap.height,
-                layout = layout
             )
-        } finally {
-            output.recycle()
         }
+
+        // 第二步：用 OCR 行块重算栏缝，覆盖版面模型给的（通常是空的）结论
+        val layout = LayoutAnalyzer.withGutters(rawLayout, blocks.mapNotNull { it.box }, bitmap.width)
+
+        if (BuildConfig.DEBUG) {
+            Log.d(
+                "ShuaLayout",
+                "page ${bitmap.width}x${bitmap.height} analyzed=${layout.analyzed} " +
+                    "cols=${layout.columnCount} cuts=${layout.columnCuts} " +
+                    "blocks=${blocks.size} " +
+                    "table=${layout.tableBoxes.size} formula=${layout.formulaBoxes.size} " +
+                    "noise=${layout.noiseBoxes.size}"
+            )
+        }
+
+        OcrPageResult(
+            text = MlKitOcrEngine.rebuildReadingOrder(blocks, bitmap.width, layout),
+            blocks = blocks,
+            pageWidth = bitmap.width,
+            pageHeight = bitmap.height,
+            layout = layout
+        )
     }
 
     override fun close() {

@@ -13,7 +13,7 @@ object OcrFailed : OcrOutput()
 data class OcrResult(
     val dbNetTime: Double,
     val textBlocks: ArrayList<TextBlock>,
-    var boxImg: Bitmap,
+    var boxImg: Bitmap? = null,
     var detectTime: Double,
     var strRes: String
 ) : Parcelable, OcrOutput()

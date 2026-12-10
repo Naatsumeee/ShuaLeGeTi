@@ -115,29 +115,30 @@ cv::Mat matRotateClockWise90(cv::Mat src) {
 }
 
 cv::Mat getRotateCropImage(const cv::Mat &src, std::vector<cv::Point> box) {
-    cv::Mat image;
-    src.copyTo(image);
+    if (src.empty() || src.cols <= 0 || src.rows <= 0 || box.size() < 4) {
+        return cv::Mat();
+    }
     std::vector<cv::Point> points = box;
 
     int collectX[4] = {box[0].x, box[1].x, box[2].x, box[3].x};
     int collectY[4] = {box[0].y, box[1].y, box[2].y, box[3].y};
-    int left = int(*std::min_element(collectX, collectX + 4));
-    int right = int(*std::max_element(collectX, collectX + 4));
-    int top = int(*std::min_element(collectY, collectY + 4));
-    int bottom = int(*std::max_element(collectY, collectY + 4));
+    int left = std::clamp(int(*std::min_element(collectX, collectX + 4)), 0, src.cols - 1);
+    int right = std::clamp(int(*std::max_element(collectX, collectX + 4)), left + 1, src.cols);
+    int top = std::clamp(int(*std::min_element(collectY, collectY + 4)), 0, src.rows - 1);
+    int bottom = std::clamp(int(*std::max_element(collectY, collectY + 4)), top + 1, src.rows);
 
     cv::Mat imgCrop;
-    image(cv::Rect(left, top, right - left, bottom - top)).copyTo(imgCrop);
+    src(cv::Rect(left, top, right - left, bottom - top)).copyTo(imgCrop);
 
-    for (int i = 0; i < points.size(); i++) {
+    for (int i = 0; i < 4; i++) {
         points[i].x -= left;
         points[i].y -= top;
     }
 
-    int imgCropWidth = int(sqrt(pow(points[0].x - points[1].x, 2) +
-                                pow(points[0].y - points[1].y, 2)));
-    int imgCropHeight = int(sqrt(pow(points[0].x - points[3].x, 2) +
-                                 pow(points[0].y - points[3].y, 2)));
+    int imgCropWidth = (std::max)(1, int(sqrt(pow(points[0].x - points[1].x, 2) +
+                                              pow(points[0].y - points[1].y, 2))));
+    int imgCropHeight = (std::max)(1, int(sqrt(pow(points[0].x - points[3].x, 2) +
+                                               pow(points[0].y - points[3].y, 2))));
 
     cv::Point2f ptsDst[4];
     ptsDst[0] = cv::Point2f(0., 0.);
@@ -296,7 +297,40 @@ std::vector<float> substractMeanNormalize(cv::Mat &src, const float *meanVals, c
     auto inputTensorSize = src.cols * src.rows * src.channels();
     std::vector<float> inputTensorValues(inputTensorSize);
     size_t numChannels = src.channels();
-    size_t imageSize = src.cols * src.rows;
+    size_t imageSize = static_cast<size_t>(src.cols) * static_cast<size_t>(src.rows);
+
+    if (numChannels == 3 && src.type() == CV_8UC3) {
+        float lut[3][256];
+        for (int c = 0; c < 3; ++c) {
+            const float nv = normVals[c];
+            const float bias = meanVals[c] * nv;
+            for (int v = 0; v < 256; ++v) {
+                lut[c][v] = static_cast<float>(v) * nv - bias;
+            }
+        }
+        float *out0 = inputTensorValues.data();
+        float *out1 = out0 + imageSize;
+        float *out2 = out1 + imageSize;
+        if (src.isContinuous()) {
+            const uint8_t *p = src.data;
+            for (size_t pid = 0; pid < imageSize; ++pid, p += 3) {
+                out0[pid] = lut[0][p[0]];
+                out1[pid] = lut[1][p[1]];
+                out2[pid] = lut[2][p[2]];
+            }
+        } else {
+            size_t pid = 0;
+            for (int y = 0; y < src.rows; ++y) {
+                const uint8_t *p = src.ptr<uint8_t>(y);
+                for (int x = 0; x < src.cols; ++x, p += 3, ++pid) {
+                    out0[pid] = lut[0][p[0]];
+                    out1[pid] = lut[1][p[1]];
+                    out2[pid] = lut[2][p[2]];
+                }
+            }
+        }
+        return inputTensorValues;
+    }
 
     for (size_t pid = 0; pid < imageSize; pid++) {
         for (size_t ch = 0; ch < numChannels; ++ch) {

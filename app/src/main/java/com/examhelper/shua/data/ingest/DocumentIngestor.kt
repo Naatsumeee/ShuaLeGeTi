@@ -51,6 +51,11 @@ internal class OrderedPageAccumulator(firstPage: Int, prefix: String) {
 private data class RenderedPdfPage(val page: Int, val bitmap: Bitmap)
 private data class RecognizedPdfPage(val page: Int, val text: String)
 
+internal data class PdfTextLayer(
+    val totalPages: Int,
+    val textByPage: Map<Int, String>
+)
+
 /**
  * 统一文档入口：根据 Uri 与扩展名分流到 docx / PDF / Markdown / 纯文本 / 图片五条路径，
  * 全部产出纯文本。
@@ -193,18 +198,14 @@ class DocumentIngestor(
 
         // 临时 PDF 必须保证删除：中途 OCR 抛异常时也要落到 finally，否则缓存会一直涨
         try {
-            // 第一遍：PDFBox 只用来抽「有文字层」的页。
-            //
-            // 扫描件整本都是图片，PDFBox 必然每页都抽不出东西；此时再对每页分别
-            // 做一次 OCR 判断，等于把整本 PDF 解析两遍。先一次性统计「有效文字页」
-            // 的占比，扫描件直接跳过 PDFBox 的逐页 getText（那是纯开销）。
-            val textByPage: Map<Int, String> = runCatching { extractPdfTextLayer(file) }
-                .getOrDefault(emptyMap())
-            val total = runCatching { com.tom_roush.pdfbox.pdmodel.PDDocument.load(file).use { it.numberOfPages } }
+            // 第一遍：PDFBox 只用来抽「有文字层」的页，单次打开 PDF 同时拿到总页数与文字层。
+            val textLayer = runCatching { extractPdfTextLayer(file, resumeFrom) }
                 .getOrElse {
                     file.delete()
-                    throw IllegalArgumentException("无法打开 PDF：${it.message}")
+                    throw IllegalArgumentException("无法打开 PDF：${it.message}", it)
                 }
+            val total = textLayer.totalPages
+            val textByPage = textLayer.textByPage
             val startPage = resumeFrom.coerceIn(1, total + 1)
             val accumulator = OrderedPageAccumulator(startPage, resumePrefix)
             val pagesToOcr = mutableListOf<Int>()
@@ -285,19 +286,23 @@ class DocumentIngestor(
      * `stripper.startPage/endPage + getText(doc)`，一次导入相当于把整份 PDF
      * 走 total 遍。47 页扫描件上这就是「导入极慢」的主要来源。
      */
-    private fun extractPdfTextLayer(file: java.io.File): Map<Int, String> {
+    private fun extractPdfTextLayer(file: java.io.File, resumeFrom: Int = 1): PdfTextLayer {
         val out = HashMap<Int, String>()
+        var total = 0
         com.tom_roush.pdfbox.pdmodel.PDDocument.load(file).use { doc ->
-            val stripper = PDFTextStripper()
-            stripper.sortByPosition = true
-            val total = doc.numberOfPages
-            for (i in 1..total) {
-                stripper.startPage = i
-                stripper.endPage = i
-                out[i] = runCatching { stripper.getText(doc) }.getOrDefault("")
+            total = doc.numberOfPages
+            val start = resumeFrom.coerceIn(1, total + 1)
+            if (start <= total) {
+                val stripper = PDFTextStripper()
+                stripper.sortByPosition = true
+                for (i in start..total) {
+                    stripper.startPage = i
+                    stripper.endPage = i
+                    out[i] = runCatching { stripper.getText(doc) }.getOrDefault("")
+                }
             }
         }
-        return out
+        return PdfTextLayer(totalPages = total, textByPage = out)
     }
 
     private fun cachePdf(uri: Uri): java.io.File {
@@ -358,7 +363,8 @@ class DocumentIngestor(
                 for (page in rendered) {
                     try {
                         val text = try {
-                            ocrEngine.recognize(page.bitmap).text
+                            // PDF 渲染页方向固定正向，关闭 AngleNet 方向分类以节省每行一次推理
+                            ocrEngine.recognize(page.bitmap, detectOrientation = false).text
                         } catch (e: CancellationException) {
                             throw e
                         } catch (t: Throwable) {

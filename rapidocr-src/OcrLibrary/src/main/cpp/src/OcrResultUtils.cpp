@@ -4,6 +4,17 @@
 OcrResultUtils::OcrResultUtils(JNIEnv *env, OcrResult &ocrResult, jobject boxImg) {
     jniEnv = env;
 
+    jListClass = env->FindClass("java/util/ArrayList");
+    jListConstructor = env->GetMethodID(jListClass, "<init>", "()V");
+    jListAdd = env->GetMethodID(jListClass, "add", "(Ljava/lang/Object;)Z");
+
+    jPointClass = env->FindClass("com/benjaminwan/ocrlibrary/Point");
+    jPointConstructor = env->GetMethodID(jPointClass, "<init>", "(II)V");
+
+    jTextBlockClass = env->FindClass("com/benjaminwan/ocrlibrary/TextBlock");
+    jTextBlockConstructor = env->GetMethodID(jTextBlockClass, "<init>",
+                                               "(Ljava/util/ArrayList;FIFDLjava/lang/String;[FDD)V");
+
     jclass jOcrResultClass = env->FindClass("com/benjaminwan/ocrlibrary/OcrResult");
 
     if (jOcrResultClass == NULL) {
@@ -20,9 +31,17 @@ OcrResultUtils::OcrResultUtils(JNIEnv *env, OcrResult &ocrResult, jobject boxImg
 
     jOcrResult = env->NewObject(jOcrResultClass, jOcrResultConstructor, dbNetTime,
                                 textBlocks, boxImg, detectTime, jStrRest);
+    env->DeleteLocalRef(textBlocks);
+    env->DeleteLocalRef(jStrRest);
+    env->DeleteLocalRef(jOcrResultClass);
 }
 
 OcrResultUtils::~OcrResultUtils() {
+    if (jniEnv != NULL) {
+        if (jListClass != nullptr) jniEnv->DeleteLocalRef(jListClass);
+        if (jPointClass != nullptr) jniEnv->DeleteLocalRef(jPointClass);
+        if (jTextBlockClass != nullptr) jniEnv->DeleteLocalRef(jTextBlockClass);
+    }
     jniEnv = NULL;
 }
 
@@ -30,40 +49,16 @@ jobject OcrResultUtils::getJObject() {
     return jOcrResult;
 }
 
-jclass OcrResultUtils::newJListClass() {
-    jclass clazz = jniEnv->FindClass("java/util/ArrayList");
-    if (clazz == NULL) {
-        LOGE("ArrayList class is null");
-        return NULL;
-    }
-    return clazz;
-}
-
-jmethodID OcrResultUtils::getListConstructor(jclass clazz) {
-    jmethodID constructor = jniEnv->GetMethodID(clazz, "<init>", "()V");
-    return constructor;
-}
-
 jobject OcrResultUtils::newJPoint(cv::Point &point) {
-    jclass clazz = jniEnv->FindClass("com/benjaminwan/ocrlibrary/Point");
-    if (clazz == NULL) {
-        LOGE("Point class is null");
-        return NULL;
-    }
-    jmethodID constructor = jniEnv->GetMethodID(clazz, "<init>", "(II)V");
-    jobject obj = jniEnv->NewObject(clazz, constructor, point.x, point.y);
-    return obj;
+    return jniEnv->NewObject(jPointClass, jPointConstructor, point.x, point.y);
 }
 
 jobject OcrResultUtils::newJBoxPoint(std::vector<cv::Point> &boxPoint) {
-    jclass jListClass = newJListClass();
-    jmethodID jListConstructor = getListConstructor(jListClass);
     jobject jList = jniEnv->NewObject(jListClass, jListConstructor);
-    jmethodID jListAdd = jniEnv->GetMethodID(jListClass, "add", "(Ljava/lang/Object;)Z");
-
-    for (auto point : boxPoint) {
+    for (auto &point : boxPoint) {
         jobject jPoint = newJPoint(point);
         jniEnv->CallBooleanMethod(jList, jListAdd, jPoint);
+        jniEnv->DeleteLocalRef(jPoint);
     }
     return jList;
 }
@@ -74,38 +69,32 @@ jobject OcrResultUtils::getTextBlock(TextBlock &textBlock) {
     jfloat jAngleScore = (jfloat) textBlock.angleScore;
     jdouble jAngleTime = (jdouble) textBlock.angleTime;
     jstring jText = newJStringUtf8(jniEnv, textBlock.text);
-    jobject jCharScores = newJScoreArray(textBlock.charScores);
+    jfloatArray jCharScores = newJScoreArray(textBlock.charScores);
     jdouble jCrnnTime = (jdouble) textBlock.crnnTime;
     jdouble jBlockTime = (jdouble) textBlock.blockTime;
-    jclass clazz = jniEnv->FindClass("com/benjaminwan/ocrlibrary/TextBlock");
-    if (clazz == NULL) {
-        LOGE("TextBlock class is null");
-        return NULL;
-    }
-    jmethodID constructor = jniEnv->GetMethodID(clazz, "<init>",
-                                                "(Ljava/util/ArrayList;FIFDLjava/lang/String;[FDD)V");
-    jobject obj = jniEnv->NewObject(clazz, constructor, jBoxPint, jBoxScore, textBlock.angleIndex,
-                                    jAngleScore, jAngleTime, jText, jCharScores, jCrnnTime,
-                                    jBlockTime);
+    jobject obj = jniEnv->NewObject(jTextBlockClass, jTextBlockConstructor, jBoxPint, jBoxScore,
+                                    textBlock.angleIndex, jAngleScore, jAngleTime, jText,
+                                    jCharScores, jCrnnTime, jBlockTime);
+    jniEnv->DeleteLocalRef(jBoxPint);
+    jniEnv->DeleteLocalRef(jText);
+    jniEnv->DeleteLocalRef(jCharScores);
     return obj;
 }
 
 jobject OcrResultUtils::getTextBlocks(std::vector<TextBlock> &textBlocks) {
-    jclass jListClass = newJListClass();
-    jmethodID jListConstructor = getListConstructor(jListClass);
     jobject jList = jniEnv->NewObject(jListClass, jListConstructor);
-    jmethodID jListAdd = jniEnv->GetMethodID(jListClass, "add", "(Ljava/lang/Object;)Z");
-
-    for (int i = 0; i < textBlocks.size(); ++i) {
-        auto textBlock = textBlocks[i];
-        jobject jTextBlock = getTextBlock(textBlock);
+    for (size_t i = 0; i < textBlocks.size(); ++i) {
+        jobject jTextBlock = getTextBlock(textBlocks[i]);
         jniEnv->CallBooleanMethod(jList, jListAdd, jTextBlock);
+        jniEnv->DeleteLocalRef(jTextBlock);
     }
     return jList;
 }
 
 jfloatArray OcrResultUtils::newJScoreArray(std::vector<float> &scores) {
-    jfloatArray jScores = jniEnv->NewFloatArray(scores.size());
-    jniEnv->SetFloatArrayRegion(jScores, 0, scores.size(), (jfloat *) scores.data());
+    jfloatArray jScores = jniEnv->NewFloatArray((jsize) scores.size());
+    if (!scores.empty()) {
+        jniEnv->SetFloatArrayRegion(jScores, 0, (jsize) scores.size(), (jfloat *) scores.data());
+    }
     return jScores;
 }

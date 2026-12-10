@@ -52,6 +52,15 @@ class OcrEngine(context: Context, threads: Int = DEFAULT_THREADS) : Closeable {
         )
     }
 
+    fun detectBoxes(input: Bitmap, maxSideLen: Int, doAngle: Boolean = this.doAngle): OcrResult {
+        check(handle != 0L) { "RapidOCR 已释放" }
+        return nativeDetectFast(
+            handle, input, padding, maxSideLen,
+            boxScoreThresh, boxThresh,
+            unClipRatio, doAngle, mostAngle
+        )
+    }
+
     private external fun nativeCreate(
         assetManager: AssetManager,
         numThread: Int, detName: String,
@@ -61,6 +70,13 @@ class OcrEngine(context: Context, threads: Int = DEFAULT_THREADS) : Closeable {
     private external fun nativeDetect(
         handle: Long,
         input: Bitmap, output: Bitmap, padding: Int, maxSideLen: Int,
+        boxScoreThresh: Float, boxThresh: Float,
+        unClipRatio: Float, doAngle: Boolean, mostAngle: Boolean
+    ): OcrResult
+
+    private external fun nativeDetectFast(
+        handle: Long,
+        input: Bitmap, padding: Int, maxSideLen: Int,
         boxScoreThresh: Float, boxThresh: Float,
         unClipRatio: Float, doAngle: Boolean, mostAngle: Boolean
     ): OcrResult

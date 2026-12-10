@@ -76,6 +76,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val processingImages: Boolean = false,
         val editingQuadPageId: String? = null,
         val exportNotice: String? = null,
+        val notice: String? = null,
         val error: String? = null,
         val providersReady: Boolean = false,
         /** 本次解析所用模型的 model 名（成本按它挑价目挡位：flash / v4-pro 差一个数量级） */
@@ -611,23 +612,28 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val jobId = _state.value.pendingDraftJobId ?: UUID.randomUUID().toString().take(18)
         val s = _state.value
         viewModelScope.launch {
+            val provider = withContext(Dispatchers.IO) {
+                providerDao.getPrimary() ?: providerDao.observeAll().first().firstOrNull { it.enabled }
+            }
+            val (effectiveParseMode, fallbackNotice) = ImportPipelineWorker.resolveEffectiveParseMode(
+                requestedMode = parseMode,
+                hasProvider = provider != null
+            )
             // 预写任务行，抢占唯一工作名
             jobDao.upsert(
                 ImportJob(
                     id = jobId, bankName = s.bankName.ifBlank { "导入题库" },
                     sourceName = s.sourceName, targetBankId = s.targetBankId,
-                    stage = "INGEST"
+                    stage = "INGEST",
+                    message = fallbackNotice
                 )
             )
-            val provider = withContext(Dispatchers.IO) {
-                providerDao.getPrimary() ?: providerDao.observeAll().first().firstOrNull { it.enabled }
-            }
             ImportPipelineWorker.enqueue(
                 context = getApplication(),
                 jobId = jobId, uri = uri,
                 bankName = s.bankName.ifBlank { "导入题库" },
                 sourceName = s.sourceName,
-                parseMode = parseMode,
+                parseMode = effectiveParseMode,
                 providerId = provider?.id,
                 concurrency = s.concurrency,
                 ocrEngine = ocrEngine,
@@ -645,6 +651,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 pendingImageBatchDir = null,
                 pendingDraftJobId = null,
                 imagePages = emptyList(),
+                notice = fallbackNotice ?: _state.value.notice,
                 // 必须把实际解析用的模型写回 state：成本展示按它挑价目挡位，
                 // 漏了这一步 providerModel 永远是 null → 界面恒定显示「未知模型不计价」。
                 providerModel = provider?.model ?: _state.value.providerModel
@@ -877,6 +884,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
 
     fun clearError() {
         _state.value = _state.value.copy(error = null)
+    }
+
+    fun clearNotice() {
+        _state.value = _state.value.copy(notice = null)
     }
 
     private fun queryDisplayName(uri: Uri): String? = runCatching {

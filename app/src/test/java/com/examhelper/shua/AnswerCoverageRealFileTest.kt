@@ -77,7 +77,7 @@ class AnswerCoverageRealFileTest {
 
         // 第七章实测答案表 1..25 与本组客观题数量完全对上，是「按题号精确绑定」
         // 最干净的样本，单独盯一条，防止序号兜底逻辑被误改。
-        assertEquals("第七章客观题应全部绑定", 15, items.indices.count {
+        assertEquals("第七章客观题应全部绑定", 25, items.indices.count {
             items[it].chapter?.contains("七章") == true && items[it].objectiveType && it in bound
         })
     }

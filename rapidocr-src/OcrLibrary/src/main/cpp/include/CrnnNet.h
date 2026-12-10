@@ -21,6 +21,8 @@ public:
 
     std::vector<TextLine> getTextLines(std::vector<cv::Mat> &partImg);
 
+    int getNumThread() const { return numThread; }
+
 private:
     // 必须显式初始化为 nullptr：旧代码留空、构造函数又是空的，if (session != nullptr) delete session; 读到的是随机值，首次 init 就 SIGSEGV（CrnnNet::initModel 崩过）。
     Ort::Session *session = nullptr;
@@ -30,6 +32,8 @@ private:
 
     std::vector<Ort::AllocatedStringPtr> inputNamesPtr;
     std::vector<Ort::AllocatedStringPtr> outputNamesPtr;
+    std::vector<const char *> inputNames;
+    std::vector<const char *> outputNames;
 
     const float meanValues[3] = {127.5, 127.5, 127.5};
     const float normValues[3] = {1.0 / 127.5, 1.0 / 127.5, 1.0 / 127.5};
@@ -37,9 +41,9 @@ private:
 
     std::vector<std::string> keys;
 
-    TextLine scoreToTextLine(const std::vector<float> &outputData, int h, int w);
+    TextLine scoreToTextLine(const float *outputData, size_t dataSize, int h, int w) const;
 
-    TextLine getTextLine(cv::Mat &src);
+    TextLine getTextLine(const cv::Mat &src) const;
 };
 
 

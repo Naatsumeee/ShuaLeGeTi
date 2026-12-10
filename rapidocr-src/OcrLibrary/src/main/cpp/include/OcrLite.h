@@ -23,7 +23,8 @@ public:
 
     OcrResult detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
                      float boxScoreThresh, float boxThresh,
-                     float unClipRatio, bool doAngle, bool mostAngle);
+                     float unClipRatio, bool doAngle, bool mostAngle,
+                     bool drawBoxImg = true);
 
 private:
     bool isLOG = true;
