@@ -266,7 +266,9 @@ class BankDetailViewModel @JvmOverloads constructor(
     var lastExport: String? = null
         private set
 
-    data class ExportStats(val total: Int, val withAnswer: Int, val aiCount: Int)
+    data class ExportStats(val total: Int, val withAnswer: Int, val aiCount: Int, val imageCount: Int = 0) {
+        val hasImages: Boolean get() = imageCount > 0
+    }
 
     suspend fun exportStats(bankId: Long): ExportStats? {
         val bank = bankRepo.getBank(bankId) ?: return null
@@ -274,7 +276,8 @@ class BankDetailViewModel @JvmOverloads constructor(
         return ExportStats(
             total = bank.questionCount,
             withAnswer = bank.questionCount - noAnswer,
-            aiCount = bankRepo.countAiGenerated(bankId)
+            aiCount = bankRepo.countAiGenerated(bankId),
+            imageCount = bankRepo.bankImageCount(bankId)
         )
     }
 
@@ -293,6 +296,36 @@ class BankDetailViewModel @JvmOverloads constructor(
                 } ?: error("无法写入文件")
             }.onSuccess {
                 lastExport = "导出成功（${if (includeAiGenerated) "含" else "不含"}AI答案）"
+                _exportMessage.value = lastExport
+            }.onFailure {
+                lastExport = "导出失败：${it.message}"
+                _exportMessage.value = lastExport
+            }
+        }
+    }
+
+    /** 含配图题库导出为 `.qbk` 压缩包（bank.json + images 目录） */
+    fun exportQbkTo(uri: android.net.Uri, bankId: Long, includeAiGenerated: Boolean, context: android.content.Context) {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val file = bankRepo.exportBank(bankId, includeAiGenerated) ?: error("题库不存在")
+                val jsonBytes = kotlinx.serialization.json.Json {
+                    prettyPrint = true
+                    ignoreUnknownKeys = true
+                }.encodeToString(file).toByteArray(Charsets.UTF_8)
+                val images = linkedMapOf<String, ByteArray>()
+                file.questions.flatMap { it.images }.distinct().forEach { name ->
+                    val f = com.examhelper.shua.data.storage.QuestionImageStore.resolveFile(context, name)
+                    if (f != null && f.isFile) {
+                        images[name] = f.readBytes()
+                    }
+                }
+                val qbkBytes = com.examhelper.shua.data.export.QbkArchive.build(jsonBytes, images)
+                context.contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(qbkBytes)
+                } ?: error("无法写入文件")
+            }.onSuccess {
+                lastExport = "已导出 .qbk 题库包（${if (includeAiGenerated) "含" else "不含"}AI答案）"
                 _exportMessage.value = lastExport
             }.onFailure {
                 lastExport = "导出失败：${it.message}"
@@ -330,7 +363,12 @@ class BankDetailViewModel @JvmOverloads constructor(
                         answer = q.answer,
                         analysis = q.analysis,
                         deepSolved = !q.analysis.isNullOrBlank(),
-                        minimalSolved = !q.analysis.isNullOrBlank()
+                        minimalSolved = !q.analysis.isNullOrBlank(),
+                        imagePaths = com.examhelper.shua.data.model.JsonCodec.decodeImages(q.imagesJson)
+                            .mapNotNull { name ->
+                                com.examhelper.shua.data.storage.QuestionImageStore
+                                    .resolveFile(context, name)?.absolutePath
+                            }
                     )
                 }
                 val bytes = com.examhelper.shua.data.pdf.WrongBookPdfRenderer.render(

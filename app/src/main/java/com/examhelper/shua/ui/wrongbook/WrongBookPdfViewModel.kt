@@ -358,7 +358,13 @@ class WrongBookPdfViewModel(
             answer = answer,
             analysis = analysis,
             deepSolved = deepSolved,
-            minimalSolved = minimalSolved
+            minimalSolved = minimalSolved,
+            imagePaths = JsonCodec.decodeImages(imagesJson).mapNotNull { name ->
+                runCatching {
+                    com.examhelper.shua.data.storage.QuestionImageStore
+                        .resolveFile(com.examhelper.shua.ShuaApp.instance, name)?.absolutePath
+                }.getOrNull()
+            }
         )
     }
 }

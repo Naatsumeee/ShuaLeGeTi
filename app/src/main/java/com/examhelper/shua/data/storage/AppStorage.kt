@@ -35,6 +35,7 @@ object AppStorage {
     private const val DIR_TEMP = "temp"
     private const val DIR_CAMERA = "camera"
     private const val DIR_SFX = "sfx"
+    private const val DIR_QUESTION_IMAGES = "question_images"
 
     /** 导入任务中间产物的保留期：超过则视为废弃任务，启动时清理 */
     private val IMPORT_RETENTION_MS = TimeUnit.DAYS.toMillis(7)
@@ -65,6 +66,10 @@ object AppStorage {
     /** 合成音效目录 */
     fun sfxDir(context: Context): File = ensureDir(File(context.cacheDir, DIR_SFX))
 
+    /** 题目配图永久存储目录（放在 filesDir，避免被系统清理缓存误删） */
+    fun questionImagesDir(context: Context): File =
+        ensureDir(File(context.filesDir, DIR_QUESTION_IMAGES))
+
     // ---------- 具体文件 ----------
 
     /** 导入任务的 OCR 原文（断点续跑依据：已落盘即不再重复 OCR） */
@@ -86,6 +91,10 @@ object AppStorage {
     /** 多图扫描导入的已预处理图片目录 */
     fun importImageBatchDir(context: Context, jobId: String): File =
         ensureDir(File(importDir(context), "imgs_$jobId"))
+
+    /** 本次导入提取的题目配图暂存目录（确认入库时晋升到 filesDir/question_images） */
+    fun importQuestionImagesDir(context: Context, jobId: String): File =
+        ensureDir(File(importDir(context), "qimgs_$jobId"))
 
     /** 扫描件预览/调试临时图片文件 */
     fun newScanTempImage(context: Context): File =
@@ -153,6 +162,7 @@ object AppStorage {
         runCatching { importOcrProgressFile(context, jobId).delete() }
         runCatching { importParsedFile(context, jobId).delete() }
         runCatching { importImageBatchDir(context, jobId).deleteRecursively() }
+        runCatching { importQuestionImagesDir(context, jobId).deleteRecursively() }
     }
 
     // ---------- 内部 ----------

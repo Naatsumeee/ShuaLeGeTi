@@ -238,11 +238,10 @@ fun ImportScreen(
                         }
                         vm.openCameraCapture()
                     }
-                    SecondaryAction("导入 .json", Modifier.weight(1f)) {
-                        // 各家文件管理器给 .json 报的 MIME 不统一（常见 text/plain、
-                        // application/octet-stream），只筛 application/json 会让文件变灰选不中
+                    SecondaryAction("导入 .json / .qbk", Modifier.weight(1f)) {
+                        // 各家文件管理器给 .json/.qbk 报的 MIME 不统一，放开类型避免文件变灰选不中
                         jsonPicker.launch(
-                            arrayOf("application/json", "text/plain", "application/octet-stream")
+                            arrayOf("application/json", "text/plain", "application/octet-stream", "application/zip", "*/*")
                         )
                     }
                 }
@@ -261,7 +260,7 @@ fun ImportScreen(
                 }
                 if (promptCopied) {
                     Text(
-                        "已复制提示词，整理为 .json 后点击「导入 .json」即可",
+                        "已复制提示词，整理为 .json 后点击「导入 .json / .qbk」即可",
                         style = MaterialTheme.typography.labelSmall,
                         color = extra.terracottaDeep
                     )
@@ -553,6 +552,30 @@ fun ImportScreen(
                         }
                     }
                 }
+                PaperCard(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "提取题目配图",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "PDF 高清版面裁切 / Word 媒体提取（默认关闭）",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = state.extractImages,
+                            onCheckedChange = vm::setExtractImages
+                        )
+                    }
+                }
                 val cacheDecisionPending =
                     state.checkingOcrCache || (state.cachedOcrAt != null && !state.ocrChoiceResolved)
                 PrimaryAction(
@@ -691,7 +714,10 @@ fun ImportScreen(
                             contentPadding = PaddingValues(bottom = 20.dp)
                         ) {
                             itemsIndexed(state.preview.takeLast(100)) { i, q ->
-                                ParsedCard(state.preview.size - (state.preview.takeLast(100)).size + i + 1, q)
+                                val stagingDirs = state.jobId?.let { jid ->
+                                    listOf(com.examhelper.shua.data.storage.AppStorage.importQuestionImagesDir(context, jid))
+                                }.orEmpty()
+                                ParsedCard(state.preview.size - (state.preview.takeLast(100)).size + i + 1, q, stagingDirs)
                             }
                         }
                     } else {
@@ -766,7 +792,12 @@ fun ImportScreen(
                             }
                         }
                     }
-                    itemsIndexed(state.preview) { i, q -> ParsedCard(i + 1, q) }
+                    itemsIndexed(state.preview) { i, q ->
+                        val stagingDirs = state.jobId?.let { jid ->
+                            listOf(com.examhelper.shua.data.storage.AppStorage.importQuestionImagesDir(context, jid))
+                        }.orEmpty()
+                        ParsedCard(i + 1, q, stagingDirs)
+                    }
                 }
                 if (state.stage == ImportViewModel.Stage.SAVING) {
                     Row(
@@ -1131,7 +1162,7 @@ private fun StreamPreviewCard(tail: String) {
 }
 
 @Composable
-private fun ParsedCard(index: Int, q: ParsedLine) {
+private fun ParsedCard(index: Int, q: ParsedLine, extraDirs: List<java.io.File> = emptyList()) {
     val extra = shuaColors
     val compact = isCompactWidth()
     PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(15.dp)) {
@@ -1167,6 +1198,12 @@ private fun ParsedCard(index: Int, q: ParsedLine) {
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 3,
                 overflow = TextOverflow.Ellipsis
+            )
+            com.examhelper.shua.ui.components.QuestionImagesRow(
+                imageNames = q.images,
+                interactive = true,
+                extraDirs = extraDirs,
+                maxHeight = 130.dp
             )
             if (q.options.isNotEmpty()) {
                 Text(

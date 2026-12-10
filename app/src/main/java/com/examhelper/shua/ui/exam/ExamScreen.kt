@@ -189,6 +189,10 @@ fun ExamScreen(
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
+                                com.examhelper.shua.ui.components.QuestionImagesRow(
+                                    imageNames = JsonCodec.decodeImages(q.imagesJson),
+                                    interactive = true
+                                )
                             }
                         }
 

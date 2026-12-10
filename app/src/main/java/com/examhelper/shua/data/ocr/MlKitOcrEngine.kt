@@ -39,6 +39,7 @@ interface OcrProvider {
     /** 向用户展示的并发档位（1~4 路），与内部流水线协程槽位数 [concurrency] 解耦。 */
     val displayLanes: Int get() = concurrency
     suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean = true): OcrPageResult
+    suspend fun analyzeLayout(bitmap: Bitmap): PageLayout = PageLayout.NONE
     fun close() = Unit
 }
 

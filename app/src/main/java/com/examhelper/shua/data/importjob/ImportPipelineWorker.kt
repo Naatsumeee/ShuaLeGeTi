@@ -68,6 +68,7 @@ class ImportPipelineWorker(
         const val KEY_OCR_FINGERPRINT = "ocrFingerprint"
         const val KEY_REUSE_CACHED_OCR = "reuseCachedOcr"
         const val KEY_IMAGE_BATCH_DIR = "imageBatchDir"
+        const val KEY_EXTRACT_IMAGES = "extractImages"
         const val CHANNEL_ID = "import_pipeline"
 
         /** 预览框里保留的模型输出尾巴长度（字符） */
@@ -101,7 +102,8 @@ class ImportPipelineWorker(
             ocrConcurrency: Int = 1,
             ocrFingerprint: String? = null,
             reuseCachedOcr: Boolean = false,
-            imageBatchDir: String? = null
+            imageBatchDir: String? = null,
+            extractImages: Boolean = false
         ): UUID {
             val request = OneTimeWorkRequestBuilder<ImportPipelineWorker>()
                 .setInputData(
@@ -117,7 +119,8 @@ class ImportPipelineWorker(
                         KEY_OCR_CONCURRENCY to ocrConcurrency.coerceIn(1, 4),
                         KEY_OCR_FINGERPRINT to (ocrFingerprint ?: ""),
                         KEY_REUSE_CACHED_OCR to reuseCachedOcr,
-                        KEY_IMAGE_BATCH_DIR to (imageBatchDir ?: "")
+                        KEY_IMAGE_BATCH_DIR to (imageBatchDir ?: ""),
+                        KEY_EXTRACT_IMAGES to extractImages
                     )
                 )
                 .setConstraints(Constraints.NONE)
@@ -214,6 +217,7 @@ class ImportPipelineWorker(
         }
         val ocrFingerprint = inputData.getString(KEY_OCR_FINGERPRINT).orEmpty()
         val reuseCachedOcr = inputData.getBoolean(KEY_REUSE_CACHED_OCR, false)
+        val extractImages = inputData.getBoolean(KEY_EXTRACT_IMAGES, false)
         var streamTailScope: CoroutineScope? = null
 
         try {
@@ -236,7 +240,7 @@ class ImportPipelineWorker(
                 updateJob(jobId) {
                     it.copy(stage = "INGEST", message = "正在识别文件内容", totalUnits = 0, doneUnits = 0)
                 }
-                val cachedText = if (reuseCachedOcr && ocrFingerprint.isNotBlank()) {
+                val cachedText = if (!extractImages && reuseCachedOcr && ocrFingerprint.isNotBlank()) {
                     OcrCache.read(applicationContext, ocrFingerprint, ocrEngine)
                 } else {
                     null
@@ -268,7 +272,14 @@ class ImportPipelineWorker(
                     try {
                         // 逐页落盘：47 页扫描件要跑十几分钟，进程被杀时不该整段作废。
                         // 续跑依据是 raw 文件里的「已完成页数」侧车文件（见 ocrProgressFile）。
-                        val ingestor = DocumentIngestor(applicationContext, ocr)
+                        val ingestor = DocumentIngestor(applicationContext, ocr).apply {
+                            this.extractImages = extractImages
+                            this.imageOutputDir = if (extractImages) {
+                                com.examhelper.shua.data.storage.AppStorage.importQuestionImagesDir(applicationContext, jobId)
+                            } else {
+                                null
+                            }
+                        }
                         val progressFile = com.examhelper.shua.data.storage.AppStorage
                             .importOcrProgressFile(applicationContext, jobId)
                         val donePages = runCatching {
@@ -517,6 +528,15 @@ class ImportPipelineWorker(
                                 ChunkWorkResult(
                                     index,
                                     dtoList.mapIndexed { i, dto ->
+                                        val bound = com.examhelper.shua.data.parse.QuestionImageTokens.cleanAndBind(
+                                            com.examhelper.shua.data.model.ParsedQuestion(
+                                                stem = dto.stem,
+                                                sharedStem = dto.sharedStem,
+                                                options = dto.options.toMutableList(),
+                                                analysis = dto.analysis,
+                                                images = dto.images.distinct().toMutableList()
+                                            )
+                                        )
                                         ParsedLine(
                                             chunkIndex = index,
                                             indexInChunk = i,
@@ -524,17 +544,18 @@ class ImportPipelineWorker(
                                             chapter = ChunkPlanner.resolveChapter(section, dto.chapter),
                                             type = LlmQuestionParser.mapType(dto.type).name,
                                             subtype = dto.subtype,
-                                            stem = dto.stem,
+                                            stem = bound.stem,
                                             // 原文题号：章末集中答案表按题号索引，没有它就只能按顺序猜，
                                             // 遇到答案表跳号会整列错位（答案覆盖率极低的根因之一）
                                             number = dto.number ?: com.examhelper.shua.data.parse.AnswerBinder
-                                                .leadingNumberOf(dto.stem),
-                                            sharedStem = dto.sharedStem,
+                                                .leadingNumberOf(bound.stem),
+                                            sharedStem = bound.sharedStem,
                                             sharedOptions = dto.sharedOptions,
-                                            options = dto.options,
+                                            options = bound.options,
                                             answer = dto.answer,
-                                            analysis = dto.analysis,
-                                            page = dto.page
+                                            analysis = bound.analysis,
+                                            page = dto.page,
+                                            images = bound.images
                                         )
                                     }
                                 )
@@ -803,7 +824,8 @@ class ImportPipelineWorker(
             options = q.options,
             answer = q.answer,
             analysis = q.analysis,
-            page = q.sourcePage
+            page = q.sourcePage,
+            images = q.images
         )
     }
 
@@ -887,7 +909,8 @@ class ImportPipelineWorker(
                         number = q.sourceNumber,
                         stem = q.stem, sharedStem = q.sharedStem,
                         sharedOptions = q.sharedOptions, options = q.options,
-                        answer = q.answer, analysis = q.analysis, page = q.sourcePage
+                        answer = q.answer, analysis = q.analysis, page = q.sourcePage,
+                        images = q.images
                     )
                 )
             }.joinToString("\n")

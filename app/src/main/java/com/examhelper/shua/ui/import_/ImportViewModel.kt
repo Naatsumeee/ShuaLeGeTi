@@ -91,6 +91,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val checkingOcrCache: Boolean = false,
         val ocrChoiceResolved: Boolean = false,
         val reuseCachedOcr: Boolean = false,
+        val extractImages: Boolean = false,
         /** 分析过程日志（最新在下） */
         val log: List<String> = emptyList()
     )
@@ -600,6 +601,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         )
     }
 
+    fun setExtractImages(enabled: Boolean) {
+        _state.value = _state.value.copy(extractImages = enabled)
+    }
+
     /** 启动后台流水线 */
     fun startPipeline(parseMode: String, ocrEngine: String = _state.value.ocrEngine) {
         val uri = _state.value.pendingUri
@@ -625,7 +630,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     id = jobId, bankName = s.bankName.ifBlank { "导入题库" },
                     sourceName = s.sourceName, targetBankId = s.targetBankId,
                     stage = "INGEST",
-                    message = fallbackNotice
+                    message = fallbackNotice,
+                    extractImages = s.extractImages
                 )
             )
             ImportPipelineWorker.enqueue(
@@ -642,7 +648,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 } else 1,
                 ocrFingerprint = s.ocrFingerprint,
                 reuseCachedOcr = s.reuseCachedOcr && s.cachedOcrAt != null,
-                imageBatchDir = batchDir
+                imageBatchDir = batchDir,
+                extractImages = s.extractImages
             )
             _state.value = _state.value.copy(
                 stage = Stage.RUNNING,
@@ -803,6 +810,14 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     pq.sharedOptions.addAll(sopts)
                     pq
                 }
+                val allImages = parsed.flatMap { it.images }.distinct()
+                if (allImages.isNotEmpty()) {
+                    com.examhelper.shua.data.storage.QuestionImageStore.promoteStagedImages(
+                        getApplication(),
+                        com.examhelper.shua.data.storage.AppStorage.importQuestionImagesDir(getApplication(), job.id),
+                        allImages
+                    )
+                }
                 val targetId = s.targetBankId ?: job.targetBankId
                 if (targetId != null) {
                     bankRepo.appendQuestions(targetId, parsed)
@@ -845,24 +860,43 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         com.examhelper.shua.data.storage.AppStorage.deleteImportArtifacts(getApplication(), job.id)
     }
 
-    /** 标准题库 JSON 直接导入（不经后台） */
+    /** 标准题库 JSON 或带配图 .qbk 题库包直接导入（不经后台） */
     fun importBankFile(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
-                val bytes = getApplication<Application>().contentResolver.openInputStream(uri)
+                val app = getApplication<Application>()
+                val bytes = app.contentResolver.openInputStream(uri)
                     ?.use { it.readBytes() } ?: error("无法读取文件")
-                // 统一走 TextDecoder：带 BOM 的 JSON 会让 decodeFromString 直接抛
-                // 「Expected start of the object '{'」，而 GBK 存的中文题库会变乱码。
-                val text = com.examhelper.shua.data.ingest.TextDecoder.decode(bytes)
-                try {
-                    com.examhelper.shua.data.model.JsonCodec.json
-                        .decodeFromString<com.examhelper.shua.data.model.ShuaBankFile>(text)
-                } catch (e: Exception) {
-                    // 不是本 App 导出的严格格式 → 走宽容解析，兼容 AI 直接生成的 JSON
-                    com.examhelper.shua.data.model.BankJsonImport.parse(
-                        text,
-                        fallbackName = queryDisplayName(uri)?.substringBeforeLast('.').orEmpty()
+                val fallbackName = queryDisplayName(uri)?.substringBeforeLast('.').orEmpty()
+                if (com.examhelper.shua.data.export.QbkArchive.isQbkZip(bytes)) {
+                    val parsed = com.examhelper.shua.data.export.QbkArchive.read(bytes, fallbackName)
+                    val destDir = com.examhelper.shua.data.storage.AppStorage.questionImagesDir(app)
+                    val remap = hashMapOf<String, String>()
+                    parsed.images.forEach { (oldName, imgBytes) ->
+                        val ext = oldName.substringAfterLast('.', "jpg")
+                        val saved = com.examhelper.shua.data.storage.QuestionImageStore
+                            .saveBytes(imgBytes, ext, destDir)
+                        if (saved != null) remap[oldName] = saved
+                    }
+                    parsed.bank.copy(
+                        questions = parsed.bank.questions.map { q ->
+                            q.copy(images = q.images.mapNotNull { remap[it] })
+                        }
                     )
+                } else {
+                    // 统一走 TextDecoder：带 BOM 的 JSON 会让 decodeFromString 直接抛
+                    // 「Expected start of the object '{'」，而 GBK 存的中文题库会变乱码。
+                    val text = com.examhelper.shua.data.ingest.TextDecoder.decode(bytes)
+                    try {
+                        com.examhelper.shua.data.model.JsonCodec.json
+                            .decodeFromString<com.examhelper.shua.data.model.ShuaBankFile>(text)
+                    } catch (e: Exception) {
+                        // 不是本 App 导出的严格格式 → 走宽容解析，兼容 AI 直接生成的 JSON
+                        com.examhelper.shua.data.model.BankJsonImport.parse(
+                            text,
+                            fallbackName = fallbackName
+                        )
+                    }
                 }
             }.fold(
                 onSuccess = { file ->

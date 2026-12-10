@@ -119,7 +119,9 @@ data class Question(
     /** 关联的知识库节点 ID 列表 JSON（AI 出题绑定知识点，用于正常做题自动回写掌握度） */
     val knowledgeNodeIdsJson: String? = null,
     /** 关联的知识点名称标签 JSON（用于知识点掌握度报告聚合） */
-    val knowledgeTagsJson: String? = null
+    val knowledgeTagsJson: String? = null,
+    /** 题目配图裸文件名列表 JSON，例如 ["qimg_abc123_1.jpg"] */
+    val imagesJson: String? = null
 )
 
 /** 各模式学习进度（随机巩固的乱序队列持久化在此） */
@@ -279,7 +281,8 @@ data class ImportJob(
     val errorMessage: String? = null,
     val createdAt: Long = System.currentTimeMillis(),
     val updatedAt: Long = System.currentTimeMillis(),
-    val parseReportJson: String? = null
+    val parseReportJson: String? = null,
+    val extractImages: Boolean = false
 )
 
 /**

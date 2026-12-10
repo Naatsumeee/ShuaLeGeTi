@@ -143,6 +143,9 @@ interface QuestionDao {
     @Query("SELECT COUNT(*) FROM questions WHERE bankId = :bankId AND aiGenerated = 1")
     suspend fun countAiGenerated(bankId: Long): Int
 
+    @Query("SELECT imagesJson FROM questions WHERE imagesJson IS NOT NULL AND imagesJson != ''")
+    suspend fun allImagesJson(): List<String>
+
     @Update
     suspend fun update(question: Question)
 

@@ -570,6 +570,8 @@ class StudyViewModel(
         _state.value = _state.value.copy(toast = null)
     }
 
+    fun bankQuestionsSnapshot(): List<Question> = questions
+
     /** 做题页单题编辑保存：刷新当前题展示，并在已作答时按新答案/题型重判 */
     fun saveEditedQuestion(
         questionId: Long,
@@ -579,7 +581,9 @@ class StudyViewModel(
         stem: String,
         options: List<QuestionOption>,
         answer: String?,
-        analysis: String?
+        analysis: String?,
+        images: List<String> = emptyList(),
+        removedFromSources: Map<Long, Set<String>> = emptyMap()
     ) {
         val s = _state.value
         val target = questions.firstOrNull { it.id == questionId }
@@ -593,10 +597,17 @@ class StudyViewModel(
             optionsJson = options.filter { it.text.isNotBlank() }.takeIf { it.isNotEmpty() }
                 ?.let(JsonCodec::encodeOptions),
             answer = answer?.trim()?.takeIf { it.isNotBlank() },
-            analysis = analysis?.trim()?.takeIf { it.isNotBlank() }
+            analysis = analysis?.trim()?.takeIf { it.isNotBlank() },
+            imagesJson = JsonCodec.encodeImages(images)
         )
-        questions = questions.map { if (it.id == updated.id) updated else it }
-        sessionQueue = sessionQueue.map { if (it.id == updated.id) updated else it }
+        fun applyTransfer(q: Question): Question {
+            if (q.id == updated.id) return updated
+            val removed = removedFromSources[q.id] ?: return q
+            val remaining = JsonCodec.decodeImages(q.imagesJson).filterNot { it in removed }
+            return q.copy(imagesJson = JsonCodec.encodeImages(remaining))
+        }
+        questions = questions.map(::applyTransfer)
+        sessionQueue = sessionQueue.map(::applyTransfer)
         val curSession = _state.value.session
         val stillHere = curSession?.question?.id == updated.id
         var nextCorrect = _state.value.correct
@@ -617,9 +628,9 @@ class StudyViewModel(
         }
         _state.value = _state.value.copy(
             session = curSession?.copy(
-                question = if (curSession.question?.id == updated.id) updated else curSession.question,
-                prevQuestion = if (curSession.prevQuestion?.id == updated.id) updated else curSession.prevQuestion,
-                nextQuestion = if (curSession.nextQuestion?.id == updated.id) updated else curSession.nextQuestion
+                question = curSession.question?.let(::applyTransfer),
+                prevQuestion = curSession.prevQuestion?.let(::applyTransfer),
+                nextQuestion = curSession.nextQuestion?.let(::applyTransfer)
             ),
             correct = if (shouldRejudge) nextCorrect else _state.value.correct,
             roundWrongCount = roundWrongIds.size,
@@ -627,7 +638,7 @@ class StudyViewModel(
         )
         viewModelScope.launch {
             withContext(NonCancellable) {
-                bankRepo.updateQuestion(updated)
+                bankRepo.saveQuestionWithImageTransfers(updated, removedFromSources)
                 if (shouldRejudge) {
                     studyRepo.rejudgeRoundAnswer(
                         question = updated,

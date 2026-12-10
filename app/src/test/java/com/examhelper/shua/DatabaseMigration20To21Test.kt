@@ -36,7 +36,7 @@ class DatabaseMigration20To21Test {
 
     @Test
     fun `in-memory v22 database supports knowledge, ai bank folders, and mastery write-back`(): Unit = runBlocking {
-        assertEquals(22, APP_DATABASE_VERSION)
+        assertEquals(23, APP_DATABASE_VERSION)
         val db = Room.inMemoryDatabaseBuilder(
             RuntimeEnvironment.getApplication(),
             AppDatabase::class.java
@@ -150,9 +150,9 @@ class DatabaseMigration20To21Test {
         helper.writableDatabase.close()
         helper.close()
 
-        // 用 AppDatabase 正式迁移打开并验证（v20 → v21 → v22）
+        // 用 AppDatabase 正式迁移打开并验证（v20 → v21 → v22 → v23）
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_20_21, AppDatabase.MIGRATION_21_22)
+            .addMigrations(AppDatabase.MIGRATION_20_21, AppDatabase.MIGRATION_21_22, AppDatabase.MIGRATION_22_23)
             .allowMainThreadQueries()
             .build()
         try {

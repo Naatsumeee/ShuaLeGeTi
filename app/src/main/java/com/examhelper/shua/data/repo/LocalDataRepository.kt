@@ -86,13 +86,13 @@ class LocalDataRepository(
      */
     suspend fun exportShuaPackage(context: Context, uri: Uri): ExportSummary =
         withContext(Dispatchers.IO) {
-            val (bytes, summary) = exportShuaPackageBytes()
+            val (bytes, summary) = exportShuaPackageBytes(context)
             context.contentResolver.openOutputStream(uri)?.use { out -> out.write(bytes) }
                 ?: error("无法写入所选文件")
             summary
         }
 
-    suspend fun exportShuaPackageBytes(): Pair<ByteArray, ExportSummary> =
+    suspend fun exportShuaPackageBytes(context: Context? = null): Pair<ByteArray, ExportSummary> =
         withContext(Dispatchers.IO) {
             val banks = bankDao.observeAll().first()
             // 题库组也作为元数据记录导出；子题库通过 groupId 指向它。
@@ -106,11 +106,23 @@ class LocalDataRepository(
             val bankShaById = exported.mapNotNull { (file, bytes) -> file.bankId?.let { it to ShuaArchive.sha256(bytes) } }.toMap()
             val recordJson = buildLearningRecordsJson(bankShaById)
             val knowledgeJson = buildKnowledgeJson()
+            val images = if (context != null) {
+                val map = linkedMapOf<String, ByteArray>()
+                exported.flatMap { (file, _) -> file.questions }
+                    .flatMap { it.images }
+                    .distinct()
+                    .forEach { name ->
+                        val f = com.examhelper.shua.data.storage.QuestionImageStore.resolveFile(context, name)
+                        if (f != null && f.isFile) map[name] = f.readBytes()
+                    }
+                map
+            } else emptyMap()
             val bytes = ShuaArchive.build(
                 exportedAt = System.currentTimeMillis(),
                 banks = exported,
                 learningRecordsJson = recordJson.toByteArray(Charsets.UTF_8),
-                knowledgeJson = knowledgeJson?.toByteArray(Charsets.UTF_8)
+                knowledgeJson = knowledgeJson?.toByteArray(Charsets.UTF_8),
+                images = images
             )
             val summary = ExportSummary(
                 fileName = ShuaArchive.suggestedFileName(dateStamp()),
@@ -154,12 +166,24 @@ class LocalDataRepository(
         withContext(Dispatchers.IO) {
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 ?: error("无法读取所选文件")
-            importShuaPackageBytes(bytes)
+            importShuaPackageBytes(bytes, context)
         }
 
-    suspend fun importShuaPackageBytes(bytes: ByteArray): ExportSummary =
+    suspend fun importShuaPackageBytes(bytes: ByteArray, context: Context? = null): ExportSummary =
         withContext(Dispatchers.IO) {
             val archive = ShuaArchive.validate(bytes)
+            if (context != null && archive.images.isNotEmpty()) {
+                val destDir = com.examhelper.shua.data.storage.AppStorage.questionImagesDir(context)
+                archive.images.forEach { (name, imgBytes) ->
+                    val ext = name.substringAfterLast('.', "jpg")
+                    com.examhelper.shua.data.storage.QuestionImageStore.saveBytes(
+                        bytes = imgBytes,
+                        ext = ext,
+                        dir = destDir,
+                        preferredName = name
+                    )
+                }
+            }
             val now = System.currentTimeMillis()
             db.withTransaction {
                 recordDao.deleteAllAttempts()
@@ -255,7 +279,8 @@ class LocalDataRepository(
                             askChatJson = q.askChat.takeIf { it.isNotEmpty() }?.let(JsonCodec::encodeChat),
                             notesJson = JsonCodec.encodeNotes(q.notes),
                             knowledgeNodeIdsJson = q.knowledgeNodeIds.takeIf { it.isNotEmpty() }?.let(JsonCodec::encodeIdList),
-                            knowledgeTagsJson = JsonCodec.encodeStringList(q.knowledgeTags)
+                            knowledgeTagsJson = JsonCodec.encodeStringList(q.knowledgeTags),
+                            imagesJson = JsonCodec.encodeImages(q.images)
                         )
                     }
                     val newIds = questionDao.insertAll(entities)

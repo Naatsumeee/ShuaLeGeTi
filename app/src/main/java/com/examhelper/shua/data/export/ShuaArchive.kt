@@ -32,6 +32,7 @@ object ShuaArchive {
     const val RECORDS = "learning-records.json"
     const val KNOWLEDGE = "knowledge.json"
     private const val BANKS_DIR = "banks/"
+    private const val IMAGES_DIR = "images/"
 
     data class Entry(val name: String, val bytes: ByteArray)
     data class ValidatedArchive(
@@ -45,7 +46,8 @@ object ShuaArchive {
         val wrongCount: Int,
         val favoriteCount: Int,
         val killCount: Int,
-        val knowledge: JsonObject? = null
+        val knowledge: JsonObject? = null,
+        val images: Map<String, ByteArray> = emptyMap()
     )
     private data class PreparedBank(
         val bank: ShuaBankFile,
@@ -70,7 +72,8 @@ object ShuaArchive {
         exportedAt: Long,
         banks: List<Pair<ShuaBankFile, ByteArray>>,
         learningRecordsJson: ByteArray,
-        knowledgeJson: ByteArray? = null
+        knowledgeJson: ByteArray? = null,
+        images: Map<String, ByteArray> = emptyMap()
     ): ByteArray {
         val prepared = banks.mapIndexed { i, (bank, bytes) ->
             val fileName = "$BANKS_DIR${(bank.bankId ?: i.toLong()).toString().padStart(6, '0')}-${safeFile(bank.name)}.json"
@@ -82,6 +85,11 @@ object ShuaArchive {
             prepared.forEach { add(Entry(it.fileName, it.bytes)) }
             add(Entry(RECORDS, learningRecordsJson))
             if (knowledgeJson != null) add(Entry(KNOWLEDGE, knowledgeJson))
+            images.forEach { (name, imgBytes) ->
+                if (com.examhelper.shua.data.storage.QuestionImageStore.isValidFileName(name) && imgBytes.isNotEmpty()) {
+                    add(Entry("$IMAGES_DIR$name", imgBytes))
+                }
+            }
         }
         write(entries, out)
         return out.toByteArray()
@@ -184,6 +192,14 @@ object ShuaArchive {
             }.getOrNull()
         }
 
+        val images = entries.entries
+            .filter { (k, _) -> k.startsWith(IMAGES_DIR, ignoreCase = true) }
+            .mapNotNull { (k, v) ->
+                val base = k.substringAfter(IMAGES_DIR)
+                if (com.examhelper.shua.data.storage.QuestionImageStore.isValidFileName(base)) base to v else null
+            }
+            .toMap()
+
         return ValidatedArchive(
             schema = schema,
             exportedAt = exportedAt,
@@ -195,7 +211,8 @@ object ShuaArchive {
             wrongCount = wrongBook.size,
             favoriteCount = favorites.size,
             killCount = kills.size,
-            knowledge = knowledge
+            knowledge = knowledge,
+            images = images
         )
     }
 

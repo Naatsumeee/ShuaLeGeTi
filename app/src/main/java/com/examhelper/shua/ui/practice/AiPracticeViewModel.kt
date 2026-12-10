@@ -256,7 +256,11 @@ class AiPracticeViewModel(application: Application) : AndroidViewModel(applicati
                         answer = q.answer,
                         analysis = q.analysis,
                         deepSolved = !q.analysis.isNullOrBlank(),
-                        minimalSolved = !q.analysis.isNullOrBlank()
+                        minimalSolved = !q.analysis.isNullOrBlank(),
+                        imagePaths = JsonCodec.decodeImages(q.imagesJson).mapNotNull { name ->
+                            com.examhelper.shua.data.storage.QuestionImageStore
+                                .resolveFile(context, name)?.absolutePath
+                        }
                     )
                 }
                 val bytes = com.examhelper.shua.data.pdf.WrongBookPdfRenderer.render(

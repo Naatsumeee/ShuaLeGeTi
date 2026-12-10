@@ -219,7 +219,8 @@ object BankJsonImport {
             minimalSolved = obj["minimalSolved"].asBoolOrNull() ?: false,
             confidence = obj["confidence"].asIntOrNull(),
             agreement = obj["agreement"].asTextOrNull(),
-            notes = notes
+            notes = notes,
+            images = (obj["images"] as? JsonArray)?.mapNotNull { it.asTextOrNull()?.trim()?.takeIf { s -> s.isNotEmpty() } }?.distinct().orEmpty()
         )
     }
 

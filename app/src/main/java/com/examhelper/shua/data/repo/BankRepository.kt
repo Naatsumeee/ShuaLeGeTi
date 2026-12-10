@@ -314,7 +314,8 @@ class BankRepository(
             confidence = confidence,
             agreement = agreement,
             dissentJson = dissent.takeIf { it.isNotEmpty() }?.let(JsonCodec::encodeDissent),
-            notesJson = JsonCodec.encodeNotes(notes)
+            notesJson = JsonCodec.encodeNotes(notes),
+            imagesJson = JsonCodec.encodeImages(images)
         )
     }
 
@@ -358,6 +359,39 @@ class BankRepository(
         recordDao.deleteKillsByBank(bankId)
         db.aiPracticeDao().deleteSessionsBySavedBankId(bankId)
         bankDao.deleteById(bankId)
+        pruneOrphanImagesSafely()
+    }
+
+    private suspend fun pruneOrphanImagesSafely() {
+        runCatching {
+            val ctx = com.examhelper.shua.ShuaApp.instance
+            val referenced = questionDao.allImagesJson()
+                .flatMap { JsonCodec.decodeImages(it) }
+                .toSet()
+            com.examhelper.shua.data.storage.QuestionImageStore.pruneOrphans(ctx, referenced)
+        }
+    }
+
+    suspend fun bankImageCount(bankId: Long): Int =
+        questionDao.getByBank(bankId)
+            .flatMap { JsonCodec.decodeImages(it.imagesJson) }
+            .distinct()
+            .size
+
+    suspend fun saveQuestionWithImageTransfers(
+        updated: Question,
+        removedFromSources: Map<Long, Set<String>>
+    ) {
+        db.withTransaction {
+            questionDao.update(updated)
+            removedFromSources.forEach { (sourceId, names) ->
+                if (sourceId == updated.id || names.isEmpty()) return@forEach
+                val src = questionDao.getById(sourceId) ?: return@forEach
+                val remaining = JsonCodec.decodeImages(src.imagesJson).filterNot { it in names }
+                questionDao.update(src.copy(imagesJson = JsonCodec.encodeImages(remaining)))
+            }
+            bankDao.touch(updated.bankId, System.currentTimeMillis())
+        }
     }
 
     suspend fun updateQuestion(q: Question) {
@@ -428,7 +462,8 @@ class BankRepository(
                 askChat = JsonCodec.decodeChat(q.askChatJson),
                 notes = JsonCodec.decodeNotes(q.notesJson),
                 knowledgeNodeIds = JsonCodec.decodeIdList(q.knowledgeNodeIdsJson),
-                knowledgeTags = JsonCodec.decodeStringList(q.knowledgeTagsJson)
+                knowledgeTags = JsonCodec.decodeStringList(q.knowledgeTagsJson),
+                images = JsonCodec.decodeImages(q.imagesJson)
             )
         }
         return ShuaBankFile(
@@ -495,7 +530,8 @@ class BankRepository(
         agreement = agreement,
         dissent = dissent,
         notes = notes,
-        preserveChapter = true
+        preserveChapter = true,
+        images = images.toMutableList()
     )
 }
 

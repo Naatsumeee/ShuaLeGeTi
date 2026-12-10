@@ -17,6 +17,7 @@ data class LayoutRegion(
     val isNoise: Boolean get() = type in NOISE_TYPES
     val isTable: Boolean get() = type == "table" || type == "table_title"
     val isFormula: Boolean get() = type == "formula" || type == "formula_number"
+    val isFigure: Boolean get() = type in FIGURE_TYPES
 
     companion object {
         /** 参与阅读顺序排版的正文类区域 */
@@ -27,6 +28,9 @@ data class LayoutRegion(
 
         /** 页眉页脚、页码——试卷跑题头会污染题库，识别后直接丢弃 */
         val NOISE_TYPES = setOf("header", "footer", "header_image", "footer_image", "number")
+
+        /** 插图与图表区域（用于带图题库裁切） */
+        val FIGURE_TYPES = setOf("image", "chart")
     }
 }
 
@@ -45,7 +49,9 @@ data class PageLayout(
     /** 页眉页脚区域，落在这里的 OCR 块会被丢弃 */
     val noiseBoxes: List<Box>,
     /** 模型是否真的跑起来了；false 时调用方走旧启发式 */
-    val analyzed: Boolean
+    val analyzed: Boolean,
+    /** 插图/图表区域（原图像素坐标），用于带图题库裁切 */
+    val figureBoxes: List<Box> = emptyList()
 ) {
     val columnCount: Int get() = columnCuts.size + 1
 
@@ -126,13 +132,31 @@ object LayoutAnalyzer {
             it.isNoise && (it.box.centerY < h * 0.12f || it.box.centerY > h * 0.88f)
         }.map { it.box }
 
+        val minFigArea = (w.toLong() * h.toLong()) / 200L
+        val figures = regions.filter { r ->
+            if (!r.isFigure || r.score < 0.40f) return@filter false
+            val b = r.box
+            if (b.width < 64 || b.height < 64) return@filter false
+            if (b.width.toLong() * b.height.toLong() < minFigArea) return@filter false
+            noise.none { nb ->
+                val ix1 = maxOf(b.left, nb.left)
+                val iy1 = maxOf(b.top, nb.top)
+                val ix2 = minOf(b.right, nb.right)
+                val iy2 = minOf(b.bottom, nb.bottom)
+                val inter = (ix2 - ix1).coerceAtLeast(0).toLong() * (iy2 - iy1).coerceAtLeast(0).toLong()
+                val area = (b.width.toLong() * b.height.toLong()).coerceAtLeast(1L)
+                inter * 2 >= area
+            }
+        }.map { it.box }
+
         return PageLayout(
             regions = regions,
             columnCuts = cuts,
             tableBoxes = regions.filter { it.isTable }.map { it.box },
             formulaBoxes = regions.filter { it.isFormula }.map { it.box },
             noiseBoxes = noise,
-            analyzed = true
+            analyzed = true,
+            figureBoxes = figures
         )
     }
 

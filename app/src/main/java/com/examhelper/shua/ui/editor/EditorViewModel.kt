@@ -448,12 +448,14 @@ class EditorViewModel(
 
     fun saveQuestion(
         chapter: String?, type: QuestionType, subtype: String?, stem: String,
-        options: List<QuestionOption>, answer: String?, analysis: String?
+        options: List<QuestionOption>, answer: String?, analysis: String?,
+        images: List<String> = emptyList(),
+        removedFromSources: Map<Long, Set<String>> = emptyMap()
     ) {
         val q = _state.value.editing ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            bankRepo.updateQuestion(
-                q.copy(
+            bankRepo.saveQuestionWithImageTransfers(
+                updated = q.copy(
                     chapter = chapter?.trim()?.takeIf { it.isNotBlank() },
                     type = type,
                     subtype = subtype,
@@ -461,8 +463,10 @@ class EditorViewModel(
                     optionsJson = options.filter { it.text.isNotBlank() }.takeIf { it.isNotEmpty() }
                         ?.let(JsonCodec::encodeOptions),
                     answer = answer?.trim()?.takeIf { it.isNotBlank() },
-                    analysis = analysis?.trim()?.takeIf { it.isNotBlank() }
-                )
+                    analysis = analysis?.trim()?.takeIf { it.isNotBlank() },
+                    imagesJson = JsonCodec.encodeImages(images)
+                ),
+                removedFromSources = removedFromSources
             )
             withContext(Dispatchers.Main) {
                 _state.value = _state.value.copy(editing = null, toast = "题目已保存")

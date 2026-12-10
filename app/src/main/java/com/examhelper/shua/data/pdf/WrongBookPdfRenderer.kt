@@ -320,6 +320,7 @@ object WrongBookPdfRenderer {
                     indent = 0f,
                     allowDisplayMath = true
                 )
+                q.imagePaths.forEach { imgPath -> writer.drawImage(imgPath) }
                 q.options.forEach { opt ->
                     writer.renderMixedText(
                         raw = opt,
@@ -1551,6 +1552,31 @@ object WrongBookPdfRenderer {
 
         fun space(height: Float) {
             y -= height
+        }
+
+        fun drawImage(path: String) {
+            val file = java.io.File(path)
+            if (!file.isFile) return
+            val pdImg = runCatching {
+                val bytes = file.readBytes()
+                com.tom_roush.pdfbox.pdmodel.graphics.image.PDImageXObject.createFromByteArray(
+                    doc, bytes, file.name
+                )
+            }.getOrNull() ?: return
+            val imgW = pdImg.width.toFloat().coerceAtLeast(1f)
+            val imgH = pdImg.height.toFloat().coerceAtLeast(1f)
+            val contentW = page!!.mediaBox.width - SIDE_MARGIN * 2
+            val maxW = contentW * 0.85f
+            val maxH = 220f
+            val scale = minOf(maxW / imgW, maxH / imgH, 0.75f)
+            val drawW = (imgW * scale).coerceAtLeast(12f)
+            val drawH = (imgH * scale).coerceAtLeast(12f)
+            ensureSpace(drawH + 8f)
+            val drawX = SIDE_MARGIN + (contentW - drawW) / 2f
+            withStream { s ->
+                s.drawImage(pdImg, drawX, y - drawH, drawW, drawH)
+            }
+            y -= drawH + 8f
         }
 
         private fun ensureSpace(needed: Float) {

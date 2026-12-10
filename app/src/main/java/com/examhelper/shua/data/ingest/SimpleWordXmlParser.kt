@@ -9,7 +9,11 @@ package com.examhelper.shua.data.ingest
  * 这里用轻量标签扫描，既能在 JVM 单测里跑真实 docx，也不引入第三方解析器。
  */
 object SimpleWordXmlParser {
-    fun parse(xml: String): String {
+    private val REL_ID_RE = Regex("""(?:r:embed|r:id|id)\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+
+    fun parse(xml: String): String = parse(xml, null)
+
+    fun parse(xml: String, onImageRelId: ((String) -> String?)?): String {
         val sb = StringBuilder()
         val paragraph = StringBuilder()
         var i = 0
@@ -38,6 +42,14 @@ object SimpleWordXmlParser {
                 local == "p" -> flushParagraph()
                 local == "tab" -> paragraph.append('\t')
                 local == "br" || local == "cr" -> paragraph.append('\n')
+                (local == "blip" || local == "imagedata") && !closing && onImageRelId != null -> {
+                    val relId = REL_ID_RE.find(tag)?.groupValues?.get(1)
+                    val fileName = relId?.let(onImageRelId)
+                    if (!fileName.isNullOrBlank()) {
+                        flushParagraph()
+                        sb.appendLine("[[IMG:$fileName]]")
+                    }
+                }
                 local == "t" && !closing && !selfClosing -> {
                     val bodyStart = gt + 1
                     val close = Regex("""</(?:[A-Za-z0-9_]+:)?t\s*>""").find(xml, bodyStart)

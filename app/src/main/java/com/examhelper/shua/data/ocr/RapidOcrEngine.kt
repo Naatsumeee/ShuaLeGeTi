@@ -50,6 +50,11 @@ class RapidOcrEngine(
         }
     }
 
+    override suspend fun analyzeLayout(bitmap: Bitmap): PageLayout {
+        val worker = getOrCreateWorker()
+        return withContext(Dispatchers.Default) { worker.analyzeLayout(bitmap) }
+    }
+
     private fun getOrCreateWorker(): RapidOcrWorker {
         sharedWorker?.let { return it }
         synchronized(lock) {
@@ -112,6 +117,8 @@ private class RapidOcrWorker(
     }.getOrNull()
 
     val layoutEngineAvailable: Boolean get() = layoutEngine != null
+
+    fun analyzeLayout(bitmap: Bitmap): PageLayout = LayoutAnalyzer.analyze(layoutEngine, bitmap)
 
     suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean = true): OcrPageResult = withContext(Dispatchers.Default) {
         // 第一步：版面分析。给出页眉页脚、表格、公式的位置。

@@ -42,7 +42,8 @@ data class PdfQuestion(
     val answer: String?,
     val analysis: String?,
     val deepSolved: Boolean,
-    val minimalSolved: Boolean = false
+    val minimalSolved: Boolean = false,
+    val imagePaths: List<String> = emptyList()
 )
 
 data class WrongBookExport(

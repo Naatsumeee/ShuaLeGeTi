@@ -84,6 +84,12 @@ class DocumentIngestor(
     /** 续跑时已经落盘的那部分文本 */
     var resumePrefix: String = ""
 
+    /** 是否提取题目配图（PDF 高清渲染 + 版面裁切 / Word 媒体提取）；默认关闭 */
+    var extractImages: Boolean = false
+
+    /** 提取出来的配图暂存目录（由调用方指定，通常为 AppStorage.importQuestionImagesDir） */
+    var imageOutputDir: java.io.File? = null
+
     suspend fun ingest(
         uri: Uri,
         onProgress: suspend (IngestProgress) -> Unit = {}
@@ -185,7 +191,16 @@ class DocumentIngestor(
      * 2. 出错时把「文件损坏 / 不是 zip / 缺少 document.xml」区分开，界面上能看到
      *    可行动的原因，而不是统一一句「没有找到文本内容」。
      */
-    internal fun extractDocxBytes(bytes: ByteArray): String = DocxTextExtractor.extract(bytes)
+    internal fun extractDocxBytes(bytes: ByteArray): String {
+        val dir = imageOutputDir
+        return if (extractImages && dir != null) {
+            DocxTextExtractor.extractWithImages(bytes) { ext, imgBytes ->
+                com.examhelper.shua.data.storage.QuestionImageStore.saveBytes(imgBytes, ext, dir)
+            }
+        } else {
+            DocxTextExtractor.extract(bytes)
+        }
+    }
 
     /** 纯字节入口：只返回 `word/document.xml`，供 JVM 单测与本体复用。 */
     internal fun extractDocxDocumentXml(bytes: ByteArray): ByteArray? = DocxTextExtractor.readDocumentXml(bytes)
@@ -209,6 +224,7 @@ class DocumentIngestor(
             val startPage = resumeFrom.coerceIn(1, total + 1)
             val accumulator = OrderedPageAccumulator(startPage, resumePrefix)
             val pagesToOcr = mutableListOf<Int>()
+            val digitalPagesNeedFigures = mutableListOf<Pair<Int, String>>()
             var lastFlushed: Int? = null
 
             // 先把能用文字层读出的页放入有序缓冲。它们即使排在后段，也会等前面的
@@ -216,10 +232,33 @@ class DocumentIngestor(
             for (i in startPage..total) {
                 val pageText = textByPage[i].orEmpty().trim()
                 if (pageText.length >= 20 && !TextDecoder.looksGarbled(pageText)) {
-                    onProgress(IngestProgress("extract", i, total, "读取第 $i/$total 页"))
-                    accumulator.put(i, pageText)?.let { lastFlushed = it }
+                    if (extractImages && imageOutputDir != null) {
+                        digitalPagesNeedFigures += i to pageText
+                    } else {
+                        onProgress(IngestProgress("extract", i, total, "读取第 $i/$total 页"))
+                        accumulator.put(i, pageText)?.let { lastFlushed = it }
+                    }
                 } else {
                     pagesToOcr += i
+                }
+            }
+            if (digitalPagesNeedFigures.isNotEmpty()) {
+                val pfd = android.os.ParcelFileDescriptor.open(
+                    file, android.os.ParcelFileDescriptor.MODE_READ_ONLY
+                ) ?: throw IllegalArgumentException("无法打开 PDF 渲染器")
+                try {
+                    val renderer = PdfRenderer(pfd)
+                    try {
+                        for ((pageIdx, pageText) in digitalPagesNeedFigures) {
+                            onProgress(IngestProgress("extract", pageIdx, total, "读取第 $pageIdx/$total 页（提取配图）"))
+                            val enriched = extractDigitalPdfPageWithImages(renderer, pageIdx, pageText)
+                            accumulator.put(pageIdx, enriched)?.let { lastFlushed = it }
+                        }
+                    } finally {
+                        renderer.close()
+                    }
+                } finally {
+                    pfd.close()
                 }
             }
             fun persistContiguous() {
@@ -364,7 +403,8 @@ class DocumentIngestor(
                     try {
                         val text = try {
                             // PDF 渲染页方向固定正向，关闭 AngleNet 方向分类以节省每行一次推理
-                            ocrEngine.recognize(page.bitmap, detectOrientation = false).text
+                            val res = ocrEngine.recognize(page.bitmap, detectOrientation = false)
+                            cropFiguresAndRebuildText(page.bitmap, res)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (t: Throwable) {
@@ -401,8 +441,9 @@ class DocumentIngestor(
 
     private fun renderPdfPage(renderer: PdfRenderer, pageIndex: Int): Bitmap =
         renderer.openPage(pageIndex - 1).use { page ->
-            // RapidOcrEngine 的检测长边上限是 1920，渲染再大只会多占内存。
-            val scale = max(2f, 1400f / page.width)
+            // 开启配图提取时用 1800px 宽保证裁切清晰度，默认 1400px 兼顾速度与内存。
+            val targetWidth = if (extractImages) 1800f else 1400f
+            val scale = max(2f, targetWidth / page.width)
             Bitmap.createBitmap(
                 (page.width * scale).toInt(), (page.height * scale).toInt(),
                 Bitmap.Config.ARGB_8888
@@ -411,6 +452,81 @@ class DocumentIngestor(
                 page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
             }
         }
+
+    private fun cropFiguresAndRebuildText(
+        bitmap: Bitmap,
+        result: com.examhelper.shua.data.ocr.OcrPageResult
+    ): String {
+        val dir = imageOutputDir
+        if (!extractImages || dir == null || result.layout.figureBoxes.isEmpty()) {
+            return result.text
+        }
+        val figBlocks = cropFigureBlocks(bitmap, result.layout.figureBoxes, dir)
+        if (figBlocks.isEmpty()) return result.text
+        return MlKitOcrEngine.rebuildReadingOrder(
+            blocks = result.blocks + figBlocks,
+            pageWidth = result.pageWidth,
+            layout = result.layout
+        )
+    }
+
+    private fun cropFigureBlocks(
+        bitmap: Bitmap,
+        boxes: List<com.examhelper.shua.data.ocr.Box>,
+        dir: java.io.File
+    ): List<com.examhelper.shua.data.ocr.OcrBlock> {
+        val pad = 8
+        val out = mutableListOf<com.examhelper.shua.data.ocr.OcrBlock>()
+        for (b in boxes) {
+            val left = (b.left - pad).coerceIn(0, bitmap.width - 1)
+            val top = (b.top - pad).coerceIn(0, bitmap.height - 1)
+            val right = (b.right + pad).coerceIn(left + 1, bitmap.width)
+            val bottom = (b.bottom + pad).coerceIn(top + 1, bitmap.height)
+            val w = right - left
+            val h = bottom - top
+            if (w < 32 || h < 32) continue
+            val crop = Bitmap.createBitmap(bitmap, left, top, w, h)
+            val fileName = try {
+                com.examhelper.shua.data.storage.QuestionImageStore.saveBitmap(crop, dir)
+            } finally {
+                crop.recycle()
+            }
+            out += com.examhelper.shua.data.ocr.OcrBlock(
+                text = "[[IMG:$fileName]]",
+                box = b
+            )
+        }
+        return out
+    }
+
+    private suspend fun extractDigitalPdfPageWithImages(
+        renderer: PdfRenderer,
+        pageIndex: Int,
+        pageText: String
+    ): String {
+        val dir = imageOutputDir ?: return pageText
+        val bitmap = renderPdfPage(renderer, pageIndex)
+        return try {
+            val layout = ocrEngine.analyzeLayout(bitmap)
+            if (layout.figureBoxes.isEmpty()) return pageText
+            val figBlocks = cropFigureBlocks(bitmap, layout.figureBoxes, dir)
+            if (figBlocks.isEmpty()) return pageText
+            val ordered = figBlocks.sortedWith(compareBy({ it.box?.left ?: 0 }, { it.box?.top ?: 0 }))
+            val lines = pageText.lines().toMutableList()
+            // 按插图在页面中的纵向比例插入到最接近的正文行位置
+            var inserted = 0
+            ordered.forEach { blk ->
+                val centerY = blk.box?.centerY ?: 0
+                val ratio = (centerY.toFloat() / bitmap.height.coerceAtLeast(1)).coerceIn(0f, 1f)
+                val pos = (ratio * (lines.size - inserted)).toInt().coerceIn(0, lines.size)
+                lines.add((pos + inserted).coerceIn(0, lines.size), blk.text)
+                inserted++
+            }
+            lines.joinToString("\n")
+        } finally {
+            bitmap.recycle()
+        }
+    }
 
     // ---------- 图片 ----------
 
@@ -458,7 +574,8 @@ class DocumentIngestor(
                             val bitmap = decodeImageFile(file)
                                 ?: throw IllegalArgumentException("无法解码第 $pageNum 张图片")
                             try {
-                                val text = ocrEngine.recognize(bitmap).text
+                                val res = ocrEngine.recognize(bitmap)
+                                val text = cropFiguresAndRebuildText(bitmap, res)
                                 recognized.send(RecognizedPdfPage(pageNum, text))
                             } finally {
                                 bitmap.recycle()
@@ -496,7 +613,8 @@ class DocumentIngestor(
         val bitmap = decodeImage(uri)
             ?: throw IllegalArgumentException("无法解码图片")
         usedOcr = true
-        val text = ocrEngine.recognize(bitmap).text
+        val res = ocrEngine.recognize(bitmap)
+        val text = cropFiguresAndRebuildText(bitmap, res)
         bitmap.recycle()
         return text
     }

@@ -39,7 +39,8 @@ class LlmQuestionParser(
         val answer: String? = null,
         val analysis: String? = null,
         val chapter: String? = null,
-        val page: Int? = null
+        val page: Int? = null,
+        val images: List<String> = emptyList()
     )
 
     /** 超时/连接类错误是否值得把当前块拆小再试。 */
@@ -122,12 +123,17 @@ class LlmQuestionParser(
     ): List<QuestionDto> {
         // 有 onDelta 就走流式：导入页要把「模型正在写什么」实时显示出来。
         // 流式与非流式返回同一个 ChatResult，解析逻辑完全一致。
+        val effectiveChunk = if (QuestionImageTokens.containsToken(chunk)) {
+            "$chunk\n\n【附加说明】文本中的 [[IMG:文件名]] 代表题目配图，请勿改写文件名，保留在对应题干或写入该题的 \"images\": [\"文件名\"] 字段。"
+        } else {
+            chunk
+        }
         val result = try {
             if (onDelta != null) {
                 llmClient.chatStream(
                     provider = provider,
                     systemPrompt = systemPrompt,
-                    userPrompt = chunk,
+                    userPrompt = effectiveChunk,
                     jsonMode = true,
                     temperature = 0.1,
                     maxTokens = PARSE_MAX_TOKENS,
@@ -142,7 +148,7 @@ class LlmQuestionParser(
                 llmClient.chatWithUsage(
                     provider = provider,
                     systemPrompt = systemPrompt,
-                    userPrompt = chunk,
+                    userPrompt = effectiveChunk,
                     jsonMode = true,
                     temperature = 0.1,
                     maxTokens = PARSE_MAX_TOKENS,
@@ -281,18 +287,21 @@ class LlmQuestionParser(
         val (finalOpts, finalAns) = com.examhelper.shua.data.model.JudgeOptions.normalize(
             qType, opts, ans
         )
-        return ParsedQuestion(
-            chapter = chapter?.takeIf { it.isNotBlank() },
-            type = qType,
-            subtype = normalizedSubtype,
-            stem = stem.trim(),
-            sourceNumber = number ?: leadingNumber(stem),
-            sharedStem = sharedStem?.trim()?.takeIf { it.isNotBlank() },
-            sharedOptions = sopts.toMutableList(),
-            options = finalOpts.toMutableList(),
-            answer = finalAns,
-            analysis = analysis?.trim()?.takeIf { it.isNotBlank() && it != "null" },
-            sourcePage = page
+        return QuestionImageTokens.cleanAndBind(
+            ParsedQuestion(
+                chapter = chapter?.takeIf { it.isNotBlank() },
+                type = qType,
+                subtype = normalizedSubtype,
+                stem = stem.trim(),
+                sourceNumber = number ?: leadingNumber(stem),
+                sharedStem = sharedStem?.trim()?.takeIf { it.isNotBlank() },
+                sharedOptions = sopts.toMutableList(),
+                options = finalOpts.toMutableList(),
+                answer = finalAns,
+                analysis = analysis?.trim()?.takeIf { it.isNotBlank() && it != "null" },
+                sourcePage = page,
+                images = images.distinct().toMutableList()
+            )
         )
     }
 
@@ -626,7 +635,8 @@ class LlmQuestionParser(
                         chapter = prev.chapter ?: q.chapter,
                         sharedStem = prev.sharedStem ?: q.sharedStem,
                         sharedOptions = if (prev.sharedOptions.isNotEmpty()) prev.sharedOptions else q.sharedOptions,
-                        sourcePage = prev.sourcePage ?: q.sourcePage
+                        sourcePage = prev.sourcePage ?: q.sourcePage,
+                        images = (prev.images + q.images).distinct().toMutableList()
                     )
                 }
             }
@@ -656,7 +666,7 @@ class LlmQuestionParser(
                         it.type == QuestionType.JUDGE
                 }
             )
-            return list
+            return list.map { QuestionImageTokens.cleanAndBind(it) }
         }
 
         /**
@@ -695,7 +705,8 @@ class LlmQuestionParser(
                         chapter = prev.chapter ?: l.chapter,
                         sharedStem = prev.sharedStem ?: l.sharedStem,
                         sharedOptions = if (prev.sharedOptions.isNotEmpty()) prev.sharedOptions else l.sharedOptions,
-                        page = prev.page ?: l.page
+                        page = prev.page ?: l.page,
+                        images = (prev.images + l.images).distinct()
                     )
                 }
             }
@@ -739,7 +750,7 @@ class LlmQuestionParser(
                     t == QuestionType.SINGLE || t == QuestionType.MULTIPLE || t == QuestionType.JUDGE
                 }
             )
-            return list
+            return list.map { QuestionImageTokens.cleanAndBind(it) }
         }
     }
 }

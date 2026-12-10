@@ -611,9 +611,10 @@ fun StudyScreen(
     editingQuestion?.let { target ->
         QuestionEditDialog(
             q = target,
+            bankQuestions = vm.bankQuestionsSnapshot(),
             onDismiss = { editingQuestion = null },
-            onSave = { ch, type, subtype, stem, options, answer, analysis ->
-                vm.saveEditedQuestion(target.id, ch, type, subtype, stem, options, answer, analysis)
+            onSave = { ch, type, subtype, stem, options, answer, analysis, images, removedFromSources ->
+                vm.saveEditedQuestion(target.id, ch, type, subtype, stem, options, answer, analysis, images, removedFromSources)
                 editingQuestion = null
             }
         )
@@ -977,6 +978,10 @@ private fun QuestionBody(
                 text = q.stem,
                 style = MaterialTheme.typography.bodyLarge,
                 color = MaterialTheme.colorScheme.onSurface
+            )
+            com.examhelper.shua.ui.components.QuestionImagesRow(
+                imageNames = JsonCodec.decodeImages(q.imagesJson),
+                interactive = interactive
             )
         }
     }

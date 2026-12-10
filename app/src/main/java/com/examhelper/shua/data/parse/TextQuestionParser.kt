@@ -98,7 +98,8 @@ object TextQuestionParser {
                     sharedStem = prev.sharedStem ?: q.sharedStem,
                     sharedOptions = if (prev.sharedOptions.isNotEmpty()) prev.sharedOptions else q.sharedOptions,
                     sourceNumber = prev.sourceNumber ?: q.sourceNumber,
-                    sourcePage = prev.sourcePage ?: q.sourcePage
+                    sourcePage = prev.sourcePage ?: q.sourcePage,
+                    images = (prev.images + q.images).distinct().toMutableList()
                 )
             }
         }
@@ -267,7 +268,7 @@ object TextQuestionParser {
         val unified = unifyChapterNames(withChapters)
         val filled = HeadingClassifier.fillUnchapteredGaps(unified.map { it.chapter })
         filled.forEachIndexed { idx, ch -> unified[idx].chapter = ch }
-        return unified
+        return unified.map { QuestionImageTokens.cleanAndBind(it) }
     }
 
     /**
@@ -517,6 +518,7 @@ object TextQuestionParser {
         var sharedNoFrom: Int? = null
         var sharedNoTo: Int? = null
         var currentPage: Int? = null
+        val pendingImages = mutableListOf<String>()
         // OCR 把「第六章」和章名拆成两行时，先把章号暂存，等下一行标题本体拼起来
         var pendingChapterPrefix: String? = null
         // 全文是否出现过「第X章 / 第X节」这类真章节标题。
@@ -529,21 +531,32 @@ object TextQuestionParser {
         fun flush() {
             current?.let { q ->
                 normalizeQuestion(q)
-                if (q.stem.isNotBlank()) questions += q
+                if (q.stem.isNotBlank()) questions += QuestionImageTokens.cleanAndBind(q)
             }
             current = null
             inAnalysisSubList = false
         }
 
         for (rawLine in text.lines()) {
-            val line = rawLine.trim()
-            if (line.isEmpty()) continue
+            val trimmedRaw = rawLine.trim()
+            if (trimmedRaw.isEmpty()) continue
 
             // 处于「学习目标」小节内：整段丢弃，直到遇到下一个分组/章节标题
             if (skipObjectiveSection) {
-                val isNextSection = sectionRegex.matches(line) || chapterHeadingRegex.containsMatchIn(line)
+                val isNextSection = sectionRegex.matches(trimmedRaw) || chapterHeadingRegex.containsMatchIn(trimmedRaw)
                 if (!isNextSection) continue
             }
+
+            val (line, lineImages) = QuestionImageTokens.extractAndStrip(trimmedRaw)
+            if (lineImages.isNotEmpty()) {
+                val target = current
+                if (target != null) {
+                    lineImages.forEach { img -> if (img !in target.images) target.images += img }
+                } else {
+                    lineImages.forEach { img -> if (img !in pendingImages) pendingImages += img }
+                }
+            }
+            if (line.isEmpty()) continue
 
             // 页码标记
             val pageMarker = pageMarkerRegex.find(line)
@@ -779,6 +792,10 @@ object TextQuestionParser {
                     // 记下原题号：stem 里的题号已被剥掉，但章末答案表按题号索引
                     sourceNumber = no
                     sourcePage = currentPage
+                    if (pendingImages.isNotEmpty()) {
+                        images.addAll(pendingImages)
+                        pendingImages.clear()
+                    }
                     if (inSharedStemScope) sharedStem = sharedStemBuf.toString().trim()
                     if (inSharedScope) sharedOptions.addAll(sharedOptionsBuf)
                 }

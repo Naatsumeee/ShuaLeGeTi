@@ -52,7 +52,9 @@ data class ParsedQuestion(
     var dissent: List<DissentEntry> = emptyList(),
     var notes: List<QuestionNote> = emptyList(),
     /** 从标准题库文件导入时保留用户手改章节名，不经 OCR 脏标题清洗 */
-    var preserveChapter: Boolean = false
+    var preserveChapter: Boolean = false,
+    /** 题目配图裸文件名列表 */
+    var images: MutableList<String> = mutableListOf()
 )
 
 /** 标准题库文件格式（导出/导入/分享用） */
@@ -117,7 +119,8 @@ data class ShuaQuestionJson(
     val askChat: List<ChatTurn> = emptyList(),
     val notes: List<QuestionNote> = emptyList(),
     val knowledgeNodeIds: List<Long> = emptyList(),
-    val knowledgeTags: List<String> = emptyList()
+    val knowledgeTags: List<String> = emptyList(),
+    val images: List<String> = emptyList()
 )
 
 /** 后台解析 JSONL 行 DTO：带分块索引用于恢复全局顺序 */
@@ -142,7 +145,8 @@ data class ParsedLine(
     val options: List<QuestionOption> = emptyList(),
     val answer: String? = null,
     val analysis: String? = null,
-    val page: Int? = null
+    val page: Int? = null,
+    val images: List<String> = emptyList()
 )
 
 /** 三省六部各部分歧展示模型 */
@@ -209,6 +213,12 @@ object JsonCodec {
         runCatching { json.decodeFromString<List<String>>(raw ?: return emptyList()) }
             .getOrDefault(emptyList())
 
+    fun encodeImages(images: List<String>): String? =
+        images.distinct().takeIf { it.isNotEmpty() }?.let { json.encodeToString(it) }
+
+    fun decodeImages(raw: String?): List<String> =
+        decodeStringList(raw).distinct()
+
     /** 读取 JSONL（容忍空行与坏行） */
     fun readParsedLines(file: java.io.File): List<ParsedLine> =
         runCatching {
@@ -232,5 +242,6 @@ fun ParsedLine.toParsedQuestion(): ParsedQuestion = ParsedQuestion(
     options = options.toMutableList(),
     answer = answer,
     analysis = analysis,
-    sourcePage = page
+    sourcePage = page,
+    images = images.toMutableList()
 )

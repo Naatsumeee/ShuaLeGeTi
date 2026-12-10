@@ -601,6 +601,11 @@ fun WrongBookScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                    com.examhelper.shua.ui.components.QuestionImagesRow(
+                        imageNames = com.examhelper.shua.data.model.JsonCodec.decodeImages(q.imagesJson),
+                        interactive = true,
+                        maxHeight = 140.dp
+                    )
                     q.answer?.let {
                         Latex.LatexText(
                             text = "参考答案：$it",

@@ -202,6 +202,10 @@ fun SingleQuestionScreen(
                             style = MaterialTheme.typography.bodyLarge.copy(lineHeight = 26.sp),
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                        com.examhelper.shua.ui.components.QuestionImagesRow(
+                            imageNames = JsonCodec.decodeImages(q.imagesJson),
+                            interactive = true
+                        )
                         // 共用备选答案（B1 型）
                         if (shared.isNotEmpty()) {
                             Text(

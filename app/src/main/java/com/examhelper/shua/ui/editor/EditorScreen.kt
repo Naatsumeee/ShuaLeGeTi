@@ -539,7 +539,12 @@ fun EditorScreen(
     }
 
     state.editing?.let { q ->
-        QuestionEditDialog(q = q, onDismiss = vm::closeEdit, onSave = vm::saveQuestion)
+        QuestionEditDialog(
+            q = q,
+            bankQuestions = state.questions,
+            onDismiss = vm::closeEdit,
+            onSave = vm::saveQuestion
+        )
     }
 
     if (state.showMoveDialog) {
@@ -1021,6 +1026,8 @@ private fun QuestionRow(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     q.sourcePage?.let { SemanticChip("P$it", ChipTone.Neutral) }
+                    val imgCount = JsonCodec.decodeImages(q.imagesJson).size
+                    if (imgCount > 0) SemanticChip("图×$imgCount", ChipTone.Brand)
                     Text(
                         typeLabel(q.type) + (q.subtype?.let { "·$it" } ?: ""),
                         style = MaterialTheme.typography.labelSmall,
@@ -1299,8 +1306,9 @@ private fun Modifier.clickableSafe(onClick: () -> Unit): Modifier =
 @Composable
 fun QuestionEditDialog(
     q: Question,
+    bankQuestions: List<Question> = emptyList(),
     onDismiss: () -> Unit,
-    onSave: (String?, QuestionType, String?, String, List<QuestionOption>, String?, String?) -> Unit
+    onSave: (String?, QuestionType, String?, String, List<QuestionOption>, String?, String?, List<String>, Map<Long, Set<String>>) -> Unit
 ) {
     var chapter by remember { mutableStateOf(q.chapter.orEmpty()) }
     var type by remember { mutableStateOf(q.type) }
@@ -1309,7 +1317,36 @@ fun QuestionEditDialog(
     var options by remember { mutableStateOf(JsonCodec.decodeOptions(q.optionsJson)) }
     var answer by remember { mutableStateOf(q.answer.orEmpty()) }
     var analysis by remember { mutableStateOf(q.analysis.orEmpty()) }
+    var images by remember(q.id) { mutableStateOf(JsonCodec.decodeImages(q.imagesJson)) }
+    var removedFromSources by remember(q.id) { mutableStateOf<Map<Long, Set<String>>>(emptyMap()) }
+    var showBankImagePicker by remember { mutableStateOf(false) }
+    var imageError by remember { mutableStateOf<String?>(null) }
     val extra = shuaColors
+    val context = androidx.compose.ui.platform.LocalContext.current
+
+    val pickImageLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                com.examhelper.shua.data.storage.QuestionImageStore.copyFromUri(context, uri)
+            }.onSuccess { fileName ->
+                if (fileName !in images) images = images + fileName
+                imageError = null
+            }.onFailure { err ->
+                imageError = err.message ?: "添加图片失败"
+            }
+        }
+    }
+
+    val otherBankImages = remember(bankQuestions, q.id, removedFromSources) {
+        bankQuestions.mapIndexedNotNull { idx, other ->
+            if (other.id == q.id) return@mapIndexedNotNull null
+            val removed = removedFromSources[other.id].orEmpty()
+            val imgs = JsonCodec.decodeImages(other.imagesJson).filterNot { it in removed }
+            if (imgs.isEmpty()) null else imgs.map { fn -> Triple(idx + 1, other, fn) }
+        }.flatten()
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1331,6 +1368,103 @@ fun QuestionEditDialog(
                     minLines = 2,
                     shape = RoundedCornerShape(12.dp)
                 )
+                Text("题目配图", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                if (images.isNotEmpty()) {
+                    androidx.compose.foundation.lazy.LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(images.size) { idx ->
+                            val fileName = images[idx]
+                            val resolved = remember(fileName) {
+                                com.examhelper.shua.data.storage.QuestionImageStore.resolveFile(context, fileName)
+                            }
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                modifier = Modifier
+                                    .width(96.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                                    .padding(4.dp)
+                            ) {
+                                coil.compose.AsyncImage(
+                                    model = resolved,
+                                    contentDescription = "配图",
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                    modifier = Modifier.size(84.dp, 64.dp)
+                                )
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (images.size > 1 && idx > 0) {
+                                        Text(
+                                            "←",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = extra.terracotta,
+                                            modifier = Modifier
+                                                .clickable {
+                                                    val list = images.toMutableList()
+                                                    val item = list.removeAt(idx)
+                                                    list.add(idx - 1, item)
+                                                    images = list
+                                                }
+                                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    if (images.size > 1 && idx < images.lastIndex) {
+                                        Text(
+                                            "→",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = extra.terracotta,
+                                            modifier = Modifier
+                                                .clickable {
+                                                    val list = images.toMutableList()
+                                                    val item = list.removeAt(idx)
+                                                    list.add(idx + 1, item)
+                                                    images = list
+                                                }
+                                                .padding(horizontal = 4.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    Text(
+                                        "移除",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = extra.sage,
+                                        modifier = Modifier
+                                            .clickable { images = images.filterIndexed { i, _ -> i != idx } }
+                                            .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    androidx.compose.material3.OutlinedButton(
+                        onClick = { pickImageLauncher.launch("image/*") },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("+ 添加图片", style = MaterialTheme.typography.labelSmall)
+                    }
+                    if (otherBankImages.isNotEmpty()) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { showBankImagePicker = true },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("移入/复用他题图片", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                imageError?.let { err ->
+                    Text(err, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error)
+                }
                 Text("题型", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
                 FlowRowCompat {
                     listOf(
@@ -1414,12 +1548,105 @@ fun QuestionEditDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(chapter, type, subtype.ifBlank { null }, stem, options, answer, analysis) },
+                onClick = { onSave(chapter, type, subtype.ifBlank { null }, stem, options, answer, analysis, images, removedFromSources) },
                 shape = RoundedCornerShape(13.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = extra.terracotta)
             ) { Text("保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+
+    if (showBankImagePicker) {
+        BankImagePickerDialog(
+            items = otherBankImages,
+            alreadyAdded = images.toSet(),
+            onDismiss = { showBankImagePicker = false },
+            onMove = { srcQuestion, fileName ->
+                if (fileName !in images) images = images + fileName
+                val prev = removedFromSources[srcQuestion.id].orEmpty()
+                removedFromSources = removedFromSources + (srcQuestion.id to (prev + fileName))
+            },
+            onReuse = { fileName ->
+                if (fileName !in images) images = images + fileName
+            }
+        )
+    }
+}
+
+@Composable
+private fun BankImagePickerDialog(
+    items: List<Triple<Int, Question, String>>,
+    alreadyAdded: Set<String>,
+    onDismiss: () -> Unit,
+    onMove: (Question, String) -> Unit,
+    onReuse: (String) -> Unit
+) {
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val extra = shuaColors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(22.dp),
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text("从本题库其他题移入或复用", style = serifTitle(17.sp, FontWeight.Medium)) },
+        text = {
+            if (items.isEmpty()) {
+                Text("本题库其他题目暂无可用配图", style = MaterialTheme.typography.bodySmall)
+            } else {
+                LazyColumn(
+                    Modifier.heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(items.size) { i ->
+                        val (num, srcQ, fileName) = items[i]
+                        val resolved = remember(fileName) {
+                            com.examhelper.shua.data.storage.QuestionImageStore.resolveFile(context, fileName)
+                        }
+                        val added = fileName in alreadyAdded
+                        PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                            Row(
+                                Modifier.padding(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                coil.compose.AsyncImage(
+                                    model = resolved,
+                                    contentDescription = null,
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                    modifier = Modifier.size(64.dp, 54.dp)
+                                )
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text(
+                                        "#$num · ${srcQ.stem.take(30)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        TextButton(
+                                            enabled = !added,
+                                            onClick = { onMove(srcQ, fileName) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text(if (added) "已添加" else "移到本题", color = extra.terracotta)
+                                        }
+                                        TextButton(
+                                            enabled = !added,
+                                            onClick = { onReuse(fileName) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                        ) {
+                                            Text("复用", color = extra.amber)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) { Text("完成") }
+        }
     )
 }
 

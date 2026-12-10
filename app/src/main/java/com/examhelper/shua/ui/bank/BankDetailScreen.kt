@@ -114,6 +114,12 @@ fun BankDetailScreen(
         if (uri != null) vm.exportTo(uri, bankId, pendingIncludeAi, context)
     }
 
+    val exportQbkLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) vm.exportQbkTo(uri, bankId, pendingIncludeAi, context)
+    }
+
     val exportPdfLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/pdf")
     ) { uri ->
@@ -405,6 +411,13 @@ fun BankDetailScreen(
                             SemanticChip("有答案 ${it.withAnswer}", ChipTone.Brand)
                             SemanticChip("AI 生成 ${it.aiCount}", ChipTone.Amber)
                         }
+                        if (it.hasImages) {
+                            Text(
+                                "本题库含 ${it.imageCount} 张配图，将自动打包为 .qbk 格式导出",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = extra.terracottaDeep
+                            )
+                        }
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -426,7 +439,12 @@ fun BankDetailScreen(
             confirmButton = {
                 Button(onClick = {
                     showExportDialog = false
-                    exportLauncher.launch("${bank?.name ?: "bank"}.json")
+                    val base = bank?.name ?: "bank"
+                    if (exportStats?.hasImages == true) {
+                        exportQbkLauncher.launch("$base.qbk")
+                    } else {
+                        exportLauncher.launch("$base.json")
+                    }
                 }) { Text("选择位置并导出") }
             },
             dismissButton = { TextButton(onClick = { showExportDialog = false }) { Text("取消") } }

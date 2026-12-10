@@ -265,6 +265,11 @@ fun ExamReportScreen(
                                 maxLines = 2
                             )
                         }
+                        com.examhelper.shua.ui.components.QuestionImagesRow(
+                            imageNames = com.examhelper.shua.data.model.JsonCodec.decodeImages(item.question.imagesJson),
+                            interactive = true,
+                            maxHeight = 130.dp
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             SemanticChip(
                                 "你的答案 ${item.userAnswer.ifBlank { "未作答" }}",
