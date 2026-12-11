@@ -20,9 +20,22 @@ data class NoteItem(val kind: Kind, val text: String) {
 
 val RELEASE_NOTES: List<ReleaseNote> = listOf(
     ReleaseNote(
+        version = "1.7.0",
+        date = "2026-12-11",
+        current = true,
+        items = listOf(
+            NoteItem(NoteItem.Kind.NEW, "新增带图片题目全链路支持：导入页可选「同时提取配图」，支持 Word 原图抽取、PDF/扫描件版面裁切并自动合并图注、题干多图缩放画廊、编辑题目跨题复用/移动配图，以及错题本/题库 PDF 渲染插图"),
+            NoteItem(NoteItem.Kind.NEW, "新增 .qbk 图文题库包格式（无配图导 .json，含配图自动打包 .qbk），.shua 全量备份同步支持配图迁移与恢复"),
+            NoteItem(NoteItem.Kind.NEW, "AI 定制出题新增「5. 自定义出题风格」（填写后以最高权重优先贯彻，内置临床病例/陷阱对比/计算推导快捷模板），并优化题量/题型网格与难度下拉菜单排布"),
+            NoteItem(NoteItem.Kind.IMPROVE, "RapidOCR 跨页流水线零损提速、增强离线正则解析兼容性，并升级全学科系统提示词与「复制格式化提示词给 AI」（支持 Agent 自动抽图与打包 .qbk）"),
+            NoteItem(NoteItem.Kind.IMPROVE, "优化做题页解析区向下弹出动画以匹配底部控制区弹簧手感；重写「快速上手」指南并配 2K 高清日/夜示意图"),
+            NoteItem(NoteItem.Kind.FIX, "修复单张图片被误导成两张相同图片（Word 兼容块与版面重叠去重）、图注偶发被裁切、作答后切题动画闪现含图他题及「上一题」按钮失效、未配模型点 AI 智能解析返回 0 题未自动回退离线正则、4 路 OCR 进度误显 2 路等问题")
+        )
+    ),
+    ReleaseNote(
         version = "1.6.0",
         date = "2026-12-08",
-        current = true,
+        current = false,
         items = listOf(
             NoteItem(NoteItem.Kind.NEW, "新增 5 套日/夜多材质主题风格（极简水墨 E-Ink、瑞士包豪斯、极简原生、复古书房、北欧极夜），连同暖纸赤陶共 6 套色卡可在设置页实时切换"),
             NoteItem(NoteItem.Kind.NEW, "神经图谱新增 Obsidian 风格调节面板（默认按章节簇着色、外观 5 项含从根到叶生长动画与力度 4 项本地持久化），并升级同级标签全显避让与 56dp 点击热区"),
