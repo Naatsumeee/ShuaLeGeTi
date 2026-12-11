@@ -1,20 +1,20 @@
 ﻿{
     "schema":  1,
-    "versionName":  "1.6.0",
-    "versionCode":  1164,
-    "publishedAt":  1796726385,
+    "versionName":  "1.7.0",
+    "versionCode":  1173,
+    "publishedAt":  1796973867,
     "notes":  [
-                  "新增 5 套日/夜多材质 UI 主题风格（极简水墨、瑞士包豪斯、极简原生、复古书房、北欧极夜），共 6 套色卡实时切换",
-                  "神经图谱新增 Obsidian 风格调节面板（按章节簇着色、外观与力度持久化）及同级标签全显避让与 56dp 热区",
-                  "新增应用内多图连拍扫描导入与 PDF 导出：闪光/补光、点按对焦、高画质、OpenCV 边界纠偏与滤镜锐化",
-                  "章节划分页支持多选批量移动题目/整章及长按单题拖拽调序；错题本新增「随机抽检」弹窗并解锁随机模式回看",
-                  "做题页优化中文排印、填空/简答展示我的作答、解析弹性入场动画、快速连点零丢步与判断题 AI 答案等价识别",
-                  "修复 1200+ 大型题库后章错归前章、主页与章节划分长按拖拽闪烁、部分机型拍照绿图及扫描预览崩溃等问题"
+                  "新增带图片题目全链路支持：导入可选提取配图、合并图注、多图缩放画廊、跨题移动复用配图及 PDF 配图导出",
+                  "新增 .qbk 图文题库包格式（无图 .json / 含图 .qbk），.shua 全量备份同步支持配图迁移恢复",
+                  "AI 定制出题新增最高权重「自定义出题风格」与快捷模板，并重构题量/题型网格与难度下拉排布",
+                  "RapidOCR 跨页流水线零损提速、增强离线正则解析，并升级全学科系统提示词与 Agent 自动抽图打包提示词",
+                  "优化做题页解析弹出弹簧动画以匹配底部控制区手感；重写《快速上手》配 2K 日/夜双版示意图",
+                  "修复单图双裁重复、图注偶发被裁、切题闪图与「上一题」失效、无模型 AI 解析未回退离线正则等问题"
               ],
     "downloads":  [
-                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.6.0/Shualegeti-arm64-v8a-1.6.0.apk",
-                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.6.0/Shualegeti-arm64-v8a-1.6.0.apk"
+                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.7.0/Shualegeti-arm64-v8a-1.7.0.apk",
+                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.7.0/Shualegeti-arm64-v8a-1.7.0.apk"
                   ],
-    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.6.0",
-    "sha256":  "BD3F4026B30EBBBD92224D43E1351E0A121509DEEC8FC3FC24236FB5FCCE87E4"
+    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.7.0",
+    "sha256":  "B0930A84B3EDD179EE629AC6A14016128779C71C6E6C3D18BC990A02CBD0C49D"
 }
