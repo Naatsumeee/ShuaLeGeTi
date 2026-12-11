@@ -80,6 +80,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -89,6 +90,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.Snapshot
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -346,9 +349,10 @@ fun StudyScreen(
                     var outgoingQ by remember { mutableStateOf<Question?>(null) }
                     var outgoingState by remember { mutableStateOf<StudyUiState?>(null) }
                     var transitionDir by remember { mutableIntStateOf(1) }
-                    var btnAnimTick by remember { mutableIntStateOf(0) }
+                    var btnAnimActive by remember { mutableStateOf(false) }
+                    var btnAnimGen by remember { mutableIntStateOf(0) }
+                    var btnAnimJob by remember { mutableStateOf<Job?>(null) }
                     var lastClickAt by remember { mutableLongStateOf(0L) }
-                    var rapidBurst by remember { mutableStateOf(false) }
                     val btnProgress = remember { Animatable(0f) }
 
                     var dragFromX by remember { mutableFloatStateOf(0f) }
@@ -386,48 +390,61 @@ fun StudyScreen(
                     )
 
                     fun runFlip(dir: Int) {
+                        val latestState = vm.state.value
+                        val latestSession = latestState.session
                         if (dir > 0) {
                             if (!canMoveForward(
-                                    mode = state.mode,
-                                    answered = state.answered,
-                                    revealed = state.revealed,
-                                    hasNext = liveNext != null
+                                    mode = latestState.mode,
+                                    answered = latestState.answered,
+                                    revealed = latestState.revealed,
+                                    hasNext = latestSession?.nextQuestion != null
                                 )
                             ) return
-                            if (liveNext == null) {
+                            if (latestSession?.nextQuestion == null) {
                                 vm.next()
                                 return
                             }
                         } else {
-                            if (livePrev == null) return
-                        }
-                        if (frozen) {
-                            Snapshot.withMutableSnapshot {
-                                frozen = false
-                                drag = 0f
+                            if ((latestSession?.indexInQueue ?: 1) <= 1) return
+                            if (latestSession?.prevQuestion == null) {
+                                vm.prev()
+                                return
                             }
                         }
                         val now = System.currentTimeMillis()
-                        rapidBurst = now - lastClickAt < 280L
+                        val isBurst = now - lastClickAt < 280L
                         lastClickAt = now
-                        outgoingQ = session?.question
-                        outgoingState = state
-                        transitionDir = dir
-                        if (dir > 0) vm.next() else vm.prev()
-                        btnAnimTick += 1
-                    }
+                        val startVal = if (isBurst) 0.52f else 1f
+                        val durationMs = if (isBurst) 110 else 210
 
-                    LaunchedEffect(btnAnimTick) {
-                        if (btnAnimTick == 0) return@LaunchedEffect
-                        val startVal = if (rapidBurst) 0.52f else 1f
-                        val durationMs = if (rapidBurst) 110 else 210
-                        btnProgress.snapTo(startVal)
-                        btnProgress.animateTo(
-                            0f,
-                            tween(durationMs, easing = FastOutSlowInEasing)
-                        )
-                        outgoingQ = null
-                        outgoingState = null
+                        btnAnimJob?.cancel()
+                        val gen = ++btnAnimGen
+                        btnAnimJob = pageScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                            Snapshot.withMutableSnapshot {
+                                frozen = false
+                                drag = 0f
+                                outgoingQ = latestSession?.question
+                                outgoingState = latestState
+                                transitionDir = dir
+                                btnAnimActive = true
+                            }
+                            btnProgress.snapTo(startVal)
+                            if (dir > 0) vm.next() else vm.prev()
+                            try {
+                                btnProgress.animateTo(
+                                    0f,
+                                    tween(durationMs, easing = FastOutSlowInEasing)
+                                )
+                            } finally {
+                                if (btnAnimGen == gen) {
+                                    Snapshot.withMutableSnapshot {
+                                        btnAnimActive = false
+                                        outgoingQ = null
+                                        outgoingState = null
+                                    }
+                                }
+                            }
+                        }
                     }
                     fun flipForward() = runFlip(1)
                     fun flipBackward() = runFlip(-1)
@@ -524,27 +541,31 @@ fun StudyScreen(
                                 }
                             )
                     ) {
-                        val animOffset = transitionDir * w * btnProgress.value
-                        if (btnProgress.value > 0.001f && outgoingQ != null) {
-                            PeekSlot(offsetX = { -transitionDir * w * (1f - btnProgress.value) }) {
-                                outgoingQ?.let { oq ->
+                        if (btnAnimActive && outgoingQ != null) {
+                            val oq = outgoingQ!!
+                            key("outgoing", oq.id) {
+                                PeekSlot(offsetX = { -transitionDir * w * (1f - btnProgress.value) }) {
                                     PeekPage(oq, state.mode, vm, compact, outgoingState ?: stateFor(oq))
                                 }
                             }
                         } else {
-                            if (canPrev) {
-                                PeekSlot(offsetX = { drag - w }) {
-                                    livePrev?.let { PeekPage(it, state.mode, vm, compact, stateFor(it)) }
+                            if (canPrev && livePrev != null) {
+                                key("prev", livePrev.id) {
+                                    PeekSlot(offsetX = { drag - w }) {
+                                        PeekPage(livePrev, state.mode, vm, compact, stateFor(livePrev))
+                                    }
                                 }
                             }
                             if (liveNext != null) {
-                                PeekSlot(offsetX = { drag + w }) {
-                                    liveNext?.let { PeekPage(it, state.mode, vm, compact, stateFor(it)) }
+                                key("next", liveNext.id) {
+                                    PeekSlot(offsetX = { drag + w }) {
+                                        PeekPage(liveNext, state.mode, vm, compact, stateFor(liveNext))
+                                    }
                                 }
                             }
                         }
                         // 当前题：不透明底色 + 随位移柔和升起的阴影，拖动时压在邻卡之上形成遮罩。
-                        // 所有随 drag 变化的平移/阴影/边框都在绘制期读取，避免逐帧重组与 RenderNode 重建闪屏。
+                        // 所有随 drag/btnProgress 变化的平移/阴影/边框都在绘制期读取，避免逐帧重组与 RenderNode 重建闪屏。
                         val cardRadius = if (extra.style == UiStyle.WARM_PAPER) 16.dp else extra.cardRadius
                         val cardShape = remember(cardRadius) { RoundedCornerShape(cardRadius) }
                         val shadowTint = extra.shadowSpot
@@ -553,7 +574,8 @@ fun StudyScreen(
                             Modifier
                                 .fillMaxSize()
                                 .graphicsLayer {
-                                    val totalShift = drag + animOffset
+                                    val animShift = if (btnAnimActive) transitionDir * w * btnProgress.value else 0f
+                                    val totalShift = drag + animShift
                                     translationX = totalShift
                                     val prog = (kotlin.math.abs(totalShift) / w).coerceIn(0f, 1f)
                                     // 极轻的一层阴影：只够让卡片"离开纸面"，不抢内容；极简水墨/包豪斯零阴影
@@ -583,15 +605,17 @@ fun StudyScreen(
                             if (q == null) {
                                 Text("题目加载中…")
                             } else {
-                                QuestionBody(
-                                    q = q,
-                                    state = bodyState,
-                                    vm = vm,
-                                    compact = compact,
-                                    onEditQuestion = { editingQuestion = it },
-                                    onEditNote = { qid, note -> editingNoteTarget = qid to note },
-                                    onDeleteNote = { qid, noteId -> vm.deleteNote(qid, noteId) }
-                                )
+                                key(q.id) {
+                                    QuestionBody(
+                                        q = q,
+                                        state = bodyState,
+                                        vm = vm,
+                                        compact = compact,
+                                        onEditQuestion = { editingQuestion = it },
+                                        onEditNote = { qid, note -> editingNoteTarget = qid to note },
+                                        onDeleteNote = { qid, noteId -> vm.deleteNote(qid, noteId) }
+                                    )
+                                }
                             }
                         }
                     }
@@ -599,8 +623,8 @@ fun StudyScreen(
                     // ---- 底部答题控制（固定）----
                     BottomControls(
                         state = state, vm = vm, onBack = onBack, compact = compact,
-                        onFlipPrev = ::flipBackward,
-                        onFlipNext = ::flipForward
+                        onFlipPrev = { flipBackward() },
+                        onFlipNext = { flipForward() }
                     )
                 }
             }
@@ -1082,11 +1106,17 @@ private fun QuestionBody(
             visibleState = revealState,
             enter = androidx.compose.animation.expandVertically(
                 expandFrom = Alignment.Top,
-                animationSpec = spring(dampingRatio = 0.58f, stiffness = 620f)
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
             ) + androidx.compose.animation.slideInVertically(
-                initialOffsetY = { -it / 3 },
-                animationSpec = spring(dampingRatio = 0.58f, stiffness = 620f)
-            ) + fadeIn(tween(90)),
+                initialOffsetY = { -it / 5 },
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioNoBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            ) + fadeIn(tween(160)),
             exit = androidx.compose.animation.ExitTransition.None
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

@@ -716,7 +716,7 @@ fun SettingsScreen(contentPadding: PaddingValues = PaddingValues(0.dp)) {
                 PaperCard(Modifier.fillMaxWidth()) {
                     SettingActionRow(
                         title = "自定义系统提示词",
-                        subtitle = "覆盖内置的解析/解题提示词，善用变量占位符",
+                        subtitle = "覆盖内置的题库解析与答题生成系统提示词（留空恢复默认）",
                         actionLabel = if (showPrompts) "收起" else "展开",
                         icon = Icons.Filled.Add,
                         onClick = { showPrompts = !showPrompts }

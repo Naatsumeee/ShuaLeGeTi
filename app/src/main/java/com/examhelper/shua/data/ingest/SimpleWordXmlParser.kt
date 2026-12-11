@@ -17,17 +17,22 @@ object SimpleWordXmlParser {
         val sb = StringBuilder()
         val paragraph = StringBuilder()
         var i = 0
+        var fallbackDepth = 0
+        var lastEmittedImage: String? = null
         fun flushParagraph() {
-            if (paragraph.isNotBlank()) sb.appendLine(paragraph.toString().trim())
+            if (paragraph.isNotBlank()) {
+                sb.appendLine(paragraph.toString().trim())
+                lastEmittedImage = null
+            }
             paragraph.setLength(0)
         }
         while (i < xml.length) {
             val lt = xml.indexOf('<', i)
             if (lt < 0) {
-                paragraph.append(xml.substring(i))
+                if (fallbackDepth == 0) paragraph.append(xml.substring(i))
                 break
             }
-            if (lt > i) paragraph.append(xml.substring(i, lt))
+            if (lt > i && fallbackDepth == 0) paragraph.append(xml.substring(i, lt))
             val gt = xml.indexOf('>', lt + 1)
             if (gt < 0) break
             val tag = xml.substring(lt + 1, gt).trim()
@@ -38,6 +43,16 @@ object SimpleWordXmlParser {
             // 不依赖命名空间前缀：w:t / strict:t 都取最后一段。
             val local = rawName.substringAfter(':').lowercase()
             val selfClosing = tag.endsWith("/")
+            if (local == "fallback" && !selfClosing) {
+                if (!closing) fallbackDepth++
+                else fallbackDepth = (fallbackDepth - 1).coerceAtLeast(0)
+                i = gt + 1
+                continue
+            }
+            if (fallbackDepth > 0) {
+                i = gt + 1
+                continue
+            }
             when {
                 local == "p" -> flushParagraph()
                 local == "tab" -> paragraph.append('\t')
@@ -47,14 +62,19 @@ object SimpleWordXmlParser {
                     val fileName = relId?.let(onImageRelId)
                     if (!fileName.isNullOrBlank()) {
                         flushParagraph()
-                        sb.appendLine("[[IMG:$fileName]]")
+                        if (fileName != lastEmittedImage) {
+                            sb.appendLine("[[IMG:$fileName]]")
+                            lastEmittedImage = fileName
+                        }
                     }
                 }
                 local == "t" && !closing && !selfClosing -> {
                     val bodyStart = gt + 1
                     val close = Regex("""</(?:[A-Za-z0-9_]+:)?t\s*>""").find(xml, bodyStart)
                     val bodyEnd = close?.range?.first ?: xml.length
-                    paragraph.append(decodeXmlEntities(xml.substring(bodyStart, bodyEnd)))
+                    val decoded = decodeXmlEntities(xml.substring(bodyStart, bodyEnd))
+                    if (decoded.isNotBlank()) lastEmittedImage = null
+                    paragraph.append(decoded)
                     i = close?.range?.last?.plus(1) ?: xml.length
                     continue
                 }

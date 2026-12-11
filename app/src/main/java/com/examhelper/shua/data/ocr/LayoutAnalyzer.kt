@@ -18,6 +18,7 @@ data class LayoutRegion(
     val isTable: Boolean get() = type == "table" || type == "table_title"
     val isFormula: Boolean get() = type == "formula" || type == "formula_number"
     val isFigure: Boolean get() = type in FIGURE_TYPES
+    val isFigureCaption: Boolean get() = type in CAPTION_TYPES
 
     companion object {
         /** 参与阅读顺序排版的正文类区域 */
@@ -31,6 +32,9 @@ data class LayoutRegion(
 
         /** 插图与图表区域（用于带图题库裁切） */
         val FIGURE_TYPES = setOf("image", "chart")
+
+        /** 图注与图表标题区域（紧邻插图时并入裁切框，防止图标题被裁掉） */
+        val CAPTION_TYPES = setOf("figure_title", "chart_title")
     }
 }
 
@@ -132,22 +136,7 @@ object LayoutAnalyzer {
             it.isNoise && (it.box.centerY < h * 0.12f || it.box.centerY > h * 0.88f)
         }.map { it.box }
 
-        val minFigArea = (w.toLong() * h.toLong()) / 200L
-        val figures = regions.filter { r ->
-            if (!r.isFigure || r.score < 0.40f) return@filter false
-            val b = r.box
-            if (b.width < 64 || b.height < 64) return@filter false
-            if (b.width.toLong() * b.height.toLong() < minFigArea) return@filter false
-            noise.none { nb ->
-                val ix1 = maxOf(b.left, nb.left)
-                val iy1 = maxOf(b.top, nb.top)
-                val ix2 = minOf(b.right, nb.right)
-                val iy2 = minOf(b.bottom, nb.bottom)
-                val inter = (ix2 - ix1).coerceAtLeast(0).toLong() * (iy2 - iy1).coerceAtLeast(0).toLong()
-                val area = (b.width.toLong() * b.height.toLong()).coerceAtLeast(1L)
-                inter * 2 >= area
-            }
-        }.map { it.box }
+        val figures = buildMergedFigureBoxes(regions, w, h, noise)
 
         return PageLayout(
             regions = regions,
@@ -158,6 +147,158 @@ object LayoutAnalyzer {
             analyzed = true,
             figureBoxes = figures
         )
+    }
+
+    private fun boxIntersectionArea(a: Box, b: Box): Long {
+        val ix1 = maxOf(a.left, b.left)
+        val iy1 = maxOf(a.top, b.top)
+        val ix2 = minOf(a.right, b.right)
+        val iy2 = minOf(a.bottom, b.bottom)
+        return (ix2 - ix1).coerceAtLeast(0).toLong() * (iy2 - iy1).coerceAtLeast(0).toLong()
+    }
+
+    private fun boxIou(a: Box, b: Box): Float {
+        val inter = boxIntersectionArea(a, b)
+        if (inter <= 0L) return 0f
+        val areaA = a.width.toLong() * a.height.toLong()
+        val areaB = b.width.toLong() * b.height.toLong()
+        val union = (areaA + areaB - inter).coerceAtLeast(1L)
+        return inter.toFloat() / union.toFloat()
+    }
+
+    private fun boxOverlapMinRatio(a: Box, b: Box): Float {
+        val inter = boxIntersectionArea(a, b)
+        if (inter <= 0L) return 0f
+        val minArea = minOf(
+            a.width.toLong() * a.height.toLong(),
+            b.width.toLong() * b.height.toLong()
+        ).coerceAtLeast(1L)
+        return inter.toFloat() / minArea.toFloat()
+    }
+
+    private fun unionBox(a: Box, b: Box): Box = Box(
+        left = minOf(a.left, b.left),
+        top = minOf(a.top, b.top),
+        right = maxOf(a.right, b.right),
+        bottom = maxOf(a.bottom, b.bottom)
+    )
+
+    /**
+     * 从版面区域构造去重并合并紧邻图注的插图框：
+     * 1. 跨类别（如同一张图同时检出 `image` 与 `chart`）去重，根治单图双裁；
+     * 2. 将紧邻的 `figure_title` / `chart_title` 并入图框，避免图标题被裁掉。
+     */
+    internal fun buildMergedFigureBoxes(
+        regions: List<LayoutRegion>,
+        pageWidth: Int,
+        pageHeight: Int,
+        noiseBoxes: List<Box>
+    ): List<Box> {
+        val minFigArea = (pageWidth.toLong() * pageHeight.toLong()) / 200L
+        val rawFigures = regions.filter { r ->
+            if (!r.isFigure || r.score < 0.40f) return@filter false
+            val b = r.box
+            if (b.width < 64 || b.height < 64) return@filter false
+            if (b.width.toLong() * b.height.toLong() < minFigArea) return@filter false
+            noiseBoxes.none { nb -> boxOverlapMinRatio(b, nb) >= 0.5f }
+        }.sortedByDescending { it.score }
+
+        val deduped = mutableListOf<Box>()
+        for (r in rawFigures) {
+            val b = r.box
+            val matchIdx = deduped.indexOfFirst { kept ->
+                boxIou(kept, b) >= 0.35f || boxOverlapMinRatio(kept, b) >= 0.65f
+            }
+            if (matchIdx < 0) {
+                deduped += b
+            } else if (boxIou(deduped[matchIdx], b) >= 0.50f) {
+                deduped[matchIdx] = unionBox(deduped[matchIdx], b)
+            }
+        }
+        if (deduped.isEmpty()) return emptyList()
+
+        val captions = regions.filter { r ->
+            r.isFigureCaption &&
+                r.score >= 0.25f &&
+                noiseBoxes.none { nb -> boxOverlapMinRatio(r.box, nb) >= 0.5f }
+        }.map { it.box }
+
+        for (cap in captions) {
+            val bestIdx = deduped.indices.filter { idx ->
+                val fig = deduped[idx]
+                val hOverlap = (minOf(cap.right, fig.right) - maxOf(cap.left, fig.left)).coerceAtLeast(0)
+                val horizOk = hOverlap >= minOf(cap.width, fig.width) * 0.25f ||
+                    cap.centerX in (fig.left - 48)..(fig.right + 48)
+                if (!horizOk) return@filter false
+
+                val maxGap = maxOf((fig.height * 0.22f).toInt(), (pageHeight * 0.045f).toInt(), 32)
+                val gapBelow = cap.top - fig.bottom
+                val gapAbove = fig.top - cap.bottom
+                (gapBelow in -24..maxGap) || (gapAbove in -24..maxGap)
+            }.minByOrNull { idx ->
+                val fig = deduped[idx]
+                val vGap = maxOf(0, maxOf(cap.top - fig.bottom, fig.top - cap.bottom))
+                vGap.toLong() * 10000L + abs(cap.centerX - fig.centerX)
+            }
+            if (bestIdx != null) {
+                deduped[bestIdx] = unionBox(deduped[bestIdx], cap)
+            }
+        }
+
+        val finalBoxes = mutableListOf<Box>()
+        for (b in deduped) {
+            val idx = finalBoxes.indexOfFirst { boxIou(it, b) >= 0.50f || boxOverlapMinRatio(it, b) >= 0.75f }
+            if (idx < 0) {
+                finalBoxes += b
+            } else {
+                finalBoxes[idx] = unionBox(finalBoxes[idx], b)
+            }
+        }
+        return finalBoxes
+    }
+
+    private val CAPTION_PREFIX_RE = Regex("""^(图|Fig\.?|Figure|表)\s*[0-9一二三四五六七八九十\-–.]*""", RegexOption.IGNORE_CASE)
+    private val NON_CAPTION_RE = Regex(
+        """^(\d{1,4}\s*[.、．)）]|[A-Ea-e]\s*[.、．)）]|答案|参考答案|解析|第\s*[一二三四五六七八九十百零\d]+\s*[章节篇卷]|[【（(](?:A[123]|B[12]|X|填空|判断|简答|名词解释))"""
+    )
+
+    /**
+     * 补充吸附未进入 `figure_title`/`chart_title` 的紧邻 OCR 短图注，同时严格排除正文题干/选项/答案。
+     */
+    internal fun expandFiguresWithOcrCaptions(
+        figureBoxes: List<Box>,
+        blocks: List<OcrBlock>,
+        pageWidth: Int,
+        pageHeight: Int
+    ): List<Box> {
+        if (figureBoxes.isEmpty() || blocks.isEmpty()) return figureBoxes
+        val maxGap = maxOf(36, (pageHeight * 0.028f).toInt())
+        return figureBoxes.map { initialFig ->
+            var fig = initialFig
+            for (blk in blocks) {
+                val b = blk.box ?: continue
+                val txt = blk.text.trim()
+                if (txt.isEmpty() || txt.length > 30) continue
+                if (b.left >= fig.left && b.top >= fig.top && b.right <= fig.right && b.bottom <= fig.bottom) continue
+                if (txt.endsWith("?") || txt.endsWith("？") || txt.endsWith(":") || txt.endsWith("：")) continue
+                if (NON_CAPTION_RE.containsMatchIn(txt)) continue
+
+                val horizOk = b.left >= fig.left - 48 && b.right <= fig.right + 48 && b.width <= fig.width + 80
+                if (!horizOk) continue
+
+                val gapBelow = b.top - fig.bottom
+                val gapAbove = fig.top - b.bottom
+                val vertOk = (gapBelow in -16..maxGap) || (gapAbove in -16..maxGap)
+                if (!vertOk) continue
+
+                val looksLikeCaption = CAPTION_PREFIX_RE.containsMatchIn(txt) ||
+                    (b.width <= fig.width * 0.92f && txt.length <= 24 && '。' !in txt)
+                if (looksLikeCaption) {
+                    fig = unionBox(fig, b)
+                }
+            }
+            fig
+        }
     }
 
     /**

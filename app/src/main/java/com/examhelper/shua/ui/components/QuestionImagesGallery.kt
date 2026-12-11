@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -51,6 +52,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.examhelper.shua.data.storage.QuestionImageStore
 import java.io.File
 
@@ -75,24 +77,32 @@ fun QuestionImagesRow(
 
     if (resolvedFiles.size == 1) {
         val file = resolvedFiles.first()
-        Surface(
-            modifier = modifier
-                .fillMaxWidth()
-                .padding(top = 8.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .clickable(enabled = interactive) { zoomIndex = 0 },
-            shape = RoundedCornerShape(12.dp),
-            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-        ) {
-            AsyncImage(
-                model = file,
-                contentDescription = "题目配图",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
+        key(file.absolutePath) {
+            val request = remember(file.absolutePath) {
+                ImageRequest.Builder(context)
+                    .data(file)
+                    .crossfade(false)
+                    .build()
+            }
+            Surface(
+                modifier = modifier
                     .fillMaxWidth()
-                    .heightIn(min = 72.dp, max = maxHeight)
-                    .padding(4.dp)
-            )
+                    .padding(top = 8.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable(enabled = interactive) { zoomIndex = 0 },
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+            ) {
+                AsyncImage(
+                    model = request,
+                    contentDescription = "题目配图",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 72.dp, max = maxHeight)
+                        .padding(4.dp)
+                )
+            }
         }
     } else {
         LazyRow(
@@ -102,7 +112,13 @@ fun QuestionImagesRow(
             contentPadding = PaddingValues(horizontal = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            itemsIndexed(resolvedFiles) { idx, file ->
+            itemsIndexed(resolvedFiles, key = { _, f -> f.absolutePath }) { idx, file ->
+                val request = remember(file.absolutePath) {
+                    ImageRequest.Builder(context)
+                        .data(file)
+                        .crossfade(false)
+                        .build()
+                }
                 Box(
                     modifier = Modifier
                         .height(maxHeight.coerceAtMost(156.dp))
@@ -112,7 +128,7 @@ fun QuestionImagesRow(
                         .clickable(enabled = interactive) { zoomIndex = idx }
                 ) {
                     AsyncImage(
-                        model = file,
+                        model = request,
                         contentDescription = "题目配图 ${idx + 1}",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier

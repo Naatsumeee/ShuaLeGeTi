@@ -40,7 +40,8 @@ data class AiPracticeConfig(
     val count: Int = 10,
     val types: List<String> = listOf(QuestionType.SINGLE.name, QuestionType.MULTIPLE.name, QuestionType.JUDGE.name),
     val difficulty: String = PracticeDifficulty.MEDIUM.name,
-    val mode: String = PracticeMode.INSTANT.name
+    val mode: String = PracticeMode.INSTANT.name,
+    val practiceStylePrompt: String? = null
 )
 
 /** 容错解析 AI 出题返回的 JSON 题目列表 */

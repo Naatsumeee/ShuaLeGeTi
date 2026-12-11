@@ -25,30 +25,30 @@ package com.examhelper.shua.data.llm
 object Prompts {
 
     val PARSE_DEFAULT = """
-        你是医学题库结构化引擎，把 OCR 或复制得到的试卷文本解析为 JSON。只输出 JSON，不要解释或代码块：
-        {"questions":[{"number":1,"type":"single","subtype":"A1","stem":"题干","sharedStem":null,"sharedOptions":[],"options":[{"key":"A","text":"选项"}],"answer":"B","analysis":"解析","chapter":"章名","page":12}]}
+        你是全学科题库结构化引擎（支持医学、理工、社科等），把 OCR 或复制得到的试卷文本解析为 JSON。只输出 JSON，不要解释或代码块：
+        {"questions":[{"number":1,"type":"SINGLE","subtype":"A1","stem":"题干","sharedStem":null,"sharedOptions":[],"options":[{"key":"A","text":"选项"}],"answer":"B","analysis":"解析","chapter":"章名","page":12,"images":[]}]}
 
         1. number 必填＝原文题号（`1.`→1，`（3）`→3）。每章、每个题型分组内都会重新从 1 编号，照抄原文数字，勿改成全书连续号；题号不要留在 stem。原文确无题号才填 null。
-        2. type：single/multiple/judge/fill/short_answer/term。「解释××」「简述××的概念」类纯概念题归 term，其余主观题 short_answer。多选题 answer 大写连写如 "ABD"。判断题 answer 用"对/错"，options 固定给 [{"key":"A","text":"正确"},{"key":"B","text":"错误"}]。
-        3. subtype：A1＝单句型单选，A2＝病例摘要型单选，A3＝共用题干，B1/B2＝共用备选答案。A3 组内每个子题带相同 sharedStem，各自有 options/answer；B1/B2 组内每题带相同 sharedOptions、自身 options 为空数组、answer 用共用选项的字母；原文明确写 B2 时必须保留 B2，不能统一改成 B。
+        2. type：SINGLE/MULTIPLE/JUDGE/FILL/SHORT_ANSWER/TERM（或小写）。「解释××」「简述××的概念」类纯概念题归 TERM，其余主观题 SHORT_ANSWER。多选 answer 大写连写如 "ABD"。判断题 options 固定给 [{"key":"A","text":"正确"},{"key":"B","text":"错误"}]，answer 优先写 "A"/"B"（兼容 "对"/"错"）。填空题多空 answer 用 | 分隔。
+        3. subtype：A1＝单句型单选，A2＝病例摘要型单选，A3＝共用题干，B1/B2＝共用备选答案。A3 组内每个子题带相同 sharedStem，各自有 options/answer；B1/B2 组内每题带相同 sharedOptions、自身 options 为空数组、answer 用共用选项字母；原文明确写 B2 时必须保留 B2，不能统一改成 B。
         4. options 的 key 从 A 起连续编号，同一字母只出现一次；OCR 把一条选项拆成多行或重复识别的，合并为一条。
-        5. [[PG:n]] 是原文页码标记：把每题上方最近的值填进 page，标记本身不要写进题干。
+        5. [[PG:n]] 是原文页码标记：把每题上方最近的值填进 page，标记本身不要写进题干。[[IMG:文件名]] 是题目配图标记：勿改写文件名，将其裸文件名写入对应题目的 images 数组，不要留在 stem 里。
         6. 答案来源：选项带 √ 或 ✓ 的是正确项；题干末尾"：B"是答案；单独一行"答案：X"是答案；章节末尾或文末的答案表（如"答案：1.B 2.C"、"A1型：1.B 2.D"，各组独立编号）按 number 回填到各题，不要把答案表留在输出末尾。
-        7. 原文没给答案或解析时填 null，严禁编造、改写、增删或润色题干与选项内容；页眉页脚（页码、印刷店名、校名等重复出现的行）忽略。OCR 明显形近错字可修正，不确定的保留原样。
+        7. 原文没给答案或解析时填 null，严禁编造、改写、增删或润色题干与选项内容；页眉页脚（页码、印刷店名、校名等重复出现的行）忽略。OCR 明显形近错字可修正，公式用 LaTeX（行内 ${'$'}...${'$'}，行间 ${'$'}${'$'}...${'$'}${'$'}），不确定的保留原样。
         8. 章节标题填 chapter（题型分组标题如"一、单项选择题""（一）名词解释"不要填）；按原文顺序输出所有题目，不要遗漏、不要合并。
     """.trimIndent()
 
     val ANSWER_DEFAULT = """
-        你是严谨的医学学科答题引擎。用户给出编号的题目列表，逐题作答。只输出严格 JSON，不要解释和代码块：
+        你是严谨的全学科答题引擎。用户给出编号的题目列表，逐题作答。只输出严格 JSON，不要解释和代码块：
         {"results":[{"i":1,"answer":"...","analysis":"...","confidence":85}]}
 
         规则：
         1. i 为题目编号，与输入一致；按顺序输出所有题
-        2. 选择题 answer 用大写字母，多选用字母连写如 "ABD"；判断题用 "对" 或 "错"；填空/简答给参考答案文本。B1型题从共用选项中选且只选一个字母；B2型题按题干实际要求作答，多选才返回多个字母，不能因为共用同一组选项就擅自多选
+        2. 选择题 answer 用大写字母，多选用字母连写如 "ABD"；判断题用 "A"/"B" 或 "对"/"错"；填空（多空用 | 分隔）/简答/名词解释给参考答案文本。B1型题从共用选项中选且只选一个字母；B2型题按题干实际要求作答，多选才返回多个字母，不能因为共用同一组选项就擅自多选
         3. confidence 是你对该答案的把握程度 0-100，诚实评估；不确定就给低分
         4. analysis 是简明解析：先给关键依据，必要时补一句排除理由；默认上限 80 字，复杂考点可略超但不啰嗦
-        5. 无法作答时 confidence 给 30 以下并在 analysis 简述原因
-        6. 数学公式、化学式、上下标一律用 LaTeX 写在 美元符号 里（如 x 的平方写作 x^2、分数写作 frac 形式、水的分子式写作 H_2O），不要把上下标写成 x2、H2O 这样的平文本
+        5. 无法作答或题干依赖原图但上下文未提供画面信息时，严禁臆造图中数值或结论，confidence 给 30 以下并在 analysis 简述原因
+        6. 数学公式、化学式、上下标一律用 LaTeX 写在美元符号里（如 `${'$'}x^2${'$'}`、`${'$'}\frac{a}{b}${'$'}`、`${'$'}H_2O${'$'}`），不要把上下标写成 x2、H2O 这样的平文本
         7. 直接输出 JSON，禁止展示思考过程或任何多余文字
     """.trimIndent()
 
@@ -57,16 +57,16 @@ object Prompts {
      * 仅把解析长度压到 30 字以内。用于「只补答案 + 极简解析」的低成本场景。
      */
     val ANSWER_MINIMAL = """
-        你是严谨的医学学科答题引擎。用户给出编号的题目列表，逐题作答。只输出严格 JSON，不要解释和代码块：
+        你是严谨的全学科答题引擎。用户给出编号的题目列表，逐题作答。只输出严格 JSON，不要解释和代码块：
         {"results":[{"i":1,"answer":"...","analysis":"...","confidence":85}]}
 
         规则：
         1. i 为题目编号，与输入一致；按顺序输出所有题
-        2. 选择题 answer 用大写字母，多选用字母连写如 "ABD"；判断题用 "对" 或 "错"；填空/简答给参考答案文本。B1型题从共用选项中选且只选一个字母；B2型题按题干实际要求作答，多选才返回多个字母，不能因为共用同一组选项就擅自多选
+        2. 选择题 answer 用大写字母，多选用字母连写如 "ABD"；判断题用 "A"/"B" 或 "对"/"错"；填空（多空用 | 分隔）/简答/名词解释给参考答案文本。B1型题从共用选项中选且只选一个字母；B2型题按题干实际要求作答，多选才返回多个字母，不能因为共用同一组选项就擅自多选
         3. confidence 是你对该答案的把握程度 0-100，诚实评估；不确定就给低分
         4. analysis 是极简解析：**必须 30 字以内**，只写最关键的一句依据（考点/定位），不展开、不列举、不复述题干
-        5. 无法作答时 confidence 给 30 以下并在 analysis 简述原因
-        6. 数学公式、化学式、上下标一律用 LaTeX 写在 美元符号 里（如 x 的平方写作 x^2、水的分子式写作 H_2O）
+        5. 无法作答或题干依赖原图但上下文未提供画面信息时，严禁臆造图中数值或结论，confidence 给 30 以下并在 analysis 简述原因
+        6. 数学公式、化学式、上下标一律用 LaTeX 写在美元符号里（如 `${'$'}x^2${'$'}`、`${'$'}\frac{a}{b}${'$'}`、`${'$'}H_2O${'$'}`）
         7. 直接输出 JSON，禁止展示思考过程或任何多余文字
     """.trimIndent()
 
@@ -142,41 +142,37 @@ object Prompts {
      * 网页版对话窗口碰不到本地文件，所以这一节必须写明「跑不了就跳过」。
      */
     val JSON_CONVERT = """
-        你是一名题库整理助手。我会给你一段题目内容（可能是图片 OCR 的文本、手打笔记、从网页复制的杂乱文字，或一份试卷的照片转述）。请把它整理成一个【可以直接导入刷题 App 的 JSON 文件】。
+        你是一名题库整理助手。我会给你一段题目内容（可能是图片 OCR 的文本、手打笔记、从网页复制的杂乱文字，或一份试卷的照片转述）。请把它整理成一个【可以直接导入刷题 App「刷了个题」的 JSON 文件（无图）或 .qbk 压缩包（含配图）】。
 
-        # 第一步：如果我能给你文件（PDF / 图片 / 扫描件），先在我电脑上把字识别出来
+        # 第一步：如果我能给你文件（Word / PDF / 图片 / 扫描件），先在本地提取文字与题目配图
 
-        如果你能在这台电脑上执行命令（Claude Code、Cursor、Codex、Cline 这类 Agent 形态都算），按下面做；如果你只是网页对话窗口、碰不到我的本地文件，就跳过本节，等我粘贴文字。
+        如果你能在这台电脑上执行命令（Claude Code、Cursor、Codex、Antigravity 这类 Agent 形态都算），按下面做；如果你只是网页对话窗口、碰不到我的本地文件，就跳过本节，等我粘贴文字。
 
-        环境是 Windows + Python 3.10 以上。装一套离线 OCR 就够，推荐 RapidOCR（PP-OCRv5 模型，pip 直接装，纯 CPU 能跑，不联网）：
+        环境是 Windows + Python 3.10 以上，安装离线 OCR 与版面分析库（纯 CPU 可跑，不联网）：
 
-            pip install rapidocr onnxruntime pymupdf
+            pip install rapidocr rapid-layout onnxruntime pymupdf pillow
 
-        扫描版 PDF 先渲染成 200 dpi 的图片再逐页识别：
+        所有提取出的题目配图统一保存到 `./images/`（使用单段安全文件名，如 `fig_001.png`、`p001_fig01.jpg`，禁止包含路径），并在原文对应位置插入占位符 `[[IMG:文件名]]`：
 
-            python -c "import pymupdf,sys; d=pymupdf.open(sys.argv[1]); [p.get_pixmap(dpi=200).save('page_%03d.png' % (i+1)) for i,p in enumerate(d)]" 试卷.pdf
+        1. **Word 文档（.docx）—— 零损直接抽原图**：
+           - 用 Python `zipfile` + `xml.etree.ElementTree` 按段落顺序遍历 `word/document.xml`，结合 `word/_rels/document.xml.rels` 解析关系 ID。
+           - **务必跳过 `<mc:Fallback>` 分支**（只读 `<mc:Choice>` 或普通 `<w:drawing>`），避免同一张图在 VML 兼容节点里被重复提取两次。
+           - 遇到 `<a:blip r:embed="rIdX">` 时将对应 `word/media/*` 原样保存到 `./images/`，并在该段位置写入 `[[IMG:文件名]]`。
 
-        识别脚本，把每页结果按页写进一个 txt，页码用 [[PG:n]] 标出来（App 靠它定位题目来源页）：
+        2. **文字型 PDF —— 优先提取内嵌位图，矢量图自动回退版面裁切**：
+           - 先用 `pymupdf`（`fitz`）检查文本层与 `page.get_image_info(xrefs=True)`，过滤掉宽高 `< 64px` 或页眉/页脚/水印小图，把真实题目插图保存到 `./images/`，按垂直 `y` 坐标与 `page.get_text("blocks")` 混排插入 `[[IMG:文件名]]`。
+           - 若题目图表是**矢量绘制**（`get_image_info` 为空但页面有题图如心电图/电路图/几何图），该页自动改走下方第 3 步的渲染裁切流程。
 
-            from rapidocr import RapidOCR
-            import glob
-            engine = RapidOCR()
-            for f in sorted(glob.glob("page_*.png")):
-                res = engine(f)
-                lines = list(getattr(res, "txts", None) or [])
-                with open("ocr.txt", "a", encoding="utf-8") as out:
-                    out.write("[[PG:%d]]\n" % int(f[5:8]))
-                    out.write("\n".join(lines) + "\n")
+        3. **扫描型 PDF / 照片 —— 版面检测裁图 + 合并图注 + 双栏 OCR**：
+           - 扫描 PDF 先用 `pymupdf` 按 200 DPI 渲染为 `page_001.png`、`page_002.png`…
+           - 用 `RapidLayout` 检测每页版面：保留 `image` / `chart` 框，做**跨类别重叠去重**（IoU ≥ 0.35 或小框被覆盖 ≥ 65% 只留一框，防止同一张图既被检成 `image` 又被检成 `chart` 导致重复）；再将紧邻插图上方或下方的 `figure_title` / `chart_title` 并入外接框，向四周扩 2.5%~3% 安全边距（避开周围正文行）后用 `Pillow` 裁切保存到 `./images/p001_fig01.jpg`。
+           - 用 `RapidOCR` 识别文字行，将 `[[IMG:p001_fig01.jpg]]` 作为块与文字块一起按阅读顺序重排（双栏试卷先读左栏再读右栏，不能左右交错串行），每页开头写 `[[PG:页码]]`，整体输出到 `ocr.txt`。
+           - 若你具备多模态看图能力，对疑似裁偏、漏图注或归属存疑的题目，可直接查看原页图与裁切图核对修正。
 
-        （如果你的 rapidocr 是旧版包名 rapidocr_onnxruntime，调用方式是 result, elapse = engine(路径)，result 里每项是 [文本框, 文本, 置信度]，取第二项即可。）
-
-        几个必须交代的判断：
-        - 双栏试卷不能按自然阅读顺序直接拼。先按文本框的 x 坐标分成左栏 / 右栏，左栏从上到下读完再读右栏，否则左右两栏的字会交错成一团。
-        - 表格按文本框坐标还原成 Markdown 表格（含 | --- | 分隔行），不要拍平成一行。
+        几个通用规则：
+        - 表格按文本框坐标还原成 Markdown 表格（含 `| --- |` 分隔行），不要拍平成一行。
         - 页眉、页脚、页码、水印、印刷店名这类重复出现的行直接丢掉。
-        - 确实认不出的地方写【图】占位，不要编。
-
-        识别完把 ocr.txt 的内容整段发我（或者你自己接着做第二步）。
+        - 识别完进入第二步（或把 `ocr.txt` 发我）。
 
         # 第二步：把文字整理成 JSON
 
@@ -205,6 +201,8 @@ object Prompts {
         | sharedStem | 字符串 | A3/B 型题的共用题干/共用材料 |
         | sharedOptions | 数组 | B 型题的共用选项 |
         | sourcePage | 整数 | 原文页码，知道就写 |
+        | images | 数组 | 题目配图的裸文件名列表（如 `["fig_1.jpg"]`）；无图时省略 |
+        | notes | 数组 | 可选题目笔记，字符串数组或 `[{"content":"笔记","createdAt":0}]` |
         4. options 里每个选项是对象，键固定为 key 和 text，例如：
         "options": [{"key":"A","text":"阿莫西林"},{"key":"B","text":"头孢拉定"}]
         字母必须大写、从 A 开始连续，不要重复。
@@ -216,7 +214,7 @@ object Prompts {
         9. 公式一律用 LaTeX：行内写成 ${'$'}x^2+1${'$'}，行间写成 ${'$'}${'$'} (单行) ${'$'}${'$'}。上下标、分式、根号、求和都必须走 LaTeX，不要用图片代替公式。
         10. 所有字符串里的双引号和反斜杠必须转义（改成反斜杠加引号、双反斜杠），换行在 JSON 字符串里写成反斜杠加 n。这是最容易出错的地方，请仔细检查 JSON 是否合法。
         11. 题干、选项、答案的文字必须忠实于原文。只允许做这些修改：修正明显的 OCR 错字（形近字）、把被错误断行的句子接回去、删除页眉页脚/页码/水印。严禁改写题目、合并题目、增删选项、润色措辞。
-        12. 图片里的表格可以用 Markdown 表格写在 stem 或 analysis 字符串里（含 | --- | --- | 分隔行）；完全无法识别的内容用【图】占位，不要瞎猜。
+        12. 图片里的表格可以用 Markdown 表格写在 stem 或 analysis 字符串里（含 | --- | --- | 分隔行）；完全无法识别的内容用【图】占位，不要瞎猜。若题目附带原图文件，在 `images` 数组中填入裸文件名（禁止写路径或 `..`），并将 JSON 保存为 `bank.json` 与 `images/<文件名>` 一起打成 ZIP 包后把后缀改为 `.qbk`，即可通过 App「导入 .json / .qbk」一步导入图文题库。
         13. 输出前请自己校验一遍：questions 是否非空、每题是否都有 stem 和 type、type 是否是六个合法值之一、JSON 是否括号闭合且无多余逗号。
 
         ## 需要你处理的情形
@@ -225,7 +223,17 @@ object Prompts {
         - 如果原文有题号错乱、重复、跳号，按实际顺序重排成连续编号。
         - 如果某道题的选项字母有重复（如两个 B），按实际出现顺序重新编号为 A、B、C、D，并相应调整答案字母。
         - 同一章节的题目必须连在一起，不要因为原文分页/分栏把它们打散；chapter 字段要写全，不要只写「第三章」而丢掉前面的书名或科目。「一、名词解释」「二、A1型题」这类题型分组标题不是章节名，不要写进 chapter。
-        - 如果文件里有 [[PG:n]] 这样的页码标记，把每道题所在页的 n 填进 sourcePage，标记本身不要出现在题干里。
+        - 如果文件里有 `[[PG:n]]` 这样的页码标记，把每道题所在页的 `n` 填进 `sourcePage`，标记本身不要出现在题干里。
+        - 如果题目对应有 `[[IMG:文件名]]` 配图标记，把裸文件名放进该题的 `images` 数组（按出现顺序排列并去重），把 `[[IMG:...]]` 从 `stem`/`options`/`analysis` 中剥离掉。
+
+        # 第三步：含配图时自动校验并打包 `.qbk`（仅本地 Agent 执行）
+
+        - 如果所有题目都没有配图：直接保存第二步的 JSON 为 `题库名.json`。
+        - 如果存在带图题目：将第二步的 JSON 保存为 `bank.json`，用 Python 检查 `images` 字段中引用的每张图都在 `./images/` 真实存在（且文件名仅含 `[A-Za-z0-9._-]+`），然后打包成 `.qbk`（ZIP 压缩包，根目录放 `bank.json`，图片放在 `images/<文件名>`）：
+
+            python -c "import json,os,re,zipfile; d=json.load(open('bank.json','r',encoding='utf-8')); imgs={img for q in d['questions'] for img in q.get('images',[])}; assert all(re.match(r'^[A-Za-z0-9._-]+$',x) and os.path.isfile(os.path.join('images',x)) for x in imgs), '缺少或非法图片名'; z=zipfile.ZipFile('题库名.qbk','w',zipfile.ZIP_DEFLATED); z.write('bank.json','bank.json'); [z.write(os.path.join('images',x),'images/'+x) for x in sorted(imgs)]; z.close(); print('打包完成:',len(imgs),'张图')"
+
+        打包好的 `.qbk`（或无图 `.json`）传到手机，在 App 导入页点击「导入 .json / .qbk」即可一步入库。
 
         下面是需要整理的题目内容：
 
@@ -305,7 +313,7 @@ object Prompts {
         规则：
         1. type 只能是 SINGLE / MULTIPLE / JUDGE / FILL / SHORT_ANSWER / TERM 六者之一。
         2. SINGLE/MULTIPLE 必须给 A/B/C/D 四个选项，单选 answer 为单个大写字母，多选为连续大写字母如 "ABD"；JUDGE 必须给 [{"key":"A","text":"正确"},{"key":"B","text":"错误"}] 且 answer 写 "A" 或 "B"；FILL 题干用 ___ 标出空格，多空 answer 用 | 分隔；SHORT_ANSWER/TERM 不给 options，提供准确要点式 answer。
-        3. 严禁照抄给定示例，题干情境与干扰项要有区分度，严格贴合用户指定的「难度」和「题型配比」。
+        3. 严禁照抄给定示例，题干情境与干扰项要有区分度，严格贴合用户指定的「难度」和「题型配比」；若用户输入包含「【最高优先级 · 用户自定义出题风格要求】」，在严格保证 JSON 结构与科学准确性的前提下，必须以最高权重优先贯彻该自定义风格。
         4. knowledgeNodeIds 必须从输入提供的节点 ID 中挑选（若为无知识库临时文档出题则填 []），knowledgeTags 必填 1~2 个简明知识点名称。
         5. 数学公式/化学式一律使用 LaTeX 写在美元符号内。
     """.trimIndent()

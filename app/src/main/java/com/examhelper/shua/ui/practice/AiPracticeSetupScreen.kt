@@ -29,15 +29,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -148,6 +152,8 @@ fun AiPracticeSetupScreen(
         mutableStateOf(setOf(QuestionType.SINGLE, QuestionType.MULTIPLE, QuestionType.JUDGE))
     }
     var difficulty by remember { mutableStateOf(PracticeDifficulty.MEDIUM) }
+    var difficultyMenuOpen by remember { mutableStateOf(false) }
+    var practiceStylePrompt by remember { mutableStateOf("") }
 
     val treeRows = remember(kbNodes) { KnowledgeRepository.flattenTree(kbNodes, emptySet()) }
     val weakIds = remember(kbNodes) { KnowledgeRepository.summarizeMastery(kbNodes).weakNodeIds.toSet() }
@@ -165,17 +171,19 @@ fun AiPracticeSetupScreen(
                     PaperCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("1. 知识来源", style = serifTitle(15.sp, FontWeight.Medium))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                FilterChip(
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PracticeGridOption(
+                                    label = "已有知识库",
                                     selected = useKb,
-                                    onClick = { useKb = true },
                                     enabled = bases.isNotEmpty(),
-                                    label = { Text("已有知识库") }
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { useKb = true }
                                 )
-                                FilterChip(
+                                PracticeGridOption(
+                                    label = "上传知识文档",
                                     selected = !useKb,
-                                    onClick = { useKb = false },
-                                    label = { Text("上传知识文档") }
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { useKb = false }
                                 )
                             }
 
@@ -366,59 +374,146 @@ fun AiPracticeSetupScreen(
                                 },
                                 modifier = Modifier.fillMaxWidth()
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(10, 20, 50, 100).forEach { n ->
-                                    FilterChip(
+                                    PracticeGridOption(
+                                        label = "$n 题",
                                         selected = parsedCount == n,
-                                        onClick = { countText = n.toString() },
-                                        label = { Text("$n 题") }
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { countText = n.toString() }
                                     )
                                 }
                             }
 
                             Text("3. 题型选择（可多选）", style = serifTitle(15.sp, FontWeight.Medium))
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                val labels = listOf(
+                            val typeRows = listOf(
+                                listOf(
                                     QuestionType.SINGLE to "单选",
                                     QuestionType.MULTIPLE to "多选",
-                                    QuestionType.JUDGE to "判断",
+                                    QuestionType.JUDGE to "判断"
+                                ),
+                                listOf(
                                     QuestionType.FILL to "填空",
                                     QuestionType.SHORT_ANSWER to "简答",
                                     QuestionType.TERM to "名词解释"
                                 )
-                                labels.forEach { (type, label) ->
-                                    val on = type in selectedTypes
-                                    FilterChip(
-                                        selected = on,
-                                        onClick = {
-                                            val next = if (on) selectedTypes - type else selectedTypes + type
-                                            if (next.isNotEmpty()) selectedTypes = next
-                                        },
-                                        label = { Text(label) }
-                                    )
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                typeRows.forEach { rowItems ->
+                                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        rowItems.forEach { (type, label) ->
+                                            val on = type in selectedTypes
+                                            PracticeGridOption(
+                                                label = label,
+                                                selected = on,
+                                                modifier = Modifier.weight(1f),
+                                                onClick = {
+                                                    val next = if (on) selectedTypes - type else selectedTypes + type
+                                                    if (next.isNotEmpty()) selectedTypes = next
+                                                }
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
                             Text("4. 难度梯度", style = serifTitle(15.sp, FontWeight.Medium))
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                PracticeDifficulty.entries.forEach { d ->
-                                    FilterChip(
-                                        selected = difficulty == d,
-                                        onClick = { difficulty = d },
-                                        label = { Text(d.label) }
+                            Box {
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .border(1.dp, extra.creamLine, RoundedCornerShape(12.dp))
+                                        .clickable { difficultyMenuOpen = true }
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            difficulty.label,
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+                                        )
+                                        Text(
+                                            difficulty.desc,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        Icons.Filled.KeyboardArrowDown,
+                                        contentDescription = "选择难度",
+                                        tint = extra.terracotta,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = difficultyMenuOpen,
+                                    onDismissRequest = { difficultyMenuOpen = false }
+                                ) {
+                                    PracticeDifficulty.entries.forEach { d ->
+                                        DropdownMenuItem(
+                                            text = {
+                                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Text(d.label, fontWeight = FontWeight.Medium)
+                                                    Text(
+                                                        d.desc,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            },
+                                            trailingIcon = if (difficulty == d) {
+                                                { Icon(Icons.Filled.Check, contentDescription = null, tint = extra.terracotta) }
+                                            } else null,
+                                            onClick = {
+                                                difficulty = d
+                                                difficultyMenuOpen = false
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+
+                            Text("5. 自定义出题风格（选填 · 最高优先级）", style = serifTitle(15.sp, FontWeight.Medium))
+                            Text(
+                                "填写后 AI 将以最高权重优先遵循此风格要求，权重高于上方常规设定",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = extra.terracottaDeep
+                            )
+                            OutlinedTextField(
+                                value = practiceStylePrompt,
+                                onValueChange = { practiceStylePrompt = it },
+                                label = { Text("自定义出题风格提示词") },
+                                placeholder = { Text("例如：侧重真实临床病例情景、每题附易错对比解析、干扰项围绕机制差异设置…") },
+                                minLines = 2,
+                                maxLines = 5,
+                                trailingIcon = if (practiceStylePrompt.isNotEmpty()) {
+                                    {
+                                        IconButton(onClick = { practiceStylePrompt = "" }) {
+                                            Icon(Icons.Filled.Close, contentDescription = "清空")
+                                        }
+                                    }
+                                } else null,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            )
+                            val styleTemplates = listOf(
+                                "临床病例风" to "优先以真实临床病例或实验场景作为题干，重点考查鉴别诊断、指标判读与下一步处理原则。",
+                                "陷阱对比风" to "每道题优先聚焦易混概念对比与常见考试陷阱，干扰项需具有高度迷惑性并在解析中逐项拆解。",
+                                "计算推导风" to "优先出需要公式推导或定量计算的综合题，给出清晰分步计算过程与单位换算提示。"
+                            )
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                styleTemplates.forEach { (title, preset) ->
+                                    PracticeGridOption(
+                                        label = title,
+                                        selected = practiceStylePrompt.trim() == preset,
+                                        modifier = Modifier.weight(1f),
+                                        onClick = { practiceStylePrompt = preset }
                                     )
                                 }
                             }
-                            Text(difficulty.desc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                             val canSubmit = countValid && (if (useKb) selectedKb != null else docUri != null)
                             Button(
@@ -428,6 +523,7 @@ fun AiPracticeSetupScreen(
                                         AiPracticeGenerateWorker.MIN_COUNT,
                                         AiPracticeGenerateWorker.MAX_COUNT
                                     )
+                                    val customStyle = practiceStylePrompt.trim().takeIf { it.isNotEmpty() }
                                     if (useKb) {
                                         selectedKb?.let { kb ->
                                             vm.startFromKnowledgeBase(
@@ -436,7 +532,8 @@ fun AiPracticeSetupScreen(
                                                 count = finalCount,
                                                 types = selectedTypes,
                                                 difficulty = difficulty,
-                                                mode = PracticeMode.INSTANT
+                                                mode = PracticeMode.INSTANT,
+                                                practiceStylePrompt = customStyle
                                             ) { sid -> onOpenSession(sid) }
                                         }
                                     } else {
@@ -450,7 +547,8 @@ fun AiPracticeSetupScreen(
                                                 count = finalCount,
                                                 types = selectedTypes,
                                                 difficulty = difficulty,
-                                                mode = PracticeMode.INSTANT
+                                                mode = PracticeMode.INSTANT,
+                                                practiceStylePrompt = customStyle
                                             ) { sid -> onOpenSession(sid) }
                                         }
                                     }
@@ -550,6 +648,52 @@ fun AiPracticeSetupScreen(
         SnackbarHost(
             hostState = snackbar,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 20.dp)
+        )
+    }
+}
+
+@Composable
+private fun PracticeGridOption(
+    label: String,
+    selected: Boolean,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    onClick: () -> Unit
+) {
+    val extra = shuaColors
+    val bg = when {
+        !enabled -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        selected -> extra.terracottaSoft
+        else -> MaterialTheme.colorScheme.surface
+    }
+    val borderColor = when {
+        !enabled -> extra.creamLine.copy(alpha = 0.5f)
+        selected -> extra.terracotta.copy(alpha = 0.7f)
+        else -> extra.creamLine
+    }
+    val textColor = when {
+        !enabled -> MaterialTheme.colorScheme.outline
+        selected -> extra.terracottaDeep
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Box(
+        modifier = modifier
+            .height(38.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal
+            ),
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
         )
     }
 }

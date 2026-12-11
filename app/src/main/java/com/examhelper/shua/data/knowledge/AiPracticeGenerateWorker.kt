@@ -74,6 +74,17 @@ class AiPracticeGenerateWorker(
 
         fun uniqueName(sessionId: String) = "ai_practice_$sessionId"
 
+        internal fun formatPracticeStyleDirective(practiceStylePrompt: String?): String {
+            val trimmed = practiceStylePrompt?.trim().orEmpty()
+            if (trimmed.isEmpty()) return ""
+            return buildString {
+                appendLine("【最高优先级 · 用户自定义出题风格要求】")
+                appendLine("以下自定义风格具有最高执行权重。除必须遵守 JSON 输出格式与内容准确无误外，若常规题型/难度默认倾向与下列要求存在侧重差异，必须优先服从并严格落实用户的自定义风格：")
+                appendLine(trimmed)
+                appendLine()
+            }
+        }
+
         fun enqueue(context: Context, sessionId: String, sourceUri: String? = null) {
             val req = OneTimeWorkRequestBuilder<AiPracticeGenerateWorker>()
                 .setInputData(
@@ -320,11 +331,11 @@ class AiPracticeGenerateWorker(
                                 val pickedNodes = (0 until min(10, workingNodes.size)).map {
                                     workingNodes[(sliceStart + it) % workingNodes.size]
                                 }
-                                buildKbPracticePrompt(pickedNodes, need, types, diff, snapshotStems)
+                                buildKbPracticePrompt(pickedNodes, need, types, diff, snapshotStems, config.practiceStylePrompt)
                             } else {
                                 val chunk = docChunks.getOrNull(b % docChunks.size.coerceAtLeast(1))?.text
                                     ?: tempDocText.orEmpty().take(3600)
-                                buildDocPracticePrompt(chunk, need, types, diff, snapshotStems)
+                                buildDocPracticePrompt(chunk, need, types, diff, snapshotStems, config.practiceStylePrompt)
                             }
 
                             try {
@@ -485,8 +496,10 @@ class AiPracticeGenerateWorker(
         count: Int,
         types: List<QuestionType>,
         difficulty: PracticeDifficulty,
-        avoidStems: List<String>
+        avoidStems: List<String>,
+        practiceStylePrompt: String? = null
     ): String = buildString {
+        append(formatPracticeStyleDirective(practiceStylePrompt))
         appendLine("出题数量：精确 $count 道")
         appendLine("允许题型：${types.joinToString(", ") { it.name }}")
         appendLine("目标难度：${difficulty.label}（${difficulty.desc}）")
@@ -508,8 +521,10 @@ class AiPracticeGenerateWorker(
         count: Int,
         types: List<QuestionType>,
         difficulty: PracticeDifficulty,
-        avoidStems: List<String>
+        avoidStems: List<String>,
+        practiceStylePrompt: String? = null
     ): String = buildString {
+        append(formatPracticeStyleDirective(practiceStylePrompt))
         appendLine("出题数量：精确 $count 道")
         appendLine("允许题型：${types.joinToString(", ") { it.name }}")
         appendLine("目标难度：${difficulty.label}（${difficulty.desc}）")

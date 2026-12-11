@@ -59,6 +59,7 @@ class AiPracticeViewModel(application: Application) : AndroidViewModel(applicati
         types: Set<QuestionType>,
         difficulty: PracticeDifficulty,
         mode: PracticeMode,
+        practiceStylePrompt: String? = null,
         onCreated: (String) -> Unit
     ) {
         viewModelScope.launch {
@@ -70,7 +71,8 @@ class AiPracticeViewModel(application: Application) : AndroidViewModel(applicati
                 count = count,
                 types = types.map { it.name },
                 difficulty = difficulty.name,
-                mode = mode.name
+                mode = mode.name,
+                practiceStylePrompt = practiceStylePrompt?.trim()?.takeIf { it.isNotEmpty() }
             )
             db.aiPracticeDao().upsertSession(
                 AiPracticeSession(
@@ -100,6 +102,7 @@ class AiPracticeViewModel(application: Application) : AndroidViewModel(applicati
         types: Set<QuestionType>,
         difficulty: PracticeDifficulty,
         mode: PracticeMode,
+        practiceStylePrompt: String? = null,
         onCreated: (String) -> Unit
     ) {
         viewModelScope.launch {
@@ -120,7 +123,8 @@ class AiPracticeViewModel(application: Application) : AndroidViewModel(applicati
                 count = count,
                 types = types.map { it.name },
                 difficulty = difficulty.name,
-                mode = mode.name
+                mode = mode.name,
+                practiceStylePrompt = practiceStylePrompt?.trim()?.takeIf { it.isNotEmpty() }
             )
             db.aiPracticeDao().upsertSession(
                 AiPracticeSession(

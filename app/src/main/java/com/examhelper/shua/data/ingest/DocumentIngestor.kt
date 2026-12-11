@@ -461,7 +461,13 @@ class DocumentIngestor(
         if (!extractImages || dir == null || result.layout.figureBoxes.isEmpty()) {
             return result.text
         }
-        val figBlocks = cropFigureBlocks(bitmap, result.layout.figureBoxes, dir)
+        val expandedBoxes = com.examhelper.shua.data.ocr.LayoutAnalyzer.expandFiguresWithOcrCaptions(
+            figureBoxes = result.layout.figureBoxes,
+            blocks = result.blocks,
+            pageWidth = result.pageWidth,
+            pageHeight = result.pageHeight
+        )
+        val figBlocks = cropFigureBlocks(bitmap, expandedBoxes, dir, avoidTextBlocks = result.blocks)
         if (figBlocks.isEmpty()) return result.text
         return MlKitOcrEngine.rebuildReadingOrder(
             blocks = result.blocks + figBlocks,
@@ -473,15 +479,35 @@ class DocumentIngestor(
     private fun cropFigureBlocks(
         bitmap: Bitmap,
         boxes: List<com.examhelper.shua.data.ocr.Box>,
-        dir: java.io.File
+        dir: java.io.File,
+        avoidTextBlocks: List<com.examhelper.shua.data.ocr.OcrBlock> = emptyList()
     ): List<com.examhelper.shua.data.ocr.OcrBlock> {
-        val pad = 8
         val out = mutableListOf<com.examhelper.shua.data.ocr.OcrBlock>()
         for (b in boxes) {
-            val left = (b.left - pad).coerceIn(0, bitmap.width - 1)
-            val top = (b.top - pad).coerceIn(0, bitmap.height - 1)
-            val right = (b.right + pad).coerceIn(left + 1, bitmap.width)
-            val bottom = (b.bottom + pad).coerceIn(top + 1, bitmap.height)
+            val padX = (b.width * 0.025f).toInt().coerceIn(14, 36)
+            val padTop = (b.height * 0.03f).toInt().coerceIn(16, 40)
+            val padBottom = (b.height * 0.03f).toInt().coerceIn(16, 40)
+
+            var left = (b.left - padX).coerceIn(0, bitmap.width - 1)
+            var top = (b.top - padTop).coerceIn(0, bitmap.height - 1)
+            var right = (b.right + padX).coerceIn(left + 1, bitmap.width)
+            var bottom = (b.bottom + padBottom).coerceIn(top + 1, bitmap.height)
+
+            if (avoidTextBlocks.isNotEmpty()) {
+                for (tb in avoidTextBlocks) {
+                    val tbox = tb.box ?: continue
+                    val horizOverlap = minOf(tbox.right, right) > maxOf(tbox.left, left)
+                    if (!horizOverlap) continue
+                    // 仅避让完全处于图框上/下外部的正文块，不回缩图框内部已有文字
+                    if (tbox.bottom <= b.top && tbox.bottom + 2 > top) {
+                        top = (tbox.bottom + 2).coerceAtMost(b.top)
+                    }
+                    if (tbox.top >= b.bottom && tbox.top - 2 < bottom) {
+                        bottom = (tbox.top - 2).coerceAtLeast(b.bottom)
+                    }
+                }
+            }
+
             val w = right - left
             val h = bottom - top
             if (w < 32 || h < 32) continue

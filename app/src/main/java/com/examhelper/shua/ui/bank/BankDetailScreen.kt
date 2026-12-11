@@ -302,7 +302,7 @@ fun BankDetailScreen(
                                 subtitle = if (b.isGroup && !allGroup) {
                                     "请进入下方子题库导出"
                                 } else {
-                                    "导出为 .json"
+                                    "无配图导出 .json，含配图自动打包 .qbk"
                                 },
                                 onClick = {
                                     if (!b.isGroup) {
