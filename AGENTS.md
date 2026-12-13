@@ -32,7 +32,7 @@ Android 离线刷题应用「刷了个题」（包名 `com.examhelper.shua`）�
 ## 技术栈与关键决策
 
 - Kotlin + Jetpack Compose（BOM 2024.12.01）+ Material3；MVVM（ViewModel 用 @JvmOverloads/SavedStateHandle 构造，无 DI 框架，`ShuaApp.instance.container` 手工容器）
-- **Room v22**（`data/db/`：Entities/Daos/AppDatabase，迁移 1→2→…→22 全部注册在 `AppDatabase.addMigrations`）。`fallbackToDestructiveMigration` **仍在**，新增字段必须写正式迁移，否则老用户升级即丢库。各版本加了什么：v2 `subtype`/`sharedStem`/`sharedOptionsJson`/`attempt_records.runId`/`durationMs`/`study_progress.filterJson`；v3 `sourcePage`；v4 `originalAnswer`；v5 `aiAnswer`/`answerVerified`/`deepSolved`；v6 三个 token 字段；v7 余额快照（已废弃）；v8 `import_jobs.streamTail`/`banks.pinned`/`banks.archived`；v9 `wrong_records.flagged`（重点标记，与「已掌握」互相独立）；**v10 是数据迁移**（`MIGRATION_9_10` 用 `HeadingClassifier.cleanChapter` 把库里已有的脏章节名就地洗掉，不重导）；**v11 也是数据迁移**（再洗一次 + `unifyChapterNames` 归一）；v12 新增 `balance_snapshots` 表；**v13** 给 `banks` 新增组/颜色/备注/排序/合并快照字段；**v14** 新增 `ai_usage_records` 统一 AI 调用账本（`callId`/`taskId`/模型/token/时间戳）；**v15** 给 `questions` 新增 `minimalSolved`；**v16** 给 `import_jobs` 新增 `targetBankId`，让「继续添加题目」在进程重开后仍能追加到原题库；**v17** 给 `study_progress` 新增 `roundId`、`questions` 新增 `askChatJson`、`import_jobs` 新增 `parseReportJson`、`attempt_records` 新增 `correctKnown`，用于当前轮次恢复、每题问 AI 持久化、解析审计和无参考答案统计隔离；**v18** 给 `llm_providers` 新增 OpenCode 请求头字段、`wrong_records` 新增 `rebrushFailed`、`study_progress` 新增 `lockedQuestionIdsJson`；**v19** 给 `questions` 新增 `notesJson`（时间戳笔记）；**v20** 新增 `study_daily_durations` 表（按日累计前台做题时长，随 `.shua` 导出/恢复）；**v21** 新增 `knowledge_bases`、`knowledge_nodes`、`knowledge_links`、`knowledge_style_presets`、`ai_practice_sessions`、`ai_practice_questions` 六张表（支撑知识库大纲/神经图谱与 AI 定制出题报告，均已接入 `.shua` 导出/恢复）；**v22** 给 `banks` 新增 `aiCategory`/`aiKbId`/`showOnHome`、给 `questions` 新增 `knowledgeNodeIdsJson`/`knowledgeTagsJson`、给 `ai_practice_sessions` 新增 `progressMessage`/`generatedCount`/`batchDone`/`batchTotal`（支撑「AI出题」两级文件夹、主页展示开关、实时出题进度及复用正常刷题 UI 自动回写节点掌握度）
+- **Room v23**（`data/db/`：Entities/Daos/AppDatabase，迁移 1→2→…→23 全部注册在 `AppDatabase.addMigrations`）。`fallbackToDestructiveMigration` **仍在**，新增字段必须写正式迁移，否则老用户升级即丢库。各版本加了什么：v2 `subtype`/`sharedStem`/`sharedOptionsJson`/`attempt_records.runId`/`durationMs`/`study_progress.filterJson`；v3 `sourcePage`；v4 `originalAnswer`；v5 `aiAnswer`/`answerVerified`/`deepSolved`；v6 三个 token 字段；v7 余额快照（已废弃）；v8 `import_jobs.streamTail`/`banks.pinned`/`banks.archived`；v9 `wrong_records.flagged`（重点标记，与「已掌握」互相独立）；**v10 是数据迁移**（`MIGRATION_9_10` 用 `HeadingClassifier.cleanChapter` 把库里已有的脏章节名就地洗掉，不重导）；**v11 也是数据迁移**（再洗一次 + `unifyChapterNames` 归一）；v12 新增 `balance_snapshots` 表；**v13** 给 `banks` 新增组/颜色/备注/排序/合并快照字段；**v14** 新增 `ai_usage_records` 统一 AI 调用账本（`callId`/`taskId`/模型/token/时间戳）；**v15** 给 `questions` 新增 `minimalSolved`；**v16** 给 `import_jobs` 新增 `targetBankId`，让「继续添加题目」在进程重开后仍能追加到原题库；**v17** 给 `study_progress` 新增 `roundId`、`questions` 新增 `askChatJson`、`import_jobs` 新增 `parseReportJson`、`attempt_records` 新增 `correctKnown`，用于当前轮次恢复、每题问 AI 持久化、解析审计和无参考答案统计隔离；**v18** 给 `llm_providers` 新增 OpenCode 请求头字段、`wrong_records` 新增 `rebrushFailed`、`study_progress` 新增 `lockedQuestionIdsJson`；**v19** 给 `questions` 新增 `notesJson`（时间戳笔记）；**v20** 新增 `study_daily_durations` 表（按日累计前台做题时长，随 `.shua` 导出/恢复）；**v21** 新增 `knowledge_bases`、`knowledge_nodes`、`knowledge_links`、`knowledge_style_presets`、`ai_practice_sessions`、`ai_practice_questions` 六张表（支撑知识库大纲/神经图谱与 AI 定制出题报告，均已接入 `.shua` 导出/恢复）；**v22** 给 `banks` 新增 `aiCategory`/`aiKbId`/`showOnHome`、给 `questions` 新增 `knowledgeNodeIdsJson`/`knowledgeTagsJson`、给 `ai_practice_sessions` 新增 `progressMessage`/`generatedCount`/`batchDone`/`batchTotal`（支撑「AI出题」两级文件夹、主页展示开关、实时出题进度及复用正常刷题 UI 自动回写节点掌握度）；**v23** 给 `questions` 新增 `imagesJson`（带图片题目全链路支撑，本地配图存 `filesDir/question_images/`，随 `.qbk` 与 `.shua` 完整导出/恢复）
 - 双 OCR 引擎（`data/ocr/`）：**默认 RapidOCR**（PP-OCRv5 ONNX，v1.0.11 起）+ ML Kit 中文 bundled（备选，轻量）；多页 PDF 的 RapidOCR 可配 1-4 路并发，ML Kit 固定单路；OCR 后做**双栏阅读顺序重排**（`MlKitOcrEngine.rebuildReadingOrder`，扫描试卷是左右双栏）；RapidOCR 额外跑**版面分析**（见「版面分析」节）
 - RapidOCR 为**源码模块** `rapidocr-src/OcrLibrary`（Apache-2.0，已入库 ~93MB）：NDK r27 + `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON` + onnxruntime **1.20**（16KB 页对齐，Maven 的 AAR 抽取）+ opencv-mobile 3.4.15（`src/sdk/`）。**16KB 页对齐是硬要求**（用户手机是 16KB 设备），换依赖时必须验证 PT_LOAD p_align=16384
 - 后台任务 = WorkManager 前台服务（dataSync 类型）：`ImportPipelineWorker`（导入/解析，断点续传按"已落盘分块"）与 `GenerateWorker`（AI 生成，断点续传按"已答即跳过"）；进度写 Room 表（import_jobs/generate_jobs），UI 观察 Flow。导入分段现在先单独跑第一段 warm-up，再启动不超过配置并发数的固定 worker 池；完成一段立即补下一段，JSONL 由单一 writer 串行追加，状态只报“已完成 X/Y 段”
@@ -48,7 +48,7 @@ Android 离线刷题应用「刷了个题」（包名 `com.examhelper.shua`）�
     2. **邻卡 interactive = false**：`OptionRow(enabled = interactive && !state.answered)`、输入框 `readOnly`；解析卡条件必须是 `revealed && (interactive || answered)`。
     3. **当前卡投影与边框只在绘制期读 `drag`**：阴影随位移自 0 升到 2.5dp（`flatSurface` 风格为 0dp + 静态 `drawWithContent` 绘制边框，禁止动画途中动态增删 `Modifier.border` 重建 `RenderNode`）。
     4. **手势边界与动画不过冲**：`clampDragOffset` 保证左滑对应 `canNext`、右滑对应 `canPrev`；`computeFlipTarget` 严格取 `±width`。
-    5. **原子交接与精准解冻**：手势滑出完成帧用 `Snapshot.withMutableSnapshot` 原子写入快照并复位 `drag = 0f`；按钮翻页则由 `StudyViewModel` 维护 `sessionQueue` + 同步游标 `currentCursor`（`stepQueueIndex`）立即更新题号、`Channel` 串行落库，按钮动画通过 `btnAnimTick` 独立驱动、连点直接中断旧动画并追进最新目标题，绝不阻塞操作。随机模式（`StudyMode.RANDOM`）同样锁定题单并支持 `seek` 双向回看与答题卡。
+    5. **原子交接与精准解冻**：手势滑出完成帧用 `Snapshot.withMutableSnapshot` 原子写入快照并复位 `drag = 0f`；按钮翻页则由 `StudyViewModel` 维护 `sessionQueue` + 同步游标 `currentCursor`（`stepQueueIndex`）立即更新题号、`Channel` 串行落库，按钮动画通过 `CoroutineStart.UNDISPATCHED` 实时读取 `vm.state.value` + 纯绘制期 `btnProgress` 驱动 + `key(...)` 卡片槽位隔离（防 Coil 图片串帧与「上一题」失效），连点直接中断旧动画并追进最新目标题，绝不阻塞操作；`AnswerCard` 向下弹出动效统一为 `spring(DampingRatioNoBouncy, StiffnessMediumLow)` + `fadeIn(160ms)` 与 `BottomControls` 对齐。随机模式（`StudyMode.RANDOM`）同样锁定题单并支持 `seek` 双向回看与答题卡。
 - **本轮完成页**（`FinishedView`）：「返回」是主按钮、「刷本轮错题（N）」进独立子会话（`brushRoundWrong`，用 `roundFilterKey()` 的独立进度指纹，刷完点「完成」只清子进度不 reload）。
 - 做题/测试页刻意压成一屏：`CompactTopBar` 48dp + 题干/选项紧凑卡 + 底部固定控制条，避免反复滚动。
 
@@ -117,8 +117,9 @@ RapidOCR 识别一页分两步：**先版面分析，再识别文字**。模型�
 
 - 唯一入口 `data/storage/AppStorage.kt`，全工程不要自己 `new File(context.cacheDir, "...")` 拼路径。
 - **绝不写 `/sdcard`、`/storage/emulated/0`、`Environment.getExternalStorageDirectory()`**；不申请 `WRITE_EXTERNAL_STORAGE`（只保留读图片权限用于选图）。
-- 目录布局（全部在应用私有 `cacheDir` 下，一用途一子目录，根目录不堆文件）：
-  `cache/import/`（OCR 原文 `raw_<jobId>.txt` + 分块 `parsed_<jobId>.jsonl`，断点续跑依据，保留 7 天）、
+- 目录布局（全部在应用私有目录，一用途一子目录，根目录不堆文件）：
+  `filesDir/question_images/`（`QuestionImageStore` 管理的永久配图目录，随删题/删库清理无引用图片）、
+  `cache/import/`（OCR 原文 `raw_<jobId>.txt` + 分块 `parsed_<jobId>.jsonl` + 导入配图暂存 `qimgs_<jobId>/`，断点续跑依据，保留 7 天）、
   `cache/temp/`（PDF 落地等一次性文件，用完即删，保留 2 小时）、
   `cache/temp/camera/`（相机输出，**唯一**对 FileProvider 暴露的目录）、
   `cache/sfx/`（合成音效 wav）。
@@ -527,14 +528,31 @@ M0 环境/仓库 → M1 骨架+四模式 → M2 OCR 导入流水线 → M3 AI �
   - `ChunkPlanner.sectionOf` 移除 200 行回扫截断、保留 Markdown `#` 标题并收紧 `HeadingClassifier.unifyChapterNames` 合并阈值；`HeadingClassifier.fillUnchapteredGaps` 在导入后自动归并或顺位补号中间「未分章」。
   - `JudgeOptions.truthValue` 统一对 `对/错`、`正确/错误`、`A/B` 判等，消除判断题 AI 答案误报冲突与误标「AI 生成」。
 
+### 15. v1.7.0 关键决策与踩坑记录（2026-12-11）
+
+- **带图片题目全链路支撑**：
+  - `MIGRATION_22_23` 给 `questions` 新增 `imagesJson`；`QuestionImageStore` 管理永久配图目录 `filesDir/question_images/` 与导入暂存 `cacheDir/import/qimgs_<jobId>/`，`QuestionImageTokens` 负责图片引用标记与解析回填。
+  - 新增 `QbkArchive`（`.qbk` 图文题库包，含题目 JSON + 配图资源；无配图导出 `.json`，含配图自动打包 `.qbk`），同步升级 `.shua` 备份以完整导出/恢复题目配图，并支持导出 PDF 含图渲染、编辑页跨题移动/复用图片，以及 `QuestionImagesGallery` 全屏缩放浏览（Coil 叠加 `key(file.absolutePath)` + `crossfade(false)` 防切题串图）。
+- **单图去重与图注保留**：
+  - Word 解析 `SimpleWordXmlParser` 跳过 `<mc:Fallback>` 并做连续图片去重，解决部分 `.docx` 同一配图被导入两张的问题。
+  - 版面识别 `LayoutAnalyzer.buildMergedFigureBoxes` 对同页 `image` 与 `chart` 跨类高 IoU/包含框去重，并合并邻近 `figure_title`/`chart_title`；`DocumentIngestor.expandFiguresWithOcrCaptions` 结合 OCR 行块扩展图注区域，使用自适应边距避开邻近正文行。
+- **RapidOCR 零损流水线提速与解析兜底**：
+  - Native 侧去掉无用的调试图克隆开销，PDF 固定关闭 `detectOrientation`（页面方向已确定）；修复 `displayLanes` 与流水线槽位混用导致设置 4 路却误显 2 路的问题。
+  - 未配置 AI 模型却选择「AI 智能解析」时，提示用户并自动回退至离线正则解析，不再返回 0 题空结果。
+- **做题页动画与 AI 出题页改版**：
+  - `StudyScreen` 修复作答后翻页瞬间闪现其他带图题与「上一题」失效（`CoroutineStart.UNDISPATCHED` + 实时读 `vm.state.value` + 绘制期 `btnProgress` + `key(...)` 槽位隔离）；保留原有 `BottomControls` 灵动动效，并将 `AnswerCard` 弹入对齐为 `spring(DampingRatioNoBouncy, StiffnessMediumLow)` + `fadeIn(160ms)`。
+  - `AiPracticeSetupScreen` 改为等宽网格 + 难度下拉菜单整齐排布，新增最高权重「5. 自定义出题风格」（`AiPracticeConfig.practiceStylePrompt` + `AiPracticeGenerateWorker.formatPracticeStyleDirective`）。
+- **提示词与官网文档中心同步**：
+  - `Prompts.kt` 更新为全学科通用系统提示词，并在 `JSON_CONVERT` 补充 Agent 抽取配图与 `.qbk` ZIP 打包规范。
+  - 重写精简版《快速上手.md》并配 6 张 2K 日/夜双版示意图（`docs/assets/guide-{workflow,deepseek-config,features}{,-dark}.png`）；官网 `E:\Projects\Naatsumeee.top` 文档中心同步纳入 `快速上手.md` 与 `README.md`，`assets/docs.js` 实现 `syncThemedImages()` 实时日/夜换图与内部 `.md` 链接拦截。
+
 ## 待办池（按价值排序）
 
 1. Play 上架准备（正式签名已就绪：`release.jks` 证书 `CN=ShuaGeLeTi`，SHA-256 `43422064…`。**务必先备份 keystore 与密码**，丢失后无法再发更新）
 2. ML Kit 16KB 对齐版本跟进
-3. 解析预览单题编辑增强（题图支持）
-4. 云备份（暂缓）
-5. 性能：Room 分页加载超大题库
-6. **AI 链路的答案覆盖率还有 17% 的缺口**：281/336 里剩下的是 B 型题与答案表本身缺行，
+3. 云备份（暂缓）
+4. 性能：Room 分页加载超大题库
+5. **AI 链路的答案覆盖率还有 17% 的缺口**：281/336 里剩下的是 B 型题与答案表本身缺行，
    不是绑定逻辑的问题；要靠提示词让模型直接把答案写进题（而不是依赖文末表回填）才能再往上走
-7. **历史题库的脏章节名**：`bank 5` 这类早期导入的题库里仍有 `第九章 群体遗传` 与
+6. **历史题库的脏章节名**：`bank 5` 这类早期导入的题库里仍有 `第九章 群体遗传` 与
    `第九章 群体遗传` 混杂、以及无章号条目，v11 迁移的清洗规则没覆盖到，需要单独处理
