@@ -88,7 +88,7 @@ import com.examhelper.shua.data.db.KnowledgeNode
 import com.examhelper.shua.data.knowledge.ForceGraphSimulation
 import com.examhelper.shua.data.knowledge.GraphLabelFormatter
 import com.examhelper.shua.data.knowledge.GraphSettings
-import com.examhelper.shua.data.knowledge.LabelCollisionPlacer
+import com.examhelper.shua.data.knowledge.StableLabelLayout
 import com.examhelper.shua.data.settings.AppSettings
 import com.examhelper.shua.ui.sound.Haptics
 import com.examhelper.shua.ui.theme.ChipTone
@@ -98,6 +98,8 @@ import com.examhelper.shua.ui.theme.SemanticChip
 import com.examhelper.shua.ui.theme.serifTitle
 import com.examhelper.shua.ui.theme.shuaColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
@@ -115,10 +117,12 @@ enum class GraphColorMode(val label: String) {
 
 /**
  * Obsidian 风格知识点神经图谱画布（v1.5 性能与手感重构版）：
- * 1. 单一 awaitEachGesture 统一接管双指捏合缩放、单指拖动画布（带惯性滑行）、单节点物理牵引与点击聚焦，绝不断触；
+ * 1. 单一 awaitEachGesture 统一接管双指捏合缩放、单指拖动画布（带惯性滑行）、260ms 长按单节点物理牵引与轻点聚焦，绝不断触：
+ *    按下瞬间绝不选中或拖拽节点，单指永远只拖画布，杜绝落在节点上时的误触；
  * 2. 后台线程预热 ForceGraphSimulation，拖动节点实时拉扯邻接网络，松手阻尼自然回弹并自动休眠；
  * 3. 视口裁剪（滑到哪渲染到哪）+ 按缩放层级 LOD（大库缩小时仅显 1~2 级骨架，放大渐进显现深层子节点）；
- * 4. 原生 Paint.drawText + LabelCollisionPlacer 屏幕空间自动避让，零每帧 TextLayout OOM 崩溃。
+ * 4. 原生 Paint.drawText + StableLabelLayout 全图稳定密度标签：只随缩放/节点集重算，平移绝不重排，
+ *    标签固定锚定在节点正下方，12% 缩放滞回 + 180ms 平滑淡入淡出，零每帧 TextLayout OOM 崩溃。
  */
 @Composable
 fun KnowledgeGraphCanvas(
@@ -158,6 +162,13 @@ fun KnowledgeGraphCanvas(
     var frameTick by remember { mutableLongStateOf(0L) }
     var loadingLayout by remember { mutableStateOf(true) }
     var simulation by remember { mutableStateOf<ForceGraphSimulation?>(null) }
+    var stableVisibleLabels by remember { mutableStateOf<Map<Long, GraphLabelFormatter.FormattedLabel>>(emptyMap()) }
+    val lastKnownFormatted = remember { HashMap<Long, GraphLabelFormatter.FormattedLabel>() }
+    val labelAlphas = remember { HashMap<Long, Float>() }
+    val labelSpecScratch = remember { ArrayList<StableLabelLayout.NodeLabelSpec>() }
+    var labelLayoutVersion by remember { mutableIntStateOf(0) }
+    var lastLabelEvalScale by remember { mutableFloatStateOf(-1f) }
+    var lastLabelEvalSignature by remember { mutableStateOf<List<Any?>>(emptyList()) }
 
     // 预计算节点深度、根簇与全部边（父子边 + 语义关联边）
     val nodeById = remember(nodes) { nodes.associateBy { it.id } }
@@ -210,6 +221,24 @@ fun KnowledgeGraphCanvas(
         m
     }
 
+    // 物理体基础半径（创建模拟器与绘制共用，避免两处公式漂移）
+    val baseRadiusMap = remember(nodes, degreeMap, depthMap) {
+        HashMap<Long, Float>(nodes.size).apply {
+            nodes.forEach { n ->
+                val depth = depthMap[n.id] ?: 0
+                val deg = degreeMap[n.id] ?: 0
+                put(
+                    n.id,
+                    when (depth) {
+                        0 -> 15.5f + deg.coerceAtMost(8) * 1.1f
+                        1 -> 10.5f + deg.coerceAtMost(6) * 0.9f
+                        else -> 7.5f + deg.coerceAtMost(5) * 0.7f
+                    }
+                )
+            }
+        }
+    }
+
     val parentById = remember(nodes) { nodes.associate { it.id to it.parentId } }
     val growthOrderMap = remember(nodes, depthMap, rootClusterMap) {
         nodes.sortedWith(
@@ -234,11 +263,7 @@ fun KnowledgeGraphCanvas(
             val specs = nodes.map { n ->
                 val depth = depthMap[n.id] ?: 0
                 val deg = degreeMap[n.id] ?: 0
-                val r = when (depth) {
-                    0 -> 15.5f + deg.coerceAtMost(8) * 1.1f
-                    1 -> 10.5f + deg.coerceAtMost(6) * 0.9f
-                    else -> 7.5f + deg.coerceAtMost(5) * 0.7f
-                }
+                val r = baseRadiusMap[n.id] ?: 8f
                 ForceGraphSimulation.BodySpec(
                     id = n.id,
                     parentId = n.parentId,
@@ -299,35 +324,6 @@ fun KnowledgeGraphCanvas(
         frameTick++
     }
 
-    // 实时动画驱动循环：物理引擎活跃、画布惯性滑行或渐进生长动画时按帧刷新，静止时自动挂起零耗电
-    LaunchedEffect(simulation) {
-        val sim = simulation ?: return@LaunchedEffect
-        var lastNanos = 0L
-        while (true) {
-            withFrameNanos { nanos ->
-                val dtSec = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
-                lastNanos = nanos
-                var moved = false
-                if (!sim.isSleeping) {
-                    sim.step()
-                    moved = true
-                }
-                if (growthProgress < 1f) {
-                    growthProgress = (growthProgress + dtSec / 2.2f).coerceAtMost(1f)
-                    moved = true
-                }
-                if (panVelocity.getDistance() > 0.6f) {
-                    pan += panVelocity
-                    panVelocity *= 0.88f
-                    moved = true
-                } else if (panVelocity != Offset.Zero) {
-                    panVelocity = Offset.Zero
-                }
-                if (moved) frameTick++
-            }
-        }
-    }
-
     val neighborIds = remember(selectedId, allEdges) {
         val sid = selectedId ?: return@remember emptySet<Long>()
         buildSet {
@@ -356,7 +352,7 @@ fun KnowledgeGraphCanvas(
         }
     }
 
-    // 始终通过 rememberUpdatedState 给单一手势协程读取最新值（彻底消灭手势重启截断！）
+    // 始终通过 rememberUpdatedState 给单一手势协程与动画循环读取最新值（彻底消灭手势重启截断！）
     val simState = rememberUpdatedState(simulation)
     val scaleState = rememberUpdatedState(scale)
     val panState = rememberUpdatedState(pan)
@@ -364,6 +360,60 @@ fun KnowledgeGraphCanvas(
     val selectedIdState = rememberUpdatedState(selectedId)
     val neighborIdsState = rememberUpdatedState(neighborIds)
     val graphSettingsState = rememberUpdatedState(graphSettings)
+    val baseRadiusState = rememberUpdatedState(baseRadiusMap)
+
+    // 实时动画驱动循环：物理引擎活跃、画布惯性滑行或渐进生长动画时按帧刷新，静止时自动挂起零耗电
+    LaunchedEffect(simulation) {
+        val sim = simulation ?: return@LaunchedEffect
+        var lastNanos = 0L
+        while (true) {
+            withFrameNanos { nanos ->
+                val dtSec = if (lastNanos == 0L) 0.016f else ((nanos - lastNanos) / 1_000_000_000f).coerceIn(0.001f, 0.05f)
+                lastNanos = nanos
+                var moved = false
+                if (!sim.isSleeping) {
+                    sim.step()
+                    moved = true
+                }
+                if (growthProgress < 1f) {
+                    growthProgress = (growthProgress + dtSec / 2.2f).coerceAtMost(1f)
+                    moved = true
+                }
+                if (panVelocity.getDistance() > 0.6f) {
+                    pan += panVelocity
+                    // 极轻随动惯性：被甩动的画布带着图谱整体略微「跟手」漂移，停稳后随物理自动休眠
+                    panVelocity *= 0.88f
+                    sim.applyPanImpulse(
+                        panVelocity.x / scale.coerceAtLeast(0.22f) * 0.25f,
+                        panVelocity.y / scale.coerceAtLeast(0.22f) * 0.25f
+                    )
+                    moved = true
+                } else if (panVelocity != Offset.Zero) {
+                    panVelocity = Offset.Zero
+                }
+                // 标签淡入淡出（约 180ms 收敛），全部收敛后不再请求重绘
+                if (stableVisibleLabels.isNotEmpty() || labelAlphas.isNotEmpty()) {
+                    val step = dtSec / 0.18f
+                    val lodCheck = lodCheckState.value
+                    val curSel = selectedIdState.value
+                    val curNeighbors = neighborIdsState.value
+                    for (b in sim.bodies) {
+                        val id = b.id
+                        val target =
+                            if (id in stableVisibleLabels && lodCheck(id) && (curSel == null || id in curNeighbors)) 1f
+                            else 0f
+                        val cur = labelAlphas[id] ?: if (id in stableVisibleLabels) 1f else 0f
+                        if (cur != target) {
+                            val next = if (cur < target) min(target, cur + step) else max(target, cur - step)
+                            labelAlphas[id] = next
+                            moved = true
+                        }
+                    }
+                }
+                if (moved) frameTick++
+            }
+        }
+    }
 
     val clusterPalette = remember {
         listOf(
@@ -402,6 +452,104 @@ fun KnowledgeGraphCanvas(
         }
     }
 
+    // ===== 稳定标签布局（非重组状态）：只随缩放 / 节点集 / 选中态重算，平移绝不触发 =====
+    val baseFontSizePx = remember(density) { with(density) { 11.5.sp.toPx() } }
+    val rootFontSizePx = remember(density) { with(density) { 13.sp.toPx() } }
+    val labelDensityPx = density.density
+    // 轻点选中时强制把 1 跳 / 2 跳邻居纳入标签（有效权重与真实加权度数同量级，不会盖过根节点）
+    val neighborBoost = (degreeMap.values.maxOrNull() ?: 1) * 32
+
+    LaunchedEffect(
+        labelLayoutVersion,
+        simulation,
+        loadingLayout,
+        selectedId,
+        highlightNodeIds,
+        graphSettings.nodeScale,
+        scale
+    ) {
+        if (loadingLayout) return@LaunchedEffect
+        val sim = simulation
+        if (sim == null) {
+            stableVisibleLabels = emptyMap()
+            lastLabelEvalScale = -1f
+            return@LaunchedEffect
+        }
+        val evalScale = scale
+        val highlighted = highlightNodeIds
+        val selId = selectedId
+        val selNeighbors = neighborIds
+        val curNodeScale = graphSettings.nodeScale
+        val baseR = baseRadiusMap
+
+        val curSig = listOf(labelLayoutVersion, sim, selId, highlighted, curNodeScale)
+        // 首次 / 缩放变化超过 12% / 节点集或选中态变化时重算；纯平移绝不触发
+        if (curSig != lastLabelEvalSignature || StableLabelLayout.shouldReevaluateLabels(evalScale, lastLabelEvalScale, 0.12f)) {
+            val specs = labelSpecScratch
+            specs.clear()
+            for (b in sim.bodies) {
+                val node = nodeById[b.id] ?: continue
+                val depth = depthMap[b.id] ?: b.depth
+                val deg = degreeMap[b.id] ?: b.degree
+                // 选中节点固定在节点正下方（isPinnedVisible）。权重改为细粒度：缩放放大 → 强制纳入且写满后仍按原有优先级排序显示
+                val isPinned = when {
+                    b.id == selId -> true
+                    b.id in highlighted -> true
+                    selId != null && b.id in selNeighbors -> true
+                    // 根章节标签是全景定位坐标，任何缩放层级都保留
+                    depth == 0 -> true
+                    // 放大到 1.4 倍以上，密度足够时所有节点标签都有机会显现
+                    evalScale >= 1.4f -> true
+                    else -> false
+                }
+                val priority = when {
+                    b.id == selId -> 1200
+                    b.id in highlighted -> 1000
+                    selId != null && b.id in selNeighbors -> 850
+                    depth == 0 -> 600 + deg
+                    else -> 200 + deg * 5 - depth * 30
+                }
+                specs += StableLabelLayout.NodeLabelSpec(
+                    id = b.id,
+                    rawTitle = node.title,
+                    worldX = b.x,
+                    worldY = b.y,
+                    worldRadius = baseR[b.id] ?: b.radius,
+                    depth = depth,
+                    degree = deg,
+                    priority = priority,
+                    isPinnedVisible = isPinned
+                )
+            }
+            val densityPx = labelDensityPx
+            val baseFs = baseFontSizePx
+            val rootFs = rootFontSizePx
+            val result = StableLabelLayout.compute(
+                nodes = specs,
+                evalScale = evalScale,
+                nodeScale = curNodeScale,
+                densityPx = densityPx,
+                measureWidth = { text, isEmphasized ->
+                    // 量宽取最大字号，保证任何深度 / 选中态下方框都装得下文字（不随绘制态变化而抖动）
+                    val fs = if (isEmphasized) rootFs else baseFs
+                    labelNormalPaint.textSize = fs
+                    labelBoldPaint.textSize = fs
+                    val fmt = GraphLabelFormatter.formatWithMaxLen(text, text.length.coerceAtLeast(2))
+                    if (fmt.boldPrefix != null) {
+                        labelBoldPaint.measureText(fmt.boldPrefix) + labelNormalPaint.measureText(fmt.body)
+                    } else {
+                        labelBoldPaint.measureText(fmt.body)
+                    }
+                }
+            )
+            stableVisibleLabels = result.formattedById
+            lastKnownFormatted.putAll(result.formattedById)
+            lastLabelEvalScale = evalScale
+            lastLabelEvalSignature = curSig
+            frameTick++
+        }
+    }
+
     val selectedNode = selectedId?.let { nodeById[it] }
     var visibleCountOnScreen by remember { mutableIntStateOf(0) }
 
@@ -411,13 +559,14 @@ fun KnowledgeGraphCanvas(
         val surfaceBg = MaterialTheme.colorScheme.surface
         val primary = MaterialTheme.colorScheme.primary
         val touchSlopPx = with(density) { 10.dp.toPx() }
-        val minHitPx = with(density) { 28.dp.toPx() }
-        val hitPadPx = with(density) { 10.dp.toPx() }
+        val minHitPx = with(density) { 22.dp.toPx() }
+        val hitPadPx = with(density) { 6.dp.toPx() }
 
         Canvas(
             Modifier
                 .fillMaxSize()
-                // 单一永不重启的手势处理器：双指缩放 + 单指自由拖动(含惯性) + 节点物理拖拽 + 点击选中
+                // 单一永不重启的手势处理器：双指缩放 + 单指自由拖动(含惯性) + 260ms 长按节点物理拖拽 + 轻点选中
+                // 防误触铁律：按下瞬间绝不选中 / 拖拽节点；单指只拖画布，只有按住不动 260ms 才进入节点拖拽（不弹底部卡片）
                 .pointerInput(Unit) {
                     awaitEachGesture {
                         val firstDown = awaitFirstDown(requireUnconsumed = false)
@@ -425,13 +574,14 @@ fun KnowledgeGraphCanvas(
                         val downPos = firstDown.position
                         val canvasCenter = Offset(size.width / 2f, size.height / 2f)
 
-                        // 命中检测：使用密度相关的舒适热区（最小 56dp 直径），并按净距离优先命中最近节点
+                        // 命中检测：22dp 最小热区 + 6dp 外扩，按净距离优先命中最近节点（仅用于长按 / 轻点判定）
                         val curSim = simState.value
                         val curScale = scaleState.value
                         val curPan = panState.value
                         val curSelected = selectedIdState.value
                         val curNeighbors = neighborIdsState.value
                         val curNodeScale = graphSettingsState.value.nodeScale
+                        val curBaseR = baseRadiusState.value
                         val worldDown = (downPos - canvasCenter - curPan) / curScale
                         var hitNodeId: Long? = null
                         if (curSim != null) {
@@ -443,7 +593,7 @@ fun KnowledgeGraphCanvas(
                                 if (!lodCheck(b.id)) continue
                                 if (curSelected != null && b.id !in curNeighbors) continue
                                 val d = hypot(b.x - worldDown.x, b.y - worldDown.y)
-                                val drawnR = b.radius * curNodeScale
+                                val drawnR = (curBaseR[b.id] ?: b.radius) * curNodeScale
                                 val hitR = max(minHitPx / safeScale, drawnR + hitPadPx / safeScale)
                                 val netDist = (d - drawnR).coerceAtLeast(0f)
                                 if (d <= hitR && (netDist < bestNetDist || (netDist == bestNetDist && d < bestCenterDist))) {
@@ -456,9 +606,30 @@ fun KnowledgeGraphCanvas(
 
                         var movedDistance = 0f
                         var isMultiTouch = false
+                        var longPressActivated = false
                         var draggingNode: Long? = null
                         var lastPanDelta = Offset.Zero
                         var lastNodeDeltaWorld = Offset.Zero
+
+                        // 长按计时器：260ms 内保持单指且未超过触摸阈值，才激活节点拖拽
+                        var longPressJob: Job? = null
+                        if (hitNodeId != null) {
+                            longPressJob = scope.launch {
+                                delay(260L)
+                                if (!isMultiTouch && !longPressActivated && movedDistance <= touchSlopPx) {
+                                    longPressActivated = true
+                                    draggingNode = hitNodeId
+                                    Haptics.longPress()
+                                    simState.value?.pinNode(hitNodeId!!, worldDown.x, worldDown.y)
+                                    lastNodeDeltaWorld = Offset.Zero
+                                    frameTick++
+                                }
+                            }
+                        }
+                        fun cancelLongPress() {
+                            longPressJob?.cancel()
+                            longPressJob = null
+                        }
 
                         while (true) {
                             val event = awaitPointerEvent()
@@ -466,11 +637,14 @@ fun KnowledgeGraphCanvas(
                             if (activePointers.isEmpty()) break
 
                             if (activePointers.size >= 2) {
-                                // 进入多指缩放/平移模式：释放可能误触的单节点锁定
+                                // 进入多指缩放/平移模式：撤销长按计时与可能已激活的单节点锁定
+                                cancelLongPress()
                                 if (draggingNode != null) {
                                     simState.value?.unpinNode(draggingNode!!, 0f, 0f)
                                     draggingNode = null
+                                    labelLayoutVersion++
                                 }
+                                longPressActivated = false
                                 isMultiTouch = true
                                 val zoomChange = event.calculateZoom()
                                 val panChange = event.calculatePan()
@@ -481,6 +655,11 @@ fun KnowledgeGraphCanvas(
                                 val factor = if (oldS > 0f) newS / oldS else 1f
                                 pan = (panState.value + panChange) * factor + (centroid - canvasCenter) * (1f - factor)
                                 scale = newS
+                                if (oldS > 0f) {
+                                    // 以世界坐标质心为圆心施加极轻弹性缩放冲量
+                                    val worldCentroid = (centroid - canvasCenter - panState.value) / oldS
+                                    simState.value?.applyZoomImpulse(worldCentroid.x, worldCentroid.y, factor)
+                                }
                                 frameTick++
                                 event.changes.forEach { if (it.positionChanged()) it.consume() }
                             } else if (!isMultiTouch) {
@@ -490,11 +669,6 @@ fun KnowledgeGraphCanvas(
 
                                 if (movedDistance > touchSlopPx) {
                                     change.consume()
-                                    if (hitNodeId != null && draggingNode == null) {
-                                        draggingNode = hitNodeId
-                                        selectedId = hitNodeId
-                                        Haptics.tick()
-                                    }
 
                                     val dNode = draggingNode
                                     if (dNode != null) {
@@ -504,16 +678,21 @@ fun KnowledgeGraphCanvas(
                                         lastNodeDeltaWorld = delta / s
                                         frameTick++
                                     } else {
+                                        // 未进入长按：单指永远拖画布（即使落点恰好在节点上也绝不误触）
+                                        cancelLongPress()
                                         pan = panState.value + delta
                                         lastPanDelta = delta
+                                        val s = scaleState.value.coerceAtLeast(0.22f)
+                                        simState.value?.applyPanImpulse(delta.x / s, delta.y / s)
                                         frameTick++
                                     }
                                 }
                             }
                         }
 
-                        // 抬手收尾：点击 / 节点惯性释放 / 画布惯性滑行
-                        if (!isMultiTouch && movedDistance <= touchSlopPx) {
+                        // 抬手收尾：轻点 / 节点惯性释放 / 画布惯性滑行
+                        cancelLongPress()
+                        if (!isMultiTouch && !longPressActivated && movedDistance <= touchSlopPx) {
                             if (hitNodeId != null) {
                                 Haptics.tap()
                                 selectedId = if (selectedId == hitNodeId) null else hitNodeId
@@ -529,6 +708,8 @@ fun KnowledgeGraphCanvas(
                                 lastNodeDeltaWorld.y * 0.45f
                             )
                             Haptics.tap()
+                            // 节点落位后立即重算一次标签，让固定正下方的文字紧跟新位置
+                            labelLayoutVersion++
                             frameTick++
                         } else if (!isMultiTouch && lastPanDelta.getDistance() > 2.5f) {
                             panVelocity = lastPanDelta * 0.85f
@@ -573,6 +754,11 @@ fun KnowledgeGraphCanvas(
             val growthScaleMap = HashMap<Long, Float>(sim.bodies.size)
             val radiusMap = HashMap<Long, Float>(sim.bodies.size)
             val visibleBodies = ArrayList<ForceGraphSimulation.Body>(min(sim.bodies.size, 128))
+            // 手机屏 dp 化节点半径：默认 nodeScale = 1.35 时根节点约 27dp、叶节点约 16dp，清晰易辨且不糊成一片
+            val minR = with(density) { 6.5.dp.toPx() }
+            val maxR = with(density) { 34.dp.toPx() }
+            val radiusBoost = (density.density / 2.2f).coerceIn(0.95f, 1.45f)
+            val baseRMap = baseRadiusMap
             for (b in sim.bodies) {
                 if (!isNodeVisibleInLod(b.id)) continue
                 val order = growthOrderMap[b.id] ?: 0
@@ -580,8 +766,9 @@ fun KnowledgeGraphCanvas(
                 val popScale = if (growthProgress < 1f) {
                     ((growthQuota - order).coerceIn(0f, 1f) * 0.65f + 0.35f)
                 } else 1f
+                val baseR = baseRMap[b.id] ?: b.radius
                 growthScaleMap[b.id] = popScale
-                radiusMap[b.id] = (b.radius * graphSettings.nodeScale * scale * popScale).coerceIn(5.5f, 44f)
+                radiusMap[b.id] = (baseR * radiusBoost * graphSettings.nodeScale * scale * popScale).coerceIn(minR, maxR)
                 val sp = toScreen(b.x, b.y)
                 screenPos[b.id] = sp
                 if (sp.x in minX..maxX && sp.y in minY..maxY) {
@@ -594,8 +781,13 @@ fun KnowledgeGraphCanvas(
             val focusEdgeLabels = ArrayList<Triple<Offset, String, Color>>()
             val thicknessMul = graphSettings.linkThickness
             val showArrows = graphSettings.showArrows
-            val arrowLenPx = with(density) { (7.5f * thicknessMul.coerceIn(0.75f, 1.5f)).dp.toPx() }
+            val arrowLenPx = with(density) { (6.5f * thicknessMul.coerceIn(0.75f, 1.5f)).dp.toPx() }
             val arrowHalfW = arrowLenPx * 0.46f
+            // 连线宽度 dp 化：不再固定 1~2px，手机屏上等比清晰
+            val focusBaseW = with(density) { 2.6.dp.toPx() }
+            val hierarchyBaseW = with(density) { 1.5.dp.toPx() }
+            val relationBaseW = with(density) { 1.8.dp.toPx() }
+            val edgeScaleMul = scale.coerceIn(0.75f, 1.35f)
 
             fun drawArrowHead(tip: Offset, dirX: Float, dirY: Float, color: Color) {
                 val angle = atan2(dirY, dirX)
@@ -627,9 +819,9 @@ fun KnowledgeGraphCanvas(
                     e.isHierarchy -> surfaceOutline.copy(alpha = 0.28f)
                     else -> extra.amber.copy(alpha = 0.42f)
                 }
-                val baseW = if (isFocus) 2.2f * scale.coerceIn(0.85f, 1.4f) else if (e.isHierarchy) 1.2f else 1.45f
+                val baseW = (if (isFocus) focusBaseW else if (e.isHierarchy) hierarchyBaseW else relationBaseW) * edgeScaleMul
                 val strokeW = baseW * thicknessMul
-                val targetR = (radiusMap[e.v] ?: 8f) + 3f
+                val targetR = (radiusMap[e.v] ?: minR) + 3.dp.toPx()
 
                 if (e.isHierarchy) {
                     drawLine(lineColor, su, sv, strokeWidth = strokeW)
@@ -672,16 +864,15 @@ fun KnowledgeGraphCanvas(
                 }
             }
 
-            // 2. 绘制视口内节点，并收集同级全显文字候选
-            val labelCandidates = ArrayList<LabelCollisionPlacer.FlexibleCandidate>(visibleBodies.size)
-            val baseFontSize = with(density) { 11.5.sp.toPx() }
-            val rootFontSize = with(density) { 13.sp.toPx() }
+            // 2. 绘制视口内节点（标签改为在第 3 步统一按固定正下方绘制）
+            val baseFontSize = baseFontSizePx
+            val rootFontSize = rootFontSizePx
             val textAlpha = graphSettings.textAlpha.coerceIn(0f, 1f)
 
             for (b in visibleBodies) {
                 val node = nodeById[b.id] ?: continue
                 val sp = screenPos[b.id] ?: continue
-                val radius = radiusMap[b.id] ?: (b.radius * graphSettings.nodeScale * scale).coerceIn(5.5f, 44f)
+                val radius = radiusMap[b.id] ?: minR
                 val isSelected = b.id == selectedId
                 val inFocus = selectedId == null || b.id in neighborIds
                 val isExternalHighlight = b.id in highlightNodeIds
@@ -725,91 +916,60 @@ fun KnowledgeGraphCanvas(
                         style = Stroke(width = if (isSelected) 2.4.dp.toPx() else 1.2.dp.toPx())
                     )
                 }
-
-                // 同级 LOD 内所有活跃节点均纳入候选（不再因 depth/scale 丢弃同级节点标签）
-                if (inFocus && textAlpha > 0.01f) {
-                    val textSizePx = if (b.depth == 0 || isSelected) rootFontSize else baseFontSize
-                    val preferredLen = when {
-                        isSelected -> 18
-                        scale >= 1.25f -> 16
-                        scale >= 0.82f -> 11
-                        else -> 8
-                    }
-                    val priority = when {
-                        isSelected -> 1000
-                        b.id in highlightNodeIds -> 900
-                        selectedId != null && b.id in neighborIds -> 800
-                        b.depth == 0 -> 500 + b.degree
-                        else -> 200 + b.degree * 5 - b.depth * 30
-                    }
-                    labelCandidates += LabelCollisionPlacer.FlexibleCandidate(
-                        id = b.id,
-                        rawTitle = node.title,
-                        anchorX = sp.x,
-                        anchorY = sp.y,
-                        nodeRadius = radius,
-                        preferredMaxLen = preferredLen,
-                        minLen = 4,
-                        textHeight = textSizePx * 1.38f,
-                        priority = priority
-                    )
-                }
             }
 
-            // 3. 原生 Canvas 绘制压缩避让后的无衬线节点文字（同级全部出现，支持「小标题:内容」前缀加粗）
+            // 3. 原生 Canvas 绘制稳定密度标签：位置严格固定在节点正下方（不再上下左右乱跳），180ms 平滑淡入淡出
             val nativeCanvas = drawContext.canvas.nativeCanvas
-            if (labelCandidates.isNotEmpty() && textAlpha > 0.01f) {
-                val labelPadPx = with(density) { 4.dp.toPx() }
-                val boxExtraPx = with(density) { 10.dp.toPx() }
-                val placedLabels = LabelCollisionPlacer.placeGuaranteed(
-                    candidates = labelCandidates,
-                    measureWidth = { text ->
-                        labelNormalPaint.textSize = baseFontSize
-                        labelBoldPaint.textSize = baseFontSize
-                        val fmt = GraphLabelFormatter.formatWithMaxLen(text, text.length.coerceAtLeast(2))
-                        if (fmt.boldPrefix != null) {
-                            labelBoldPaint.measureText(fmt.boldPrefix) + labelNormalPaint.measureText(fmt.body)
-                        } else {
-                            labelBoldPaint.measureText(fmt.body)
-                        }
-                    },
-                    paddingPx = labelPadPx,
-                    boxExtraWidthPx = boxExtraPx
-                )
+            val visibleLabels = stableVisibleLabels
+            if (textAlpha > 0.01f && (visibleLabels.isNotEmpty() || lastKnownFormatted.isNotEmpty())) {
+                val labelGapDp = 5.dp.toPx()
+                val boxPadX = 4.dp.toPx()
+                val boxRadius = 10f
+                val baseBaselineShift = baseFontSize * 0.82f
+                val rootBaselineShift = rootFontSize * 0.82f
+                for (b in visibleBodies) {
+                    val rawAlpha = labelAlphas[b.id] ?: if (b.id in visibleLabels) 1f else 0f
+                    if (rawAlpha <= 0.02f) continue
+                    // smoothstep 缓动，淡化起止更柔和
+                    val smoothAlpha = rawAlpha * rawAlpha * (3f - 2f * rawAlpha)
+                    val fmt = visibleLabels[b.id] ?: lastKnownFormatted[b.id] ?: continue
+                    val sp = screenPos[b.id] ?: continue
+                    val radius = radiusMap[b.id] ?: minR
+                    val isSel = b.id == selectedId
+                    val isRoot = b.depth == 0
+                    val textSizePx = if (isRoot || isSel) rootFontSize else baseFontSize
+                    val alphaMul = smoothAlpha * textAlpha
 
-                edgeLabelBgPaint.color = surfaceBg.copy(alpha = 0.86f * textAlpha).toArgb()
-                for (lbl in placedLabels) {
-                    val isSel = lbl.id == selectedId
-                    val depth = depthMap[lbl.id] ?: 1
-                    val fmt = GraphLabelFormatter.formatWithMaxLen(lbl.text, lbl.text.length.coerceAtLeast(2))
-                    val textSizePx = if (depth == 0 || isSel) rootFontSize else baseFontSize
-                    val textColor = (if (isSel) extra.terracottaDeep else onSurface).copy(alpha = textAlpha).toArgb()
-
+                    val textColor = (if (isSel) extra.terracottaDeep else onSurface).copy(alpha = alphaMul).toArgb()
                     labelNormalPaint.textSize = textSizePx
                     labelNormalPaint.color = textColor
                     labelBoldPaint.textSize = textSizePx
                     labelBoldPaint.color = textColor
 
-                    nativeCanvas.drawRoundRect(
-                        lbl.left,
-                        lbl.top,
-                        lbl.right,
-                        lbl.bottom,
-                        10f,
-                        10f,
-                        edgeLabelBgPaint
-                    )
+                    val boldPrefix = fmt.boldPrefix
+                    val pw = if (boldPrefix != null) labelBoldPaint.measureText(boldPrefix) else 0f
+                    val bw = labelNormalPaint.measureText(fmt.body)
+                    val textW = pw + bw
+                    if (textW <= 0f) continue
 
-                    if (fmt.boldPrefix != null) {
-                        val pw = labelBoldPaint.measureText(fmt.boldPrefix)
-                        val bw = labelNormalPaint.measureText(fmt.body)
-                        val startX = lbl.centerX - (pw + bw) / 2f
-                        nativeCanvas.drawText(fmt.boldPrefix, startX, lbl.baselineY, labelBoldPaint)
-                        nativeCanvas.drawText(fmt.body, startX + pw, lbl.baselineY, labelNormalPaint)
+                    // 位置严格固定：水平居中于节点，垂直紧贴节点正下方
+                    val centerX = sp.x
+                    val top = sp.y + radius + labelGapDp
+                    val left = centerX - textW / 2f - boxPadX
+                    val right = centerX + textW / 2f + boxPadX
+                    val bottom = top + textSizePx * 1.38f
+                    val baselineY = top + (if (isRoot || isSel) rootBaselineShift else baseBaselineShift)
+
+                    edgeLabelBgPaint.color = surfaceBg.copy(alpha = 0.86f * alphaMul).toArgb()
+                    nativeCanvas.drawRoundRect(left, top, right, bottom, boxRadius, boxRadius, edgeLabelBgPaint)
+
+                    if (boldPrefix != null) {
+                        val startX = centerX - textW / 2f
+                        nativeCanvas.drawText(boldPrefix, startX, baselineY, labelBoldPaint)
+                        nativeCanvas.drawText(fmt.body, startX + pw, baselineY, labelNormalPaint)
                     } else {
-                        val p = if (depth == 0 || isSel) labelBoldPaint else labelNormalPaint
-                        val w = p.measureText(fmt.body)
-                        nativeCanvas.drawText(fmt.body, lbl.centerX - w / 2f, lbl.baselineY, p)
+                        val p = if (isRoot || isSel) labelBoldPaint else labelNormalPaint
+                        nativeCanvas.drawText(fmt.body, centerX - bw / 2f, baselineY, p)
                     }
                 }
             }
@@ -1167,7 +1327,7 @@ private fun GraphSettingsPanel(
                 label = "节点大小",
                 valueText = String.format(Locale.US, "%.2f", settings.nodeScale),
                 value = settings.nodeScale,
-                range = 0.5f..2.0f,
+                range = 0.5f..2.2f,
                 onValueChange = { onChange(settings.copy(nodeScale = it), false) },
                 onValueChangeFinished = { onChange(settings, true) }
             )
@@ -1175,7 +1335,7 @@ private fun GraphSettingsPanel(
                 label = "连线粗细",
                 valueText = String.format(Locale.US, "%.2f", settings.linkThickness),
                 value = settings.linkThickness,
-                range = 0.4f..2.5f,
+                range = 0.5f..3.0f,
                 onValueChange = { onChange(settings.copy(linkThickness = it), false) },
                 onValueChangeFinished = { onChange(settings, true) }
             )

@@ -11,10 +11,12 @@ import com.examhelper.shua.data.db.KnowledgeLink
 import com.examhelper.shua.data.db.KnowledgeNode
 import com.examhelper.shua.data.db.KnowledgeStylePreset
 import com.examhelper.shua.data.db.QuestionBank
+import com.examhelper.shua.data.export.KbkArchive
 import com.examhelper.shua.data.knowledge.KnowledgeBuildWorker
 import com.examhelper.shua.data.model.JsonCodec
 import com.examhelper.shua.data.repo.KnowledgeRepository
 import com.examhelper.shua.data.storage.AppStorage
+import com.examhelper.shua.data.storage.KbImageStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -23,6 +25,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 class KnowledgeViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as ShuaApp).container
@@ -284,4 +287,53 @@ class KnowledgeViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
     }
+
+    fun exportKbkTo(context: Context, uri: Uri, kb: KnowledgeBase) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val bytes = repo.exportKbkBytes(kb.id, KbImageStore(context.applicationContext))
+                    context.contentResolver.openOutputStream(uri)?.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                    } ?: error("无法写入所选文件")
+                }
+            }.onSuccess {
+                _message.value = "已导出知识库 (.kbk)"
+            }.onFailure {
+                _message.value = "导出失败：${it.message?.take(60)}"
+            }
+        }
+    }
+
+    fun importKbkFrom(
+        context: Context,
+        uri: Uri,
+        fallbackName: String? = null,
+        onImported: (Long) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: error("无法读取所选文件")
+                    if (bytes.isEmpty()) error("所选文件为空")
+                    repo.importKbkBytes(bytes, KbImageStore(context.applicationContext), fallbackName)
+                }
+            }.onSuccess { newKbId ->
+                _message.value = "已导入知识库"
+                onImported(newKbId)
+            }.onFailure {
+                _message.value = "导入失败：${it.message?.take(60)}"
+            }
+        }
+    }
+
+    suspend fun resolveNodeAssetFiles(context: Context, node: KnowledgeNode): Map<String, File> =
+        withContext(Dispatchers.IO) {
+            val uuids = KbkArchive.extractAssetUuidsFromMarkdown(node.contentMarkdown)
+            if (uuids.isEmpty()) return@withContext emptyMap()
+            val srcs = uuids.map { "shua://asset/$it" }.toSet()
+            KbImageStore(context.applicationContext).resolveMarkdownImages(srcs)
+        }
 }

@@ -2,9 +2,18 @@ package com.examhelper.shua.ui.knowledge
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -18,12 +27,16 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -61,27 +74,44 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 import com.examhelper.shua.data.db.KnowledgeBase
 import com.examhelper.shua.data.db.KnowledgeLink
 import com.examhelper.shua.data.db.KnowledgeNode
@@ -164,6 +194,16 @@ fun KnowledgeDetailScreen(
         if (uri != null) vm.exportPdfTo(context, uri, curKb, nodes, links)
     }
 
+    // .kbk 知识库包：Zip 内含正文树、连线与全部图片 / SVG 资产，可跨设备无损迁移
+    val exportKbkLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/octet-stream")
+    ) { uri ->
+        if (uri != null) {
+            val curKb = kb ?: return@rememberLauncherForActivityResult
+            vm.exportKbkTo(context, uri, curKb)
+        }
+    }
+
     val rows = remember(nodes, collapsedIds) { KnowledgeRepository.flattenTree(nodes, collapsedIds) }
     val searchResults = remember(nodes, searchQuery) {
         if (searchQuery.isBlank()) emptyList() else KnowledgeRepository.searchNodes(nodes, searchQuery)
@@ -240,6 +280,14 @@ fun KnowledgeDetailScreen(
                                 menuOpen = false
                                 val name = kb?.name ?: "知识库"
                                 exportPdfLauncher.launch(com.examhelper.shua.data.pdf.PdfExportNaming.fileName(name, prefix = "知识库大纲"))
+                            }
+                        )
+                        DropdownMenuItem(
+                            text = { Text("导出知识库 (.kbk)") },
+                            onClick = {
+                                menuOpen = false
+                                val name = (kb?.name ?: "知识库").replace(Regex("""[\\/:*?"<>|]"""), "_").ifBlank { "知识库" }
+                                exportKbkLauncher.launch("$name.kbk")
                             }
                         )
                     }
@@ -430,30 +478,42 @@ fun KnowledgeDetailScreen(
                     }
                 } else {
                     // 文档流大纲：连贯暖纸表面 + 清晰章节页眉 + 左侧精准树状层级线，全无衬线易读排版
-                    LazyColumn(
-                        Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 12.dp)
-                            .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
-                            .background(MaterialTheme.colorScheme.surface)
-                            .border(1.dp, extra.creamLine, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
-                        contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
-                    ) {
-                        itemsIndexed(rows, key = { _, r -> r.node.id }) { idx, row ->
-                            DocumentTreeRow(
-                                row = row,
-                                isFirstItem = idx == 0,
-                                isCollapsed = row.node.id in collapsedIds,
-                                linkCount = linkCountByNode[row.node.id] ?: 0,
-                                onToggleCollapse = {
-                                    Haptics.tick()
-                                    collapsedIds = if (row.node.id in collapsedIds) {
-                                        collapsedIds - row.node.id
-                                    } else {
-                                        collapsedIds + row.node.id
-                                    }
-                                },
-                                onClick = { inspectingNode = row.node }
+                    // 节点较多（≥ 12 行）时右侧叠加快速导航滑块，长大纲可一拖直达章节
+                    val outlineListState = rememberLazyListState()
+                    Box(Modifier.fillMaxSize()) {
+                        LazyColumn(
+                            Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 12.dp)
+                                .clip(RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp))
+                                .background(MaterialTheme.colorScheme.surface)
+                                .border(1.dp, extra.creamLine, RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp)),
+                            state = outlineListState,
+                            contentPadding = PaddingValues(top = 6.dp, bottom = 96.dp)
+                        ) {
+                            itemsIndexed(rows, key = { _, r -> r.node.id }) { idx, row ->
+                                DocumentTreeRow(
+                                    row = row,
+                                    isFirstItem = idx == 0,
+                                    isCollapsed = row.node.id in collapsedIds,
+                                    linkCount = linkCountByNode[row.node.id] ?: 0,
+                                    onToggleCollapse = {
+                                        Haptics.tick()
+                                        collapsedIds = if (row.node.id in collapsedIds) {
+                                            collapsedIds - row.node.id
+                                        } else {
+                                            collapsedIds + row.node.id
+                                        }
+                                    },
+                                    onClick = { inspectingNode = row.node }
+                                )
+                            }
+                        }
+                        if (rows.size >= 12) {
+                            OutlineFastScroller(
+                                listState = outlineListState,
+                                rows = rows,
+                                modifier = Modifier.align(Alignment.CenterEnd)
                             )
                         }
                     }
@@ -502,6 +562,7 @@ fun KnowledgeDetailScreen(
             node = liveNode,
             allNodes = nodes,
             links = links.filter { it.fromNodeId == liveNode.id || it.toNodeId == liveNode.id },
+            resolveAssets = { n -> vm.resolveNodeAssetFiles(context, n) },
             onDismiss = { inspectingNode = null },
             onSave = { title, summaryText, md, kwRaw, parentId ->
                 vm.updateNode(liveNode, title, summaryText, md, kwRaw, parentId)
@@ -565,6 +626,27 @@ private fun annotatedColonTitle(raw: String, baseWeight: FontWeight): AnnotatedS
         withStyle(SpanStyle(fontWeight = baseWeight)) {
             append(clean)
         }
+    }
+}
+
+/**
+ * 大纲序号 + 标题的一体化富文本：序号用主题强调色与对应字重提亮，
+ * 标题主体沿用「小标题:」加粗规则。序号为空时退化为纯 [annotatedColonTitle]，
+ * 避免与标题自带的「1.」「（2）」重复编号。
+ */
+internal fun outlinePrefixedTitle(
+    outlinePrefix: String,
+    rawTitle: String,
+    baseWeight: FontWeight,
+    prefixColor: Color
+): AnnotatedString {
+    val base = annotatedColonTitle(rawTitle, baseWeight)
+    if (outlinePrefix.isEmpty()) return base
+    return buildAnnotatedString {
+        withStyle(SpanStyle(color = prefixColor, fontWeight = baseWeight)) {
+            append(outlinePrefix)
+        }
+        append(base)
     }
 }
 
@@ -694,7 +776,12 @@ private fun DocumentTreeRow(
                     else -> FontWeight.Normal
                 }
                 Text(
-                    text = annotatedColonTitle(node.title, baseWeight),
+                    text = outlinePrefixedTitle(
+                        outlinePrefix = row.outlinePrefix,
+                        rawTitle = node.title,
+                        baseWeight = baseWeight,
+                        prefixColor = if (row.depth == 0) extra.terracottaDeep else extra.terracotta
+                    ),
                     style = when (row.depth) {
                         0 -> MaterialTheme.typography.titleMedium.copy(fontSize = 16.5.sp, lineHeight = 23.sp)
                         1 -> MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 21.sp)
@@ -705,9 +792,10 @@ private fun DocumentTreeRow(
                     else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f)
                 )
 
-                if (!node.summary.isNullOrBlank()) {
+                val nodeSummary = node.summary
+                if (!nodeSummary.isNullOrBlank()) {
                     Text(
-                        text = node.summary,
+                        text = nodeSummary,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         lineHeight = 19.sp,
@@ -792,9 +880,10 @@ private fun SearchResultRow(
                 annotatedColonTitle(res.node.title, FontWeight.SemiBold),
                 style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.5.sp)
             )
-            if (!res.matchedSnippet.isNullOrBlank()) {
+            val snippet = res.matchedSnippet
+            if (!snippet.isNullOrBlank()) {
                 Text(
-                    res.matchedSnippet,
+                    snippet,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 19.sp,
@@ -826,10 +915,16 @@ private fun NodeDetailAndEditDialog(
     onAddLink: (Long, String) -> Unit,
     onDeleteLink: (Long) -> Unit,
     onJumpToNode: (KnowledgeNode) -> Unit,
-    onPractice: () -> Unit
+    onPractice: () -> Unit,
+    /** 把正文 `shua://asset/<uuid>` 解析为本地文件，供 Markdown 图片实际渲染 */
+    resolveAssets: suspend (KnowledgeNode) -> Map<String, java.io.File> = { emptyMap() }
 ) {
     val extra = shuaColors
     val nodeById = remember(allNodes) { allNodes.associateBy { it.id } }
+    var assetFileMap by remember(node.id) { mutableStateOf<Map<String, java.io.File>>(emptyMap()) }
+    LaunchedEffect(node.id, node.contentMarkdown) {
+        assetFileMap = runCatching { resolveAssets(node) }.getOrDefault(emptyMap())
+    }
     val breadcrumb = remember(node.id, allNodes) {
         val list = ArrayList<String>()
         var cur: KnowledgeNode? = node.parentId?.let { nodeById[it] }
@@ -994,7 +1089,11 @@ private fun NodeDetailAndEditDialog(
                             Markdown.MarkdownText(
                                 text = mdText,
                                 style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.sp, lineHeight = 24.sp),
-                                color = MaterialTheme.colorScheme.onSurface
+                                color = MaterialTheme.colorScheme.onSurface,
+                                imageResolver = { src ->
+                                    assetFileMap[src.trim()]
+                                        ?: assetFileMap[src.trim().substringBefore('?').substringBefore('#')]
+                                }
                             )
                         } else if (summaryText.isEmpty()) {
                             Text("暂无详细内容，点击右上角「编辑」可补充笔记或公式。", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.outline)
@@ -1308,6 +1407,140 @@ private fun RebuildStyleDialog(
                     ) { Text("开始重生成") }
                 }
             }
+        }
+    }
+}
+
+/**
+ * 文档大纲右侧快速导航滑块：
+ * - 支持点击与垂直拖动轨道，按比例直达大纲任意行；
+ * - 拖动时左侧浮显当前所属顶级章节（带序号）与行号进度胶囊。
+ */
+@Composable
+private fun OutlineFastScroller(
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    rows: List<KnowledgeRepository.TreeRow>,
+    modifier: Modifier = Modifier
+) {
+    if (rows.isEmpty()) return
+    val extra = shuaColors
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    var trackHeightPx by remember { mutableIntStateOf(1) }
+    var dragging by remember { mutableStateOf(false) }
+    var dragRatio by remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+
+    val total = rows.size
+    val firstVisible = listState.firstVisibleItemIndex.coerceIn(0, (total - 1).coerceAtLeast(0))
+    val currentRatio = if (dragging) dragRatio else if (total <= 1) 0f else firstVisible.toFloat() / (total - 1)
+    val targetIndex = (currentRatio * (total - 1)).toInt().coerceIn(0, total - 1)
+
+    val currentChapterTitle = remember(targetIndex, rows) {
+        var idx = targetIndex
+        while (idx >= 0 && rows[idx].depth != 0) idx--
+        val ch = if (idx >= 0) rows[idx] else rows[targetIndex]
+        (ch.outlinePrefix + ch.node.title).trim()
+    }
+
+    fun jumpToRatio(rawY: Float) {
+        val h = trackHeightPx.coerceAtLeast(1).toFloat()
+        val r = (rawY / h).coerceIn(0f, 1f)
+        dragRatio = r
+        val idx = (r * (total - 1)).toInt().coerceIn(0, total - 1)
+        scope.launch { listState.scrollToItem(idx) }
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxHeight()
+            .padding(top = 12.dp, bottom = 84.dp, end = 6.dp)
+    ) {
+        AnimatedVisibility(
+            visible = dragging,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(end = 30.dp)
+                .offset(
+                    y = with(density) {
+                        ((trackHeightPx * currentRatio) - 24f).coerceAtLeast(0f).toDp()
+                    }
+                )
+        ) {
+            Row(
+                Modifier
+                    .widthIn(max = 220.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
+                    .border(1.dp, extra.terracotta.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    currentChapterTitle,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = extra.terracottaDeep,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                MonoText(
+                    "${targetIndex + 1}/$total",
+                    size = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .width(24.dp)
+                .fillMaxHeight()
+                .onSizeChanged { trackHeightPx = it.height }
+                .pointerInput(total) {
+                    detectTapGestures { offset ->
+                        Haptics.tick()
+                        jumpToRatio(offset.y)
+                    }
+                }
+                .pointerInput(total) {
+                    detectVerticalDragGestures(
+                        onDragStart = { offset ->
+                            dragging = true
+                            Haptics.tick()
+                            jumpToRatio(offset.y)
+                        },
+                        onDragEnd = { dragging = false },
+                        onDragCancel = { dragging = false },
+                        onVerticalDrag = { change, _ ->
+                            change.consume()
+                            jumpToRatio(change.position.y)
+                        }
+                    )
+                },
+            contentAlignment = Alignment.TopCenter
+        ) {
+            Box(
+                Modifier
+                    .width(4.dp)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.14f))
+            )
+            val thumbHeightPx = with(density) { 36.dp.toPx() }
+            val maxTravel = (trackHeightPx - thumbHeightPx).coerceAtLeast(0f)
+            Box(
+                Modifier
+                    .offset(y = with(density) { (maxTravel * currentRatio).toDp() })
+                    .width(if (dragging) 8.dp else 6.dp)
+                    .height(36.dp)
+                    .clip(CircleShape)
+                    .background(if (dragging) extra.terracotta else extra.terracotta.copy(alpha = 0.65f))
+            )
         }
     }
 }

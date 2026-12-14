@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material3.AlertDialog
@@ -92,6 +93,7 @@ fun KnowledgeListScreen(
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     val vm: KnowledgeViewModel = viewModel()
+    val context = LocalContext.current
     val bases by vm.bases.collectAsState()
     val banks by vm.banks.collectAsState()
     val presets by vm.stylePresets.collectAsState()
@@ -101,6 +103,16 @@ fun KnowledgeListScreen(
 
     var showCreate by rememberSaveable(initialBankId) { mutableStateOf(initialBankId != null) }
     var deletingKb by remember { mutableStateOf<KnowledgeBase?>(null) }
+
+    val importKbkLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            vm.importKbkFrom(context, uri, queryFileName(context, uri)) { newKbId ->
+                onOpenKb(newKbId)
+            }
+        }
+    }
 
     LaunchedEffect(message) {
         val m = message ?: return@LaunchedEffect
@@ -119,6 +131,15 @@ fun KnowledgeListScreen(
                 title = "知识库",
                 onBack = onBack
             ) {
+                com.examhelper.shua.ui.theme.GlassIconButton(
+                    icon = Icons.Filled.FileOpen,
+                    contentDescription = "导入知识库 (.kbk)",
+                    onClick = {
+                        Haptics.tap()
+                        importKbkLauncher.launch(arrayOf("*/*"))
+                    }
+                )
+                Spacer(Modifier.width(6.dp))
                 Box(
                     Modifier
                         .clip(RoundedCornerShape(16.dp))
@@ -171,15 +192,19 @@ fun KnowledgeListScreen(
                                 lineHeight = 19.sp
                             )
                             Spacer(Modifier.height(4.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedButton(
+                                    onClick = { importKbkLauncher.launch(arrayOf("*/*")) },
+                                    shape = RoundedCornerShape(12.dp)
+                                ) { Text("导入 .kbk") }
                                 OutlinedButton(
                                     onClick = { onOpenPracticeSetup(null) },
                                     shape = RoundedCornerShape(12.dp)
-                                ) { Text("直接文档出题") }
+                                ) { Text("文档出题") }
                                 Button(
                                     onClick = { showCreate = true },
                                     shape = RoundedCornerShape(12.dp)
-                                ) { Text("建立第一个知识库") }
+                                ) { Text("建库") }
                             }
                         }
                     }

@@ -6,9 +6,11 @@ import com.examhelper.shua.data.db.KnowledgeBase
 import com.examhelper.shua.data.db.KnowledgeLink
 import com.examhelper.shua.data.db.KnowledgeNode
 import com.examhelper.shua.data.db.KnowledgeStylePreset
+import com.examhelper.shua.data.export.KbkArchive
 import com.examhelper.shua.data.knowledge.KnowledgeJsonParser
 import com.examhelper.shua.data.knowledge.KnowledgeStyles
 import com.examhelper.shua.data.model.JsonCodec
+import com.examhelper.shua.data.storage.KbImageStore
 import kotlinx.coroutines.flow.Flow
 
 /** 知识库仓库：树状多级大纲展平/级联筛选、掌握度聚合、节点与关联边编辑、Markdown 导出 */
@@ -26,7 +28,9 @@ class KnowledgeRepository(private val db: AppDatabase) {
         /** 是否为同父级中的最后一个兄弟（用于画树状折线 └ 与 ├） */
         val isLastSibling: Boolean = false,
         /** 各祖先层级是否仍有后续兄弟（用于决定左侧是否画连续竖向引导线 │） */
-        val ancestorGuides: List<Boolean> = emptyList()
+        val ancestorGuides: List<Boolean> = emptyList(),
+        /** 文档大纲智能防重序号前缀（一级：一、二、；二级：1. 2.） */
+        val outlinePrefix: String = ""
     ) {
         val subtreeMasteryRate: Float?
             get() = if (subtreeTotal > 0) subtreeCorrect.toFloat() / subtreeTotal else null
@@ -251,7 +255,204 @@ class KnowledgeRepository(private val db: AppDatabase) {
 
     suspend fun deleteLink(linkId: Long) = dao.deleteLink(linkId)
 
+    /** 将知识库导出为 `.kbk` 字节（与 Shualegeti-Next 100% 互通） */
+    suspend fun exportKbkBytes(kbId: Long, imageStore: KbImageStore): ByteArray {
+        val kb = dao.getBase(kbId) ?: throw IllegalArgumentException("知识库不存在：$kbId")
+        val nodes = dao.nodesOf(kbId)
+        val links = dao.linksOf(kbId)
+
+        fun nodeUuidOf(id: Long) = "kb-$kbId-node-$id"
+        val nodeIds = nodes.map { it.id }.toSet()
+        val assetEntries = LinkedHashMap<String, KbkArchive.KbkAssetDto>()
+        val assetsByEntryPath = LinkedHashMap<String, ByteArray>()
+
+        nodes.forEach { n ->
+            KbkArchive.extractAssetUuidsFromMarkdown(n.contentMarkdown).forEach { uuid ->
+                if (uuid in assetEntries) return@forEach
+                val stored = imageStore.findByUuid(uuid) ?: return@forEach
+                val data = stored.file.readBytes()
+                if (data.isEmpty()) return@forEach
+                val kind = when (stored.mimeType) {
+                    "image/svg+xml" -> "SVG"
+                    "text/html" -> "HTML_DIAGRAM"
+                    else -> "IMAGE"
+                }
+                assetEntries[uuid] = KbkArchive.KbkAssetDto(
+                    uuid = uuid,
+                    kind = kind,
+                    mimeType = stored.mimeType,
+                    entryPath = stored.relativePath,
+                    sha256 = stored.sha256,
+                    metaJson = stored.metaJson
+                )
+                assetsByEntryPath[stored.relativePath] = data
+            }
+        }
+
+        val dto = KbkArchive.KbkFileDto(
+            schemaVersion = KbkArchive.SCHEMA_VERSION,
+            exportedAt = System.currentTimeMillis(),
+            base = KbkArchive.KbkBaseDto(
+                uuid = "kb-$kbId",
+                name = kb.name,
+                description = kb.description,
+                sourceFileName = kb.sourceFileName,
+                styleKey = kb.styleKey,
+                customStylePrompt = kb.customStylePrompt
+            ),
+            nodes = nodes.map { n ->
+                KbkArchive.KbkNodeDto(
+                    uuid = nodeUuidOf(n.id),
+                    parentUuid = n.parentId?.takeIf { it in nodeIds && it != n.id }?.let(::nodeUuidOf),
+                    orderIndex = n.orderIndex,
+                    title = n.title,
+                    summary = n.summary,
+                    contentMarkdown = n.contentMarkdown,
+                    keywords = JsonCodec.decodeStringList(n.keywordsJson),
+                    masteryCorrect = n.masteryCorrect,
+                    masteryTotal = n.masteryTotal,
+                    lastPracticedAt = n.lastPracticedAt
+                )
+            },
+            links = links.mapNotNull { l ->
+                if (l.fromNodeId !in nodeIds || l.toNodeId !in nodeIds || l.fromNodeId == l.toNodeId) return@mapNotNull null
+                KbkArchive.KbkLinkDto(
+                    fromNodeUuid = nodeUuidOf(l.fromNodeId),
+                    toNodeUuid = nodeUuidOf(l.toNodeId),
+                    relationLabel = l.relationLabel,
+                    weight = l.weight
+                )
+            },
+            assets = assetEntries.values.toList()
+        )
+        return KbkArchive.build(dto, assetsByEntryPath)
+    }
+
+    /** 从 `.kbk` 字节导入为新知识库，返回新 `kbId` */
+    suspend fun importKbkBytes(
+        bytes: ByteArray,
+        imageStore: KbImageStore,
+        fallbackName: String? = null
+    ): Long {
+        val parsed = KbkArchive.read(bytes, fallbackName)
+        val file = parsed.file
+
+        val assetUuidMap = LinkedHashMap<String, String>()
+        file.assets.forEach { a ->
+            val entry = runCatching { KbkArchive.normalizeAssetEntryPath(a.entryPath) }.getOrNull()
+            val data = (entry?.let { parsed.assets[it] } ?: parsed.assets[a.uuid]) ?: return@forEach
+            if (data.isEmpty()) return@forEach
+            val ext = entry?.substringAfterLast('.', "")?.takeIf { it.isNotBlank() }
+                ?: when {
+                    "svg" in a.mimeType -> "svg"
+                    "html" in a.mimeType -> "html"
+                    "png" in a.mimeType -> "png"
+                    "webp" in a.mimeType -> "webp"
+                    else -> "jpg"
+                }
+            val saved = imageStore.saveBytes(preferredUuid = null, bytes = data, ext = ext, metaJson = a.metaJson)
+            assetUuidMap[a.uuid] = saved.uuid
+        }
+
+        // 拓扑排序（父节点先插入）
+        val byUuid = file.nodes.associateBy { it.uuid }
+        val ordered = ArrayList<KbkArchive.KbkNodeDto>(file.nodes.size)
+        val visited = HashSet<String>(file.nodes.size)
+        fun visit(n: KbkArchive.KbkNodeDto, stack: HashSet<String>) {
+            if (n.uuid in visited || !stack.add(n.uuid)) return
+            n.parentUuid?.let { byUuid[it] }?.let { visit(it, stack) }
+            stack.remove(n.uuid)
+            if (visited.add(n.uuid)) ordered += n
+        }
+        file.nodes.forEach { visit(it, HashSet()) }
+
+        val now = System.currentTimeMillis()
+        val importName = file.base.name.trim()
+            .ifBlank { fallbackName?.substringBeforeLast('.')?.trim().orEmpty() }
+            .ifBlank { "导入的知识库" }
+
+        return db.withTransaction {
+            val newKbId = dao.insertBase(
+                KnowledgeBase(
+                    name = importName,
+                    description = file.base.description,
+                    sourceBankId = null,
+                    sourceFileName = file.base.sourceFileName,
+                    styleKey = file.base.styleKey.ifBlank { "EXAM_CRAM" },
+                    customStylePrompt = file.base.customStylePrompt,
+                    status = "READY",
+                    createdAt = now,
+                    updatedAt = now
+                )
+            )
+            val newNodeIdByOld = LinkedHashMap<String, Long>(ordered.size)
+            ordered.forEach { n ->
+                val newParentId = n.parentUuid?.let { newNodeIdByOld[it] }
+                val newId = dao.insertNode(
+                    KnowledgeNode(
+                        kbId = newKbId,
+                        parentId = newParentId,
+                        orderIndex = n.orderIndex,
+                        title = n.title.trim().ifBlank { "未命名知识点" },
+                        summary = n.summary?.trim()?.takeIf { it.isNotEmpty() },
+                        contentMarkdown = KbkArchive.rewriteAssetUuidsInMarkdown(n.contentMarkdown, assetUuidMap),
+                        keywordsJson = JsonCodec.encodeStringList(n.keywords).takeIf { n.keywords.isNotEmpty() },
+                        masteryCorrect = n.masteryCorrect.coerceAtLeast(0),
+                        masteryTotal = n.masteryTotal.coerceAtLeast(0),
+                        lastPracticedAt = n.lastPracticedAt
+                    )
+                )
+                newNodeIdByOld[n.uuid] = newId
+            }
+            val linksToInsert = file.links.mapNotNull { l ->
+                val from = newNodeIdByOld[l.fromNodeUuid] ?: return@mapNotNull null
+                val to = newNodeIdByOld[l.toNodeUuid] ?: return@mapNotNull null
+                if (from == to) return@mapNotNull null
+                KnowledgeLink(
+                    kbId = newKbId,
+                    fromNodeId = from,
+                    toNodeId = to,
+                    relationLabel = l.relationLabel.ifBlank { "相关" },
+                    weight = l.weight
+                )
+            }
+            if (linksToInsert.isNotEmpty()) dao.insertLinks(linksToInsert)
+            dao.updateNodeCount(newKbId, dao.countNodes(newKbId))
+            newKbId
+        }
+    }
+
     companion object {
+        private val TOP_LEVEL_NUM_RE = Regex("""^([一二三四五六七八九十百]+[、.．]|第[一二三四五六七八九十百0-9]+[章节篇讲部])""")
+        private val SECOND_LEVEL_NUM_RE = Regex("""^(\d{1,3}[.、．)）]|[(（]\d{1,3}[)）])""")
+
+        fun toChineseNumeral(n: Int): String {
+            if (n <= 0 || n >= 1000) return n.toString()
+            val digits = charArrayOf('零', '一', '二', '三', '四', '五', '六', '七', '八', '九')
+            val hundreds = n / 100
+            val tens = (n % 100) / 10
+            val ones = n % 10
+            val sb = StringBuilder()
+            if (hundreds > 0) {
+                sb.append(digits[hundreds]).append('百')
+                if (tens == 0 && ones > 0) sb.append('零')
+            }
+            if (tens > 0) {
+                if (!(hundreds == 0 && tens == 1)) sb.append(digits[tens])
+                sb.append('十')
+            }
+            if (ones > 0) sb.append(digits[ones])
+            return sb.toString()
+        }
+
+        fun computeOutlinePrefix(depth: Int, siblingIndexZeroBased: Int, rawTitle: String): String {
+            val clean = rawTitle.trim()
+            return when (depth) {
+                0 -> if (TOP_LEVEL_NUM_RE.containsMatchIn(clean)) "" else "${toChineseNumeral(siblingIndexZeroBased + 1)}、"
+                1 -> if (SECOND_LEVEL_NUM_RE.containsMatchIn(clean)) "" else "${siblingIndexZeroBased + 1}. "
+                else -> ""
+            }
+        }
         /**
          * 将节点列表按无限嵌套大纲树展平，供 LazyColumn 渲染与掌握度聚合。
          * 内置环路保护，防止异常数据时无限递归。
@@ -302,7 +503,8 @@ class KnowledgeRepository(private val db: AppDatabase) {
                         subtreeCorrect = sc,
                         subtreeTotal = st,
                         isLastSibling = isLast,
-                        ancestorGuides = guides
+                        ancestorGuides = guides,
+                        outlinePrefix = computeOutlinePrefix(depth, idx, node.title)
                     )
                     if (children.isNotEmpty() && node.id !in collapsedIds) {
                         walk(node.id, depth + 1, guides + !isLast)
