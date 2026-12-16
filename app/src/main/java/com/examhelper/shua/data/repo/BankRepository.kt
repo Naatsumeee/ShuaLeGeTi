@@ -346,6 +346,73 @@ class BankRepository(
         }
     }
 
+    /** 在指定下标插入若干题目，强制统一归属为 [chapter]（不破坏原有分章结构）。 */
+    suspend fun insertQuestionsAt(
+        bankId: Long,
+        insertIndex: Int,
+        chapter: String?,
+        parsed: List<ParsedQuestion>
+    ): Int {
+        require(parsed.isNotEmpty()) { "没有可插入的题目" }
+        val targetChapter = chapter?.trim()?.takeIf { it.isNotEmpty() }
+        return db.withTransaction {
+            val bank = bankDao.getById(bankId) ?: error("目标题库不存在")
+            require(!bank.isGroup) { "题库组不能直接添加题目，请选择组内题库" }
+            val existing = questionDao.getByBank(bankId)
+            val sanitized = parsed.map { it.copy(chapter = targetChapter, preserveChapter = true) }
+            val newIds = questionDao.insertAll(
+                sanitized.mapIndexed { idx, p -> p.toEntity(bankId, existing.size + idx) }
+            )
+            val orderedIds = computeInsertedOrder(existing.map { it.id }, newIds, insertIndex)
+            val chapterById = HashMap<Long, String?>(orderedIds.size).apply {
+                existing.forEach { put(it.id, it.chapter?.trim()?.takeIf { c -> c.isNotEmpty() }) }
+                newIds.forEach { put(it, targetChapter) }
+            }
+            questionDao.applyOrderAndChapters(
+                orderedIds.mapIndexed { idx, id -> Triple(id, idx, chapterById[id]) }
+            )
+            bankDao.update(
+                bank.copy(
+                    questionCount = orderedIds.size,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+            newIds.size
+        }
+    }
+
+    /** 删除单道题目并清理其关联学习记录与孤儿配图。 */
+    suspend fun deleteQuestion(bankId: Long, questionId: Long): Boolean {
+        val deleted = db.withTransaction {
+            val target = questionDao.getById(questionId) ?: return@withTransaction false
+            if (target.bankId != bankId) return@withTransaction false
+            questionDao.deleteById(questionId)
+            recordDao.deleteAttemptsByQuestion(questionId)
+            recordDao.removeWrong(questionId)
+            recordDao.removeFavorite(questionId)
+            recordDao.removeKill(questionId)
+            val remaining = questionDao.getByBank(bankId)
+            if (remaining.isNotEmpty()) {
+                questionDao.applyOrderAndChapters(
+                    remaining.mapIndexed { idx, q ->
+                        Triple(q.id, idx, q.chapter?.trim()?.takeIf { it.isNotEmpty() })
+                    }
+                )
+            }
+            bankDao.getById(bankId)?.let { bank ->
+                bankDao.update(
+                    bank.copy(
+                        questionCount = remaining.size,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+            true
+        }
+        if (deleted) pruneOrphanImagesSafely()
+        return deleted
+    }
+
     suspend fun deleteBank(bankId: Long) {
         val bank = bankDao.getById(bankId)
         if (bank?.isGroup == true) {
@@ -533,6 +600,20 @@ class BankRepository(
         preserveChapter = true,
         images = images.toMutableList()
     )
+}
+
+internal fun computeInsertedOrder(
+    existingIds: List<Long>,
+    newIds: List<Long>,
+    insertIndex: Int
+): List<Long> {
+    if (newIds.isEmpty()) return existingIds
+    val pos = insertIndex.coerceIn(0, existingIds.size)
+    return ArrayList<Long>(existingIds.size + newIds.size).apply {
+        addAll(existingIds.subList(0, pos))
+        addAll(newIds)
+        addAll(existingIds.subList(pos, existingIds.size))
+    }
 }
 
 /**

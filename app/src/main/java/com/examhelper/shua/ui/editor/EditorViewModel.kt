@@ -7,7 +7,9 @@ import com.examhelper.shua.ShuaApp
 import com.examhelper.shua.data.db.Question
 import com.examhelper.shua.data.db.QuestionType
 import com.examhelper.shua.data.model.JsonCodec
+import com.examhelper.shua.data.model.ParsedQuestion
 import com.examhelper.shua.data.model.QuestionOption
+import com.examhelper.shua.data.parse.OptionNormalizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -133,6 +135,8 @@ class EditorViewModel(
 
     val bankId: Long = savedStateHandle.get<String>("bankId")?.toLongOrNull() ?: -1L
 
+    data class InsertAnchor(val insertIndex: Int, val chapter: String?)
+
     data class UiState(
         val loading: Boolean = true,
         val busy: Boolean = false,
@@ -140,6 +144,7 @@ class EditorViewModel(
         val questions: List<Question> = emptyList(),
         val chapterBlocks: List<ChapterBlock> = emptyList(),
         val editing: Question? = null,
+        val addingAt: InsertAnchor? = null,
         val showBatchDialog: Boolean = false,
         val insertBreakAtIndex: Int? = null,
         val renamingBlock: ChapterBlock? = null,
@@ -174,7 +179,7 @@ class EditorViewModel(
         reload()
     }
 
-    private fun reload() {
+    fun reload() {
         viewModelScope.launch {
             val bank = bankRepo.getBank(bankId)
             val questions = bankRepo.getQuestions(bankId)
@@ -444,6 +449,73 @@ class EditorViewModel(
 
     fun closeEdit() {
         _state.value = _state.value.copy(editing = null)
+    }
+
+    fun openAddQuestion(insertIndex: Int, chapter: String?) {
+        _state.value = _state.value.copy(
+            addingAt = InsertAnchor(insertIndex, normalizeChapterLabel(chapter))
+        )
+    }
+
+    fun closeAddQuestion() {
+        _state.value = _state.value.copy(addingAt = null)
+    }
+
+    fun createQuestion(
+        type: QuestionType,
+        subtype: String?,
+        stem: String,
+        options: List<QuestionOption>,
+        answer: String?,
+        analysis: String?,
+        images: List<String> = emptyList(),
+        removedFromSources: Map<Long, Set<String>> = emptyMap()
+    ) {
+        val anchor = _state.value.addingAt ?: return
+        val cleanStem = stem.trim()
+        if (cleanStem.isBlank()) return
+        val cleanOpts = options.filter { it.text.isNotBlank() }
+        val (normOpts, normAns) = OptionNormalizer.normalize(cleanOpts, answer?.trim()?.takeIf { it.isNotBlank() })
+        val pq = ParsedQuestion(
+            chapter = anchor.chapter,
+            type = type,
+            subtype = subtype?.takeIf { it.isNotBlank() },
+            stem = cleanStem,
+            options = normOpts.toMutableList(),
+            answer = normAns,
+            analysis = analysis?.trim()?.takeIf { it.isNotBlank() },
+            preserveChapter = true,
+            images = images.toMutableList()
+        )
+        viewModelScope.launch(Dispatchers.IO) {
+            bankRepo.insertQuestionsAt(bankId, anchor.insertIndex, anchor.chapter, listOf(pq))
+            if (removedFromSources.isNotEmpty()) {
+                removedFromSources.forEach { (sourceId, names) ->
+                    if (names.isEmpty()) return@forEach
+                    val src = bankRepo.getQuestionsByIds(listOf(sourceId)).firstOrNull() ?: return@forEach
+                    val remaining = JsonCodec.decodeImages(src.imagesJson).filterNot { it in names }
+                    bankRepo.updateQuestion(src.copy(imagesJson = JsonCodec.encodeImages(remaining)))
+                }
+            }
+            withContext(Dispatchers.Main) {
+                _state.value = _state.value.copy(addingAt = null, toast = "题目已添加")
+                reload()
+            }
+        }
+    }
+
+    fun deleteEditingQuestion() {
+        val q = _state.value.editing ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = bankRepo.deleteQuestion(bankId, q.id)
+            withContext(Dispatchers.Main) {
+                _state.value = _state.value.copy(
+                    editing = null,
+                    toast = if (ok) "题目已删除" else "删除失败"
+                )
+                reload()
+            }
+        }
     }
 
     fun saveQuestion(

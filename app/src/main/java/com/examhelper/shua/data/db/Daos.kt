@@ -165,6 +165,9 @@ interface QuestionDao {
     @Query("UPDATE questions SET knowledgeNodeIdsJson = :json WHERE id = :questionId")
     suspend fun updateKnowledgeNodeIds(questionId: Long, json: String?)
 
+    @Query("DELETE FROM questions WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
     @Query("DELETE FROM questions WHERE bankId = :bankId")
     suspend fun deleteByBank(bankId: Long)
 
@@ -390,6 +393,9 @@ interface RecordDao {
 
     @Query("SELECT * FROM favorites ORDER BY createdAt DESC")
     fun observeFavorites(): Flow<List<FavoriteRecord>>
+
+    @Query("DELETE FROM attempt_records WHERE questionId = :questionId")
+    suspend fun deleteAttemptsByQuestion(questionId: Long)
 
     @Query("DELETE FROM attempt_records WHERE bankId = :bankId")
     suspend fun deleteAttemptsByBank(bankId: Long)

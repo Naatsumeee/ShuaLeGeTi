@@ -36,6 +36,8 @@ import androidx.compose.material.icons.filled.RotateRight
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -94,6 +96,8 @@ import java.util.Locale
 fun ImportScreen(
     jobId: String? = null,
     targetBankId: Long? = null,
+    insertAt: Int? = null,
+    insertChapter: String? = null,
     onDone: () -> Unit
 ) {
     val vm: ImportViewModel = viewModel()
@@ -112,8 +116,12 @@ fun ImportScreen(
         }
     }
 
-    LaunchedEffect(jobId, targetBankId) {
-        if (jobId != null) vm.resumeJob(jobId) else if (targetBankId != null) vm.prepareTarget(targetBankId)
+    LaunchedEffect(jobId, targetBankId, insertAt, insertChapter) {
+        when {
+            jobId != null -> vm.resumeJob(jobId)
+            targetBankId != null && insertAt != null -> vm.prepareInsertTarget(targetBankId, insertAt, insertChapter)
+            targetBankId != null -> vm.prepareTarget(targetBankId)
+        }
     }
 
     var cameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -194,11 +202,15 @@ fun ImportScreen(
     Column(Modifier.fillMaxSize().safeTopPadding().safeBottomPadding(minBottom = 6.dp)) {
         CompactTopBar(
             title = when (state.stage) {
-                ImportViewModel.Stage.IDLE -> if (state.targetBankId != null) "继续添加题目" else "导入题库"
+                ImportViewModel.Stage.IDLE -> when {
+                    state.isInsertMode -> "批量新增"
+                    state.targetBankId != null -> "继续添加题目"
+                    else -> "导入题库"
+                }
                 ImportViewModel.Stage.IMAGE_REVIEW -> "多图整理与扫描增强"
                 ImportViewModel.Stage.CHOOSING_PARSE -> "选择解析方式"
                 ImportViewModel.Stage.RUNNING -> "解析中"
-                else -> "确认导入"
+                else -> if (state.isInsertMode) "选择要导入的题目" else "确认导入"
             },
             onBack = onDone
         )
@@ -209,15 +221,17 @@ fun ImportScreen(
                 Modifier.fillMaxSize().padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedTextField(
-                    value = state.bankName,
-                    onValueChange = vm::updateBankName,
-                    enabled = state.targetBankId == null,
-                    label = { Text(if (state.targetBankId != null) "追加到题库" else "题库名称（可选）") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp)
-                )
+                if (!state.isInsertMode) {
+                    OutlinedTextField(
+                        value = state.bankName,
+                        onValueChange = vm::updateBankName,
+                        enabled = state.targetBankId == null,
+                        label = { Text(if (state.targetBankId != null) "追加到题库" else "题库名称（可选）") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                }
                 PrimaryAction("选择文件 · PDF / docx / Markdown / 图片", extra.terracotta) {
                     runCatching {
                         if (android.os.Build.VERSION.SDK_INT >= 33) {
@@ -245,25 +259,46 @@ fun ImportScreen(
                         )
                     }
                 }
-                // 没有电脑时不至于卡死：把格式规范复制给任意大模型，让它把 OCR 出来的
-                // 乱文本直接整理成可导入的 JSON，存成 .json 用「导入 .json」一步进来
-                SecondaryAction(
-                    if (promptCopied) "已复制到剪贴板 ✓" else "复制格式化提示词给 AI",
-                    Modifier.fillMaxWidth()
-                ) {
-                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                        as android.content.ClipboardManager
-                    cm.setPrimaryClip(
-                        android.content.ClipData.newPlainText("题库格式化提示词", Prompts.JSON_CONVERT)
+                if (state.isInsertMode) {
+                    OutlinedTextField(
+                        value = state.pastedText,
+                        onValueChange = vm::updatePastedText,
+                        label = { Text("粘贴题目文本 / JSON") },
+                        placeholder = {
+                            Text(
+                                "支持直接粘贴题干/选项/答案文本，或粘贴题库 JSON（自动识别）",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth().weight(1f).heightIn(min = 140.dp),
+                        shape = RoundedCornerShape(14.dp)
                     )
-                    promptCopied = true
-                }
-                if (promptCopied) {
-                    Text(
-                        "已复制提示词，整理为 .json 后点击「导入 .json / .qbk」即可",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = extra.terracottaDeep
-                    )
+                    SecondaryAction(
+                        "解析粘贴内容",
+                        Modifier.fillMaxWidth(),
+                        enabled = state.pastedText.isNotBlank()
+                    ) { vm.submitPastedText() }
+                } else {
+                    // 没有电脑时不至于卡死：把格式规范复制给任意大模型，让它把 OCR 出来的
+                    // 乱文本直接整理成可导入的 JSON，存成 .json 用「导入 .json」一步进来
+                    SecondaryAction(
+                        if (promptCopied) "已复制到剪贴板 ✓" else "复制格式化提示词给 AI",
+                        Modifier.fillMaxWidth()
+                    ) {
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                            as android.content.ClipboardManager
+                        cm.setPrimaryClip(
+                            android.content.ClipData.newPlainText("题库格式化提示词", Prompts.JSON_CONVERT)
+                        )
+                        promptCopied = true
+                    }
+                    if (promptCopied) {
+                        Text(
+                            "已复制提示词，整理为 .json 后点击「导入 .json / .qbk」即可",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extra.terracottaDeep
+                        )
+                    }
                 }
                 state.error?.let { Text(it, color = extra.sage, style = MaterialTheme.typography.bodySmall) }
             }
@@ -484,19 +519,22 @@ fun ImportScreen(
                         )
                     }
                 }
-                OutlinedTextField(
-                    value = state.bankName,
-                    onValueChange = vm::updateBankName,
-                    enabled = state.targetBankId == null,
-                    label = { Text(if (state.targetBankId != null) "追加到题库" else "题库名称") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true,
-                    shape = RoundedCornerShape(14.dp)
-                )
+                if (!state.isInsertMode) {
+                    OutlinedTextField(
+                        value = state.bankName,
+                        onValueChange = vm::updateBankName,
+                        enabled = state.targetBankId == null,
+                        label = { Text(if (state.targetBankId != null) "追加到题库" else "题库名称") },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                }
                 // Markdown / 纯文本本来就有文字，不需要 OCR —— 这种情况下把引擎选择整块隐藏，
                 // 否则用户会以为还要等一次「识别」，白担心一遍进度。
                 val lower = state.sourceName.lowercase()
-                val plainTextSource = lower.endsWith(".md") || lower.endsWith(".markdown") ||
+                val plainTextSource = state.pendingRawText != null ||
+                    lower.endsWith(".md") || lower.endsWith(".markdown") ||
                     lower.endsWith(".txt") || lower.endsWith(".text")
                 if (!plainTextSource) {
                     PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
@@ -552,28 +590,30 @@ fun ImportScreen(
                         }
                     }
                 }
-                PaperCard(Modifier.fillMaxWidth()) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                "提取题目配图",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                "PDF 高清版面裁切 / Word 媒体提取（默认关闭）",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                if (state.pendingRawText == null) {
+                    PaperCard(Modifier.fillMaxWidth()) {
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "提取题目配图",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    "PDF 高清版面裁切 / Word 媒体提取（默认关闭）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = state.extractImages,
+                                onCheckedChange = vm::setExtractImages
                             )
                         }
-                        Switch(
-                            checked = state.extractImages,
-                            onCheckedChange = vm::setExtractImages
-                        )
                     }
                 }
                 val cacheDecisionPending =
@@ -749,6 +789,24 @@ fun ImportScreen(
                     if (state.job?.stage == "FAILED" || state.job?.stage == "CANCELED") {
                         TextButton(onClick = vm::resumeJob) { Text("补齐失败段", color = extra.terracotta) }
                     }
+                    if (state.isInsertMode && state.preview.isNotEmpty()) {
+                        val allSelected = state.selectedPreviewIndices.size == state.preview.size
+                        TextButton(
+                            onClick = { if (allSelected) vm.clearPreviewSelection() else vm.selectAllPreview() }
+                        ) {
+                            Text(
+                                if (allSelected) "取消全选" else "全选 (${state.preview.size})",
+                                color = extra.terracotta
+                            )
+                        }
+                    }
+                }
+                if (state.isInsertMode) {
+                    Text(
+                        "已选 ${state.selectedPreviewIndices.size} / ${state.preview.size} 题 · 将插入当前位置（不改变原有分章）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extra.terracottaDeep
+                    )
                 }
                 val report = state.parseReport?.takeIf {
                     it.failedChunks.isNotEmpty() || it.missingAnswers.isNotEmpty()
@@ -796,7 +854,15 @@ fun ImportScreen(
                         val stagingDirs = state.jobId?.let { jid ->
                             listOf(com.examhelper.shua.data.storage.AppStorage.importQuestionImagesDir(context, jid))
                         }.orEmpty()
-                        ParsedCard(i + 1, q, stagingDirs)
+                        ParsedCard(
+                            index = i + 1,
+                            q = q,
+                            extraDirs = stagingDirs,
+                            selectable = state.isInsertMode,
+                            selected = i in state.selectedPreviewIndices,
+                            hideChapter = state.isInsertMode,
+                            onToggleSelect = { vm.togglePreviewSelection(i) }
+                        )
                     }
                 }
                 if (state.stage == ImportViewModel.Stage.SAVING) {
@@ -810,28 +876,34 @@ fun ImportScreen(
                         Text("导入中…", style = MaterialTheme.typography.bodySmall)
                     }
                 } else {
-                    OutlinedTextField(
-                        value = state.bankName,
-                        onValueChange = vm::updateBankName,
-                        enabled = state.targetBankId == null,
-                        label = { Text(if (state.targetBankId != null) "追加到题库" else "题库名称") },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp)
-                    )
+                    if (!state.isInsertMode) {
+                        OutlinedTextField(
+                            value = state.bankName,
+                            onValueChange = vm::updateBankName,
+                            enabled = state.targetBankId == null,
+                            label = { Text(if (state.targetBankId != null) "追加到题库" else "题库名称") },
+                            modifier = Modifier.fillMaxWidth(),
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                    }
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         SecondaryAction("舍弃", Modifier.weight(1f)) {
                             discardConfirm = true
                         }
                         Button(
                             onClick = { vm.save(onDone) },
+                            enabled = !state.isInsertMode || state.selectedPreviewIndices.isNotEmpty(),
                             modifier = Modifier.weight(1.8f).heightIn(min = 48.dp),
                             shape = RoundedCornerShape(15.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = extra.terracotta)
                         ) {
                             Text(
-                                if (state.targetBankId != null) "追加 ${state.preview.size} 题"
-                                else "确认导入 ${state.preview.size} 题",
+                                when {
+                                    state.isInsertMode -> "插入已选 ${state.selectedPreviewIndices.size} 题"
+                                    state.targetBankId != null -> "追加 ${state.preview.size} 题"
+                                    else -> "确认导入 ${state.preview.size} 题"
+                                },
                                 style = MaterialTheme.typography.labelLarge
                             )
                         }
@@ -1162,60 +1234,88 @@ private fun StreamPreviewCard(tail: String) {
 }
 
 @Composable
-private fun ParsedCard(index: Int, q: ParsedLine, extraDirs: List<java.io.File> = emptyList()) {
+private fun ParsedCard(
+    index: Int,
+    q: ParsedLine,
+    extraDirs: List<java.io.File> = emptyList(),
+    selectable: Boolean = false,
+    selected: Boolean = true,
+    hideChapter: Boolean = false,
+    onToggleSelect: () -> Unit = {}
+) {
     val extra = shuaColors
     val compact = isCompactWidth()
-    PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(15.dp)) {
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                QuestionNumberBadge(index, compact = true)
-                SemanticChip(
-                    runCatching { typeLabel(QuestionType.valueOf(q.type)) }.getOrDefault("单选") +
-                        (q.subtype?.let { "·$it" } ?: ""),
-                    ChipTone.Brand
+    PaperCard(
+        Modifier
+            .fillMaxWidth()
+            .then(if (selectable) Modifier.clickable(onClick = onToggleSelect) else Modifier),
+        shape = RoundedCornerShape(15.dp),
+        borderColor = if (selectable && selected) extra.terracotta.copy(alpha = 0.65f) else extra.creamLine
+    ) {
+        Row(
+            Modifier.padding(12.dp),
+            verticalAlignment = Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (selectable) {
+                Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onToggleSelect() },
+                    colors = CheckboxDefaults.colors(checkedColor = extra.terracotta),
+                    modifier = Modifier.size(22.dp)
                 )
-                if (q.answer != null) SemanticChip("有答案", ChipTone.Neutral)
-                else SemanticChip("待AI", ChipTone.Amber)
-                if (!compact) {
-                    q.chapter?.let {
-                        SemanticChip(it.take(8), ChipTone.Neutral)
+            }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    QuestionNumberBadge(index, compact = true)
+                    SemanticChip(
+                        runCatching { typeLabel(QuestionType.valueOf(q.type)) }.getOrDefault("单选") +
+                            (q.subtype?.let { "·$it" } ?: ""),
+                        ChipTone.Brand
+                    )
+                    if (q.answer != null) SemanticChip("有答案", ChipTone.Neutral)
+                    else SemanticChip("待AI", ChipTone.Amber)
+                    if (!compact && !hideChapter) {
+                        q.chapter?.let {
+                            SemanticChip(it.take(8), ChipTone.Neutral)
+                        }
                     }
                 }
-            }
-            q.sharedStem?.let {
+                q.sharedStem?.let {
+                    Text(
+                        "共用题干 ${it.take(38)}…",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extra.amber
+                    )
+                }
                 Text(
-                    "共用题干 ${it.take(38)}…",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = extra.amber
-                )
-            }
-            Text(
-                com.examhelper.shua.ui.theme.ChineseTypography.applyKinsoku(q.stem),
-                style = MaterialTheme.typography.bodySmall,
-                maxLines = 3,
-                overflow = TextOverflow.Ellipsis
-            )
-            com.examhelper.shua.ui.components.QuestionImagesRow(
-                imageNames = q.images,
-                interactive = true,
-                extraDirs = extraDirs,
-                maxHeight = 130.dp
-            )
-            if (q.options.isNotEmpty()) {
-                Text(
-                    q.options.joinToString("  ") { "${it.key}.${it.text.take(10)}" },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.outline,
-                    maxLines = 2,
+                    com.examhelper.shua.ui.theme.ChineseTypography.applyKinsoku(q.stem),
+                    style = MaterialTheme.typography.bodySmall,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
-            }
-            q.answer?.let {
-                Text("答案 $it", style = MaterialTheme.typography.labelSmall, color = extra.terracotta)
+                com.examhelper.shua.ui.components.QuestionImagesRow(
+                    imageNames = q.images,
+                    interactive = true,
+                    extraDirs = extraDirs,
+                    maxHeight = 130.dp
+                )
+                if (q.options.isNotEmpty()) {
+                    Text(
+                        q.options.joinToString("  ") { "${it.key}.${it.text.take(10)}" },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                q.answer?.let {
+                    Text("答案 $it", style = MaterialTheme.typography.labelSmall, color = extra.terracotta)
+                }
             }
         }
     }

@@ -147,7 +147,10 @@ fun BankListScreen(
     var discardingJob by remember { mutableStateOf<com.examhelper.shua.data.db.ImportJob?>(null) }
     var actionError by remember { mutableStateOf<String?>(null) }
     val extra = shuaColors
-    val activeJobs = jobs.filter { it.stage != "FAILED" && it.stage != "CANCELED" }
+    val activeJobs = jobs.filter {
+        it.stage != "FAILED" && it.stage != "CANCELED" &&
+            !it.id.startsWith(com.examhelper.shua.data.importjob.ImportPipelineWorker.INSERT_JOB_PREFIX)
+    }
     val activeAiSessions = aiSessions.filter { it.status == "GENERATING" }
     val aiFolderBanks = allBanks.filter { it.aiCategory != null && !it.archived }
     val aiCategoryCount = aiFolderBanks.mapNotNull { it.aiCategory }.distinct().size

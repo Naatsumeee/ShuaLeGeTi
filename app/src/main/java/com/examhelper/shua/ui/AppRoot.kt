@@ -80,7 +80,7 @@ object Routes {
     const val STATS = "stats"
     const val SETTINGS = "settings"
     const val IMPORT_TEXT = "import_text"
-    const val IMPORT_FILE = "import_file?jobId={jobId}&targetBankId={targetBankId}"
+    const val IMPORT_FILE = "import_file?jobId={jobId}&targetBankId={targetBankId}&insertAt={insertAt}&insertChapter={insertChapter}"
     const val GENERATE = "generate/{bankId}"
     const val SEARCH = "search"
     const val BANK_DETAIL = "bank/{bankId}?allGroup={allGroup}"
@@ -106,10 +106,17 @@ object Routes {
     const val AI_PRACTICE_REPORT = "ai_practice_report/{sessionId}"
     const val AI_BANK_FOLDER = "ai_bank_folder?category={category}"
 
-    fun importFile(jobId: String? = null, targetBankId: Long? = null): String {
+    fun importFile(
+        jobId: String? = null,
+        targetBankId: Long? = null,
+        insertAt: Int? = null,
+        insertChapter: String? = null
+    ): String {
         val query = buildList {
             jobId?.let { add("jobId=$it") }
             targetBankId?.let { add("targetBankId=$it") }
+            insertAt?.let { add("insertAt=$it") }
+            insertChapter?.takeIf { it.isNotBlank() }?.let { add("insertChapter=${Uri.encode(it)}") }
         }
         return "import_file" + query.takeIf { it.isNotEmpty() }?.joinToString("&", prefix = "?").orEmpty()
     }
@@ -401,9 +408,13 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                     composable(Routes.IMPORT_FILE) { entry ->
                         val jobId = entry.arguments?.getString("jobId")
                         val targetBankId = entry.arguments?.getString("targetBankId")?.toLongOrNull()
+                        val insertAt = entry.arguments?.getString("insertAt")?.toIntOrNull()
+                        val insertChapter = entry.arguments?.getString("insertChapter")?.takeIf { it.isNotBlank() }
                         ImportScreen(
                             jobId = jobId,
                             targetBankId = targetBankId,
+                            insertAt = insertAt,
+                            insertChapter = insertChapter,
                             onDone = { navController.popBackStack() }
                         )
                     }
@@ -538,16 +549,28 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                             .split(',')
                             .mapNotNull { it.toLongOrNull() }
                         val queueIndex = entry.arguments?.getString("queueIndex")?.toIntOrNull() ?: -1
-                        EditorScreen(bankId = bankId, onBack = {
-                            val next = queueIndex + 1
-                            if (next in queueIds.indices) {
-                                navController.navigate(Routes.editor(queueIds[next], queueIds, next)) {
-                                    popUpTo(entry.destination.id) { inclusive = true }
+                        EditorScreen(
+                            bankId = bankId,
+                            onBack = {
+                                val next = queueIndex + 1
+                                if (next in queueIds.indices) {
+                                    navController.navigate(Routes.editor(queueIds[next], queueIds, next)) {
+                                        popUpTo(entry.destination.id) { inclusive = true }
+                                    }
+                                } else {
+                                    navController.popBackStack()
                                 }
-                            } else {
-                                navController.popBackStack()
+                            },
+                            onOpenBatchInsert = { insertIdx, chap ->
+                                navController.navigate(
+                                    Routes.importFile(
+                                        targetBankId = bankId,
+                                        insertAt = insertIdx,
+                                        insertChapter = chap
+                                    )
+                                )
                             }
-                        })
+                        )
                     }
                     composable(Routes.KNOWLEDGE_LIST) { entry ->
                         val bankId = entry.arguments?.getString("bankId")?.toLongOrNull()

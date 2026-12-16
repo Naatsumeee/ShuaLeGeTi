@@ -1,6 +1,10 @@
 package com.examhelper.shua.ui.editor
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
@@ -112,10 +116,22 @@ import kotlin.math.roundToInt
 @Composable
 fun EditorScreen(
     bankId: Long,
-    onBack: () -> Unit
+    onBack: () -> Unit,
+    onOpenBatchInsert: (insertIndex: Int, chapter: String?) -> Unit = { _, _ -> }
 ) {
     val vm: EditorViewModel = viewModel()
     val state by vm.state.collectAsState()
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var resumedOnce by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                if (resumedOnce) vm.reload() else resumedOnce = true
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     BackHandler(enabled = state.multiSelectMode) { vm.toggleMultiSelect() }
     BackHandler(enabled = !state.multiSelectMode, onBack = onBack)
     val extra = shuaColors
@@ -288,11 +304,34 @@ fun EditorScreen(
                                 SemanticChip("${state.chapterBlocks.size} 段 · ${state.questions.size} 题", ChipTone.Brand)
                             }
                             if (state.chapterBlocks.isEmpty()) {
-                                Text(
-                                    "当前题库暂无题目",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        "当前题库暂无题目",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Row(
+                                        Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                                            .clickable { vm.openAddQuestion(0, null) }
+                                            .padding(horizontal = 9.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(11.dp), tint = extra.terracotta)
+                                        Text(
+                                            "在此新增题目",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            fontSize = 10.sp
+                                        )
+                                    }
+                                }
                             } else {
                                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                     state.chapterBlocks.forEach { block ->
@@ -414,11 +453,12 @@ fun EditorScreen(
                                     else vm.openEdit(q.id)
                                 }
                             )
-                            if (!state.multiSelectMode && localIdx < block.questions.lastIndex) {
+                            if (!state.multiSelectMode) {
                                 BetweenQuestionBreakBar(
-                                    nextQuestionNumber = globalIdx + 2,
+                                    showSplitBreak = localIdx < block.questions.lastIndex,
                                     modifier = Modifier.graphicsLayer { alpha = if (draggingQuestionId == null) 1f else 0f },
-                                    onClick = { if (draggingQuestionId == null) vm.openInsertBreak(globalIdx + 1) }
+                                    onInsertBreak = { if (draggingQuestionId == null) vm.openInsertBreak(globalIdx + 1) },
+                                    onInsertQuestion = { if (draggingQuestionId == null) vm.openAddQuestion(globalIdx + 1, block.chapter) }
                                 )
                             }
                         }
@@ -543,7 +583,38 @@ fun EditorScreen(
             q = q,
             bankQuestions = state.questions,
             onDismiss = vm::closeEdit,
-            onSave = vm::saveQuestion
+            onSave = vm::saveQuestion,
+            onDelete = vm::deleteEditingQuestion
+        )
+    }
+
+    state.addingAt?.let { anchor ->
+        val template = remember(anchor) {
+            Question(
+                id = -1L,
+                bankId = state.questions.firstOrNull()?.bankId ?: -1L,
+                orderInBank = anchor.insertIndex,
+                chapter = anchor.chapter,
+                type = QuestionType.SINGLE,
+                stem = "",
+                optionsJson = JsonCodec.encodeOptions(
+                    listOf("A", "B", "C", "D").map { QuestionOption(it, "") }
+                )
+            )
+        }
+        QuestionEditDialog(
+            q = template,
+            bankQuestions = state.questions,
+            isNew = true,
+            lockChapter = true,
+            onDismiss = vm::closeAddQuestion,
+            onSave = { _, type, subtype, stem, options, answer, analysis, images, removedFromSources ->
+                vm.createQuestion(type, subtype, stem, options, answer, analysis, images, removedFromSources)
+            },
+            onBatchInsert = {
+                vm.closeAddQuestion()
+                onOpenBatchInsert(anchor.insertIndex, anchor.chapter)
+            }
         )
     }
 
@@ -696,9 +767,10 @@ private fun ChapterBlockHeader(
 
 @Composable
 private fun BetweenQuestionBreakBar(
-    nextQuestionNumber: Int,
+    showSplitBreak: Boolean,
     modifier: Modifier = Modifier,
-    onClick: () -> Unit
+    onInsertBreak: () -> Unit,
+    onInsertQuestion: () -> Unit
 ) {
     val extra = shuaColors
     Row(
@@ -708,24 +780,37 @@ private fun BetweenQuestionBreakBar(
         verticalAlignment = Alignment.CenterVertically
     ) {
         Box(Modifier.weight(1f).height(1.dp).background(extra.creamLine))
-        Row(
-            Modifier
-                .clip(RoundedCornerShape(999.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                .clickable(onClick = onClick)
-                .padding(horizontal = 9.dp, vertical = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(3.dp)
-        ) {
-            Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(11.dp), tint = extra.terracotta)
-            Text(
-                "第 $nextQuestionNumber 题起新建分章",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                fontSize = 10.sp
-            )
+        if (showSplitBreak) {
+            BreakBarPill("在此新建分章", extra.terracotta, onInsertBreak)
+            Spacer(Modifier.width(6.dp))
         }
+        BreakBarPill("在此新增题目", extra.terracotta, onInsertQuestion)
         Box(Modifier.weight(1f).height(1.dp).background(extra.creamLine))
+    }
+}
+
+@Composable
+private fun BreakBarPill(
+    label: String,
+    iconTint: Color,
+    onClick: () -> Unit
+) {
+    Row(
+        Modifier
+            .clip(RoundedCornerShape(999.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 9.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        Icon(Icons.Filled.Add, contentDescription = null, modifier = Modifier.size(11.dp), tint = iconTint)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 10.sp
+        )
     }
 }
 
@@ -1307,22 +1392,35 @@ private fun Modifier.clickableSafe(onClick: () -> Unit): Modifier =
 fun QuestionEditDialog(
     q: Question,
     bankQuestions: List<Question> = emptyList(),
+    isNew: Boolean = false,
+    lockChapter: Boolean = false,
     onDismiss: () -> Unit,
-    onSave: (String?, QuestionType, String?, String, List<QuestionOption>, String?, String?, List<String>, Map<Long, Set<String>>) -> Unit
+    onSave: (String?, QuestionType, String?, String, List<QuestionOption>, String?, String?, List<String>, Map<Long, Set<String>>) -> Unit,
+    onDelete: (() -> Unit)? = null,
+    onBatchInsert: (() -> Unit)? = null
 ) {
-    var chapter by remember { mutableStateOf(q.chapter.orEmpty()) }
-    var type by remember { mutableStateOf(q.type) }
-    var subtype by remember { mutableStateOf(q.subtype.orEmpty()) }
-    var stem by remember { mutableStateOf(q.stem) }
-    var options by remember { mutableStateOf(JsonCodec.decodeOptions(q.optionsJson)) }
-    var answer by remember { mutableStateOf(q.answer.orEmpty()) }
-    var analysis by remember { mutableStateOf(q.analysis.orEmpty()) }
+    var chapter by remember(q.id, q.chapter) { mutableStateOf(q.chapter.orEmpty()) }
+    var type by remember(q.id) { mutableStateOf(q.type) }
+    var subtype by remember(q.id) { mutableStateOf(q.subtype.orEmpty()) }
+    var stem by remember(q.id) { mutableStateOf(q.stem) }
+    var options by remember(q.id) { mutableStateOf(JsonCodec.decodeOptions(q.optionsJson)) }
+    var answer by remember(q.id) { mutableStateOf(q.answer.orEmpty()) }
+    var analysis by remember(q.id) { mutableStateOf(q.analysis.orEmpty()) }
     var images by remember(q.id) { mutableStateOf(JsonCodec.decodeImages(q.imagesJson)) }
     var removedFromSources by remember(q.id) { mutableStateOf<Map<Long, Set<String>>>(emptyMap()) }
     var showBankImagePicker by remember { mutableStateOf(false) }
     var imageError by remember { mutableStateOf<String?>(null) }
+    var previewImageIndex by remember(q.id) { mutableStateOf<Int?>(null) }
+    var pendingRemoveImageIndex by remember(q.id) { mutableStateOf<Int?>(null) }
+    var confirmDeleteQuestion by remember(q.id) { mutableStateOf(false) }
     val extra = shuaColors
     val context = androidx.compose.ui.platform.LocalContext.current
+
+    val resolvedImageFiles = remember(images) {
+        images.mapNotNull { fn ->
+            com.examhelper.shua.data.storage.QuestionImageStore.resolveFile(context, fn)
+        }
+    }
 
     val pickImageLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.GetContent()
@@ -1352,7 +1450,32 @@ fun QuestionEditDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(22.dp),
         containerColor = MaterialTheme.colorScheme.surface,
-        title = { Text("编辑题目", style = serifTitle(18.sp, FontWeight.Medium)) },
+        title = {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (isNew) "新增题目" else "编辑题目",
+                    style = serifTitle(18.sp, FontWeight.Medium),
+                    modifier = Modifier.weight(1f)
+                )
+                if (!isNew && onDelete != null) {
+                    TextButton(
+                        onClick = { confirmDeleteQuestion = true },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(15.dp), tint = extra.sage)
+                        Spacer(Modifier.width(3.dp))
+                        Text("删除题目", style = MaterialTheme.typography.labelMedium, color = extra.sage)
+                    }
+                } else if (isNew && onBatchInsert != null) {
+                    TextButton(
+                        onClick = onBatchInsert,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("在此批量新增", style = MaterialTheme.typography.labelMedium, color = extra.terracotta)
+                    }
+                }
+            }
+        },
         text = {
             Column(
                 Modifier
@@ -1381,61 +1504,79 @@ fun QuestionEditDialog(
                             }
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(3.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp),
                                 modifier = Modifier
-                                    .width(96.dp)
+                                    .width(104.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-                                    .padding(4.dp)
+                                    .padding(6.dp)
                             ) {
                                 coil.compose.AsyncImage(
                                     model = resolved,
-                                    contentDescription = "配图",
+                                    contentDescription = "配图（点击放大预览）",
                                     contentScale = androidx.compose.ui.layout.ContentScale.Fit,
-                                    modifier = Modifier.size(84.dp, 64.dp)
+                                    modifier = Modifier
+                                        .size(92.dp, 68.dp)
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(enabled = resolved != null) {
+                                            val resolvedIdx = resolved?.let { f ->
+                                                resolvedImageFiles.indexOfFirst { it.absolutePath == f.absolutePath }
+                                            } ?: -1
+                                            if (resolvedIdx >= 0) previewImageIndex = resolvedIdx
+                                        }
                                 )
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                Box(Modifier.fillMaxWidth().height(1.dp).background(extra.creamLine))
+                                if (images.size > 1) {
+                                    Row(
+                                        Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceEvenly,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (idx > 0) {
+                                            Text(
+                                                "←",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = extra.terracotta,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .clickable {
+                                                        val list = images.toMutableList()
+                                                        val item = list.removeAt(idx)
+                                                        list.add(idx - 1, item)
+                                                        images = list
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        if (idx < images.lastIndex) {
+                                            Text(
+                                                "→",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = extra.terracotta,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(4.dp))
+                                                    .clickable {
+                                                        val list = images.toMutableList()
+                                                        val item = list.removeAt(idx)
+                                                        list.add(idx + 1, item)
+                                                        images = list
+                                                    }
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .border(1.dp, extra.sage.copy(alpha = 0.65f), RoundedCornerShape(6.dp))
+                                        .background(extra.sage.copy(alpha = 0.08f))
+                                        .clickable { pendingRemoveImageIndex = idx }
+                                        .padding(vertical = 3.dp),
+                                    contentAlignment = Alignment.Center
                                 ) {
-                                    if (images.size > 1 && idx > 0) {
-                                        Text(
-                                            "←",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = extra.terracotta,
-                                            modifier = Modifier
-                                                .clickable {
-                                                    val list = images.toMutableList()
-                                                    val item = list.removeAt(idx)
-                                                    list.add(idx - 1, item)
-                                                    images = list
-                                                }
-                                                .padding(horizontal = 4.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                    if (images.size > 1 && idx < images.lastIndex) {
-                                        Text(
-                                            "→",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = extra.terracotta,
-                                            modifier = Modifier
-                                                .clickable {
-                                                    val list = images.toMutableList()
-                                                    val item = list.removeAt(idx)
-                                                    list.add(idx + 1, item)
-                                                    images = list
-                                                }
-                                                .padding(horizontal = 4.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                    Text(
-                                        "移除",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = extra.sage,
-                                        modifier = Modifier
-                                            .clickable { images = images.filterIndexed { i, _ -> i != idx } }
-                                            .padding(horizontal = 4.dp, vertical = 2.dp)
-                                    )
+                                    Text("移除", style = MaterialTheme.typography.labelSmall, color = extra.sage)
                                 }
                             }
                         }
@@ -1485,13 +1626,21 @@ fun QuestionEditDialog(
                     }
                 }
                 OutlinedTextField(
-                    value = chapter,
-                    onValueChange = { chapter = it },
+                    value = if (lockChapter) chapter.ifBlank { "未分章" } else chapter,
+                    onValueChange = { if (!lockChapter) chapter = it },
+                    enabled = !lockChapter,
                     label = { Text("章节") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 )
+                if (lockChapter) {
+                    Text(
+                        "将插入当前位置所属章节，不破坏原题库分章",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.outline
+                    )
+                }
                 if (options.isNotEmpty()) {
                     Text("选项", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
                     options.forEachIndexed { i, opt ->
@@ -1549,12 +1698,74 @@ fun QuestionEditDialog(
         confirmButton = {
             Button(
                 onClick = { onSave(chapter, type, subtype.ifBlank { null }, stem, options, answer, analysis, images, removedFromSources) },
+                enabled = !isNew || stem.isNotBlank(),
                 shape = RoundedCornerShape(13.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = extra.terracotta)
-            ) { Text("保存") }
+            ) { Text(if (isNew) "添加" else "保存") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )
+
+    previewImageIndex?.let { pIdx ->
+        if (resolvedImageFiles.isNotEmpty()) {
+            com.examhelper.shua.ui.components.ZoomableImageDialog(
+                files = resolvedImageFiles,
+                initialIndex = pIdx,
+                onDismiss = { previewImageIndex = null }
+            )
+        }
+    }
+
+    pendingRemoveImageIndex?.let { rmIdx ->
+        AlertDialog(
+            onDismissRequest = { pendingRemoveImageIndex = null },
+            shape = RoundedCornerShape(20.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("移除配图？", style = serifTitle(17.sp, FontWeight.Medium)) },
+            text = { Text("确认从本题移除这张配图？", style = MaterialTheme.typography.bodySmall) },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        images = images.filterIndexed { i, _ -> i != rmIdx }
+                        pendingRemoveImageIndex = null
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = extra.sage)
+                ) { Text("确认移除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingRemoveImageIndex = null }) { Text("取消") }
+            }
+        )
+    }
+
+    if (confirmDeleteQuestion) {
+        AlertDialog(
+            onDismissRequest = { confirmDeleteQuestion = false },
+            shape = RoundedCornerShape(20.dp),
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("删除题目？", style = serifTitle(17.sp, FontWeight.Medium)) },
+            text = {
+                Text(
+                    "确认删除这道题目？将同时清除该题的错题、收藏、斩题及作答记录，不可恢复。",
+                    style = MaterialTheme.typography.bodySmall
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        confirmDeleteQuestion = false
+                        onDelete?.invoke()
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = extra.sage)
+                ) { Text("确认删除") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmDeleteQuestion = false }) { Text("取消") }
+            }
+        )
+    }
 
     if (showBankImagePicker) {
         BankImagePickerDialog(

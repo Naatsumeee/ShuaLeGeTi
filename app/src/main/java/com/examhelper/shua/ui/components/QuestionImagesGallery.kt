@@ -163,7 +163,7 @@ fun QuestionImagesRow(
 }
 
 @Composable
-private fun ZoomableImageDialog(
+fun ZoomableImageDialog(
     files: List<File>,
     initialIndex: Int,
     onDismiss: () -> Unit

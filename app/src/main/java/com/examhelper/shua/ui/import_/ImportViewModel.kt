@@ -16,8 +16,11 @@ import com.examhelper.shua.ShuaApp
 import com.examhelper.shua.data.db.ImportJob
 import com.examhelper.shua.data.importjob.ImportPipelineWorker
 import com.examhelper.shua.data.ingest.DocumentQuadGeometry
+import com.examhelper.shua.data.model.BankJsonImport
 import com.examhelper.shua.data.model.JsonCodec
 import com.examhelper.shua.data.model.ParsedLine
+import com.examhelper.shua.data.model.ShuaBankFile
+import com.examhelper.shua.data.model.ShuaQuestionJson
 import com.examhelper.shua.data.model.toParsedQuestion
 import com.examhelper.shua.data.parse.ParseReport
 import com.examhelper.shua.data.parse.OptionNormalizer
@@ -66,6 +69,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val bankName: String = "",
         val targetBankId: Long? = null,
         val targetBankName: String = "",
+        val insertAt: Int? = null,
+        val insertChapter: String? = null,
+        val pastedText: String = "",
+        val pendingRawText: String? = null,
+        val selectedPreviewIndices: Set<Int> = emptySet(),
         val sourceName: String = "",
         val pendingUri: Uri? = null,
         val pendingImageBatchDir: String? = null,
@@ -94,7 +102,9 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val extractImages: Boolean = false,
         /** 分析过程日志（最新在下） */
         val log: List<String> = emptyList()
-    )
+    ) {
+        val isInsertMode: Boolean get() = targetBankId != null && insertAt != null
+    }
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state
@@ -122,11 +132,16 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 rapidOcrConcurrency = prefs.rapidOcrConcurrency,
                 providersReady = providers.any { it.enabled }
             )
-            // 自动恢复进行中的任务（切走/重开后回来自动续上）
-            jobDao.observeAll().first()
-                .filter { it.stage == "INGEST" || it.stage == "PARSE" }
-                .maxByOrNull { it.createdAt }
-                ?.let { resumeJob(it.id) }
+            // 自动恢复进行中的任务（切走/重开后回来自动续上；不恢复批量新增临时任务）
+            if (!_state.value.isInsertMode) {
+                jobDao.observeAll().first()
+                    .filter {
+                        (it.stage == "INGEST" || it.stage == "PARSE") &&
+                            !it.id.startsWith(ImportPipelineWorker.INSERT_JOB_PREFIX)
+                    }
+                    .maxByOrNull { it.createdAt }
+                    ?.let { resumeJob(it.id) }
+            }
         }
     }
 
@@ -574,6 +589,99 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    /** 从编辑页「在此批量新增」进入时，锁定目标题库、插入下标与目标章节。 */
+    fun prepareInsertTarget(bankId: Long, insertAt: Int, insertChapter: String?) {
+        val cleanChapter = insertChapter?.trim()?.takeIf { it.isNotEmpty() }
+        _state.value = UiState(
+            targetBankId = bankId,
+            insertAt = insertAt,
+            insertChapter = cleanChapter,
+            providersReady = _state.value.providersReady,
+            concurrency = _state.value.concurrency,
+            ocrEngine = _state.value.ocrEngine,
+            rapidOcrConcurrency = _state.value.rapidOcrConcurrency
+        )
+        viewModelScope.launch {
+            val bank = bankRepo.getBank(bankId) ?: return@launch
+            _state.value = _state.value.copy(
+                targetBankName = bank.name,
+                bankName = bank.name
+            )
+        }
+    }
+
+    fun updatePastedText(v: String) {
+        _state.value = _state.value.copy(pastedText = v, error = null)
+    }
+
+    fun submitPastedText() {
+        val raw = _state.value.pastedText
+        if (raw.isBlank()) {
+            _state.value = _state.value.copy(error = "请输入或粘贴题目文本 / JSON")
+            return
+        }
+        val jsonAttempt = tryParsePastedJson(raw)
+        if (jsonAttempt == null) {
+            _state.value = _state.value.copy(
+                stage = Stage.CHOOSING_PARSE,
+                pendingRawText = raw,
+                pendingUri = null,
+                pendingImageBatchDir = null,
+                pendingDraftJobId = null,
+                exportNotice = null,
+                sourceName = "粘贴文本.txt",
+                ocrFingerprint = null,
+                cachedOcrAt = null,
+                checkingOcrCache = false,
+                ocrChoiceResolved = true,
+                reuseCachedOcr = false,
+                extractImages = false,
+                error = null
+            )
+            return
+        }
+        jsonAttempt.fold(
+            onSuccess = { file ->
+                val lines = stripChaptersForBatchInsert(file.questions.mapIndexed { idx, q -> q.toParsedLine(idx) })
+                if (lines.isEmpty()) {
+                    _state.value = _state.value.copy(error = "JSON 中未包含可导入的题目")
+                } else {
+                    _state.value = _state.value.copy(
+                        stage = Stage.PREVIEW,
+                        jobId = null,
+                        job = null,
+                        preview = lines,
+                        selectedPreviewIndices = lines.indices.toSet(),
+                        pastedText = "",
+                        error = null
+                    )
+                }
+            },
+            onFailure = { e ->
+                _state.value = _state.value.copy(error = "JSON 解析失败：${e.message ?: "格式错误"}")
+            }
+        )
+    }
+
+    fun togglePreviewSelection(index: Int) {
+        val cur = _state.value.selectedPreviewIndices
+        _state.value = _state.value.copy(
+            selectedPreviewIndices = if (index in cur) cur - index else cur + index,
+            error = null
+        )
+    }
+
+    fun selectAllPreview() {
+        _state.value = _state.value.copy(
+            selectedPreviewIndices = _state.value.preview.indices.toSet(),
+            error = null
+        )
+    }
+
+    fun clearPreviewSelection() {
+        _state.value = _state.value.copy(selectedPreviewIndices = emptySet())
+    }
+
     fun updateBankName(v: String) {
         _state.value = _state.value.copy(bankName = v)
         _state.value.jobId?.let { jid ->
@@ -591,6 +699,9 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             rapidOcrConcurrency = _state.value.rapidOcrConcurrency,
             targetBankId = _state.value.targetBankId,
             targetBankName = _state.value.targetBankName,
+            insertAt = _state.value.insertAt,
+            insertChapter = _state.value.insertChapter,
+            pastedText = _state.value.pastedText,
             bankName = _state.value.targetBankName,
             exportNotice = null,
             ocrFingerprint = null,
@@ -609,14 +720,23 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     fun startPipeline(parseMode: String, ocrEngine: String = _state.value.ocrEngine) {
         val uri = _state.value.pendingUri
         val batchDir = _state.value.pendingImageBatchDir
-        if (uri == null && batchDir == null) return
+        val pendingRaw = _state.value.pendingRawText
+        if (uri == null && batchDir == null && pendingRaw == null) return
         val current = _state.value
         if (current.checkingOcrCache ||
             (current.cachedOcrAt != null && !current.ocrChoiceResolved)
         ) return
-        val jobId = _state.value.pendingDraftJobId ?: UUID.randomUUID().toString().take(18)
+        val baseId = UUID.randomUUID().toString().take(18)
+        val jobId = _state.value.pendingDraftJobId ?: if (current.isInsertMode) {
+            "${ImportPipelineWorker.INSERT_JOB_PREFIX}${baseId.take(14)}"
+        } else baseId
         val s = _state.value
         viewModelScope.launch {
+            if (pendingRaw != null) {
+                withContext(Dispatchers.IO) {
+                    AppStorage.importRawFile(getApplication(), jobId).writeText(pendingRaw)
+                }
+            }
             val provider = withContext(Dispatchers.IO) {
                 providerDao.getPrimary() ?: providerDao.observeAll().first().firstOrNull { it.enabled }
             }
@@ -657,6 +777,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 pendingUri = null,
                 pendingImageBatchDir = null,
                 pendingDraftJobId = null,
+                pendingRawText = null,
+                pastedText = "",
                 imagePages = emptyList(),
                 notice = fallbackNotice ?: _state.value.notice,
                 // 必须把实际解析用的模型写回 state：成本展示按它挑价目挡位，
@@ -709,8 +831,15 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             var lastMessage: String? = null
             jobDao.observe(jobId).collect { job ->
                 if (job == null) return@collect
-                val needRefresh = job.parsedCount != _state.value.preview.size || job.stage == "DONE"
-                val preview = if (needRefresh) readPreview(job) else _state.value.preview
+                val prevSize = _state.value.preview.size
+                val needRefresh = job.parsedCount != prevSize || job.stage == "DONE"
+                val rawPreview = if (needRefresh) readPreview(job) else _state.value.preview
+                val preview = if (_state.value.isInsertMode && needRefresh) {
+                    stripChaptersForBatchInsert(rawPreview)
+                } else rawPreview
+                val updatedSelection = if (_state.value.isInsertMode && preview.size > prevSize) {
+                    _state.value.selectedPreviewIndices + (prevSize until preview.size)
+                } else _state.value.selectedPreviewIndices
                 val newLog = if (job.message != null && job.message != lastMessage) {
                     lastMessage = job.message
                     val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
@@ -720,6 +849,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 _state.value = _state.value.copy(
                     job = job,
                     preview = preview,
+                    selectedPreviewIndices = updatedSelection,
                     parseReport = ParseReport.decode(job.parseReportJson),
                     log = newLog,
                     stage = when {
@@ -793,12 +923,20 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
 
     fun save(onDone: () -> Unit) {
         val s = _state.value
-        val job = s.job ?: return
+        val job = s.job
+        if (!s.isInsertMode && job == null) return
         if (s.stage == Stage.SAVING) return
+        val targetPreview = if (s.isInsertMode) {
+            s.preview.filterIndexed { idx, _ -> idx in s.selectedPreviewIndices }
+        } else s.preview
+        if (s.isInsertMode && targetPreview.isEmpty()) {
+            _state.value = s.copy(error = "请至少选择一道题目")
+            return
+        }
         viewModelScope.launch {
-            _state.value = s.copy(stage = Stage.SAVING)
+            _state.value = s.copy(stage = Stage.SAVING, error = null)
             runCatching {
-                val parsed = s.preview.map { line ->
+                val parsed = targetPreview.map { line ->
                     val pq = line.toParsedQuestion()
                     // 落库前再过一次选项规范化
                     val (opts, ans) = OptionNormalizer.normalize(pq.options, pq.answer)
@@ -811,22 +949,29 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     pq
                 }
                 val allImages = parsed.flatMap { it.images }.distinct()
-                if (allImages.isNotEmpty()) {
+                val stagingId = s.jobId ?: job?.id
+                if (allImages.isNotEmpty() && stagingId != null) {
                     com.examhelper.shua.data.storage.QuestionImageStore.promoteStagedImages(
                         getApplication(),
-                        com.examhelper.shua.data.storage.AppStorage.importQuestionImagesDir(getApplication(), job.id),
+                        com.examhelper.shua.data.storage.AppStorage.importQuestionImagesDir(getApplication(), stagingId),
                         allImages
                     )
                 }
-                val targetId = s.targetBankId ?: job.targetBankId
-                if (targetId != null) {
+                val targetId = s.targetBankId ?: job?.targetBankId
+                if (s.isInsertMode && targetId != null && s.insertAt != null) {
+                    bankRepo.insertQuestionsAt(targetId, s.insertAt, s.insertChapter, parsed)
+                } else if (targetId != null) {
                     bankRepo.appendQuestions(targetId, parsed)
                 } else {
-                    bankRepo.createBank(s.bankName.ifBlank { job.bankName }, job.sourceName.ifBlank { null }, parsed)
+                    bankRepo.createBank(s.bankName.ifBlank { job?.bankName ?: "导入题库" }, job?.sourceName?.ifBlank { null }, parsed)
                 }
             }.onSuccess {
-                cleanupJobFiles(job)
-                jobDao.delete(job.id)
+                if (job != null) {
+                    cleanupJobFiles(job)
+                    jobDao.delete(job.id)
+                } else {
+                    s.jobId?.let { AppStorage.deleteImportArtifacts(getApplication(), it) }
+                }
                 onDone()
             }.onFailure {
                 _state.value = _state.value.copy(stage = Stage.PREVIEW, error = "导入失败：${it.message}")
@@ -837,7 +982,21 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     /** 舍弃本次导入结果并清理任务与临时文件 */
     fun discardJob(onDone: () -> Unit) {
         val s = _state.value
-        val jid = s.jobId ?: s.job?.id ?: return
+        val jid = s.jobId ?: s.job?.id
+        if (jid == null) {
+            _state.value = UiState(
+                providersReady = s.providersReady,
+                concurrency = s.concurrency,
+                ocrEngine = s.ocrEngine,
+                rapidOcrConcurrency = s.rapidOcrConcurrency,
+                targetBankId = s.targetBankId,
+                targetBankName = s.targetBankName,
+                insertAt = s.insertAt,
+                insertChapter = s.insertChapter
+            )
+            onDone()
+            return
+        }
         ImportPipelineWorker.cancel(getApplication(), jid)
         viewModelScope.launch {
             val job = s.job ?: jobDao.getById(jid)
@@ -848,7 +1007,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 providersReady = s.providersReady,
                 concurrency = s.concurrency,
                 ocrEngine = s.ocrEngine,
-                rapidOcrConcurrency = s.rapidOcrConcurrency
+                rapidOcrConcurrency = s.rapidOcrConcurrency,
+                targetBankId = s.targetBankId,
+                targetBankName = s.targetBankName,
+                insertAt = s.insertAt,
+                insertChapter = s.insertChapter
             )
             onDone()
         }
@@ -860,8 +1023,12 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         com.examhelper.shua.data.storage.AppStorage.deleteImportArtifacts(getApplication(), job.id)
     }
 
-    /** 标准题库 JSON 或带配图 .qbk 题库包直接导入（不经后台） */
+    /** 标准题库 JSON 或带配图 .qbk 题库包直接导入（批量新增模式下进入勾选预览，不直接落库） */
     fun importBankFile(uri: Uri) {
+        val insertMode = _state.value.isInsertMode
+        val stagingJobId = if (insertMode) {
+            "${ImportPipelineWorker.INSERT_JOB_PREFIX}${UUID.randomUUID().toString().take(12)}"
+        } else null
         viewModelScope.launch(Dispatchers.IO) {
             runCatching {
                 val app = getApplication<Application>()
@@ -870,7 +1037,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 val fallbackName = queryDisplayName(uri)?.substringBeforeLast('.').orEmpty()
                 if (com.examhelper.shua.data.export.QbkArchive.isQbkZip(bytes)) {
                     val parsed = com.examhelper.shua.data.export.QbkArchive.read(bytes, fallbackName)
-                    val destDir = com.examhelper.shua.data.storage.AppStorage.questionImagesDir(app)
+                    val destDir = if (stagingJobId != null) {
+                        AppStorage.importQuestionImagesDir(app, stagingJobId)
+                    } else {
+                        AppStorage.questionImagesDir(app)
+                    }
                     val remap = hashMapOf<String, String>()
                     parsed.images.forEach { (oldName, imgBytes) ->
                         val ext = oldName.substringAfterLast('.', "jpg")
@@ -900,13 +1071,31 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }.fold(
                 onSuccess = { file ->
-                    val targetId = _state.value.targetBankId
-                    if (targetId != null) {
-                        bankRepo.appendBankFile(targetId, file)
-                        _state.value = _state.value.copy(error = "已追加 ${file.questions.size} 题")
+                    if (insertMode) {
+                        val lines = stripChaptersForBatchInsert(
+                            file.questions.mapIndexed { idx, q -> q.toParsedLine(idx) }
+                        )
+                        if (lines.isEmpty()) {
+                            _state.value = _state.value.copy(error = "文件中没有可导入的题目")
+                        } else {
+                            _state.value = _state.value.copy(
+                                stage = Stage.PREVIEW,
+                                jobId = stagingJobId,
+                                job = null,
+                                preview = lines,
+                                selectedPreviewIndices = lines.indices.toSet(),
+                                error = null
+                            )
+                        }
                     } else {
-                        bankRepo.importBankFile(file)
-                        _state.value = _state.value.copy(error = "已导入《${file.name}》${file.questions.size} 题")
+                        val targetId = _state.value.targetBankId
+                        if (targetId != null) {
+                            bankRepo.appendBankFile(targetId, file)
+                            _state.value = _state.value.copy(error = "已追加 ${file.questions.size} 题")
+                        } else {
+                            bankRepo.importBankFile(file)
+                            _state.value = _state.value.copy(error = "已导入《${file.name}》${file.questions.size} 题")
+                        }
                     }
                 },
                 onFailure = {
@@ -932,3 +1121,41 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             }
     }.getOrNull()
 }
+
+internal fun stripChaptersForBatchInsert(lines: List<ParsedLine>): List<ParsedLine> =
+    lines.map { it.copy(chapter = null) }
+
+internal fun tryParsePastedJson(raw: String): Result<ShuaBankFile>? {
+    var trimmed = raw.trim()
+    if (trimmed.startsWith("```")) {
+        val lines = trimmed.lines()
+        if (lines.size >= 2) {
+            val end = if (lines.last().trim() == "```") lines.lastIndex else lines.size
+            trimmed = lines.subList(1, end).joinToString("\n").trim()
+        }
+    }
+    if (!trimmed.startsWith("{") && !trimmed.startsWith("[")) return null
+    return runCatching {
+        try {
+            JsonCodec.json.decodeFromString<ShuaBankFile>(trimmed)
+        } catch (_: Exception) {
+            BankJsonImport.parse(trimmed, fallbackName = "批量新增")
+        }
+    }
+}
+
+private fun ShuaQuestionJson.toParsedLine(index: Int): ParsedLine = ParsedLine(
+    chunkIndex = 0,
+    indexInChunk = index,
+    chapter = null,
+    type = type,
+    subtype = subtype,
+    stem = stem,
+    sharedStem = sharedStem,
+    sharedOptions = sharedOptions,
+    options = options,
+    answer = answer,
+    analysis = analysis,
+    page = sourcePage,
+    images = images
+)

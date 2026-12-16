@@ -70,6 +70,7 @@ class ImportPipelineWorker(
         const val KEY_IMAGE_BATCH_DIR = "imageBatchDir"
         const val KEY_EXTRACT_IMAGES = "extractImages"
         const val CHANNEL_ID = "import_pipeline"
+        const val INSERT_JOB_PREFIX = "insert_"
 
         /** 预览框里保留的模型输出尾巴长度（字符） */
         private const val STREAM_TAIL_CHARS = 1200
