@@ -1,20 +1,20 @@
 ﻿{
     "schema":  1,
-    "versionName":  "1.7.0",
-    "versionCode":  1173,
-    "publishedAt":  1796973867,
+    "versionName":  "1.7.1",
+    "versionCode":  1181,
+    "publishedAt":  1797435941,
     "notes":  [
-                  "新增带图片题目全链路支持：导入可选提取配图、合并图注、多图缩放画廊、跨题移动复用配图及 PDF 配图导出",
-                  "新增 .qbk 图文题库包格式（无图 .json / 含图 .qbk），.shua 全量备份同步支持配图迁移恢复",
-                  "AI 定制出题新增最高权重「自定义出题风格」与快捷模板，并重构题量/题型网格与难度下拉排布",
-                  "RapidOCR 跨页流水线零损提速、增强离线正则解析，并升级全学科系统提示词与 Agent 自动抽图打包提示词",
-                  "优化做题页解析弹出弹簧动画以匹配底部控制区手感；重写《快速上手》配 2K 日/夜双版示意图",
-                  "修复单图双裁重复、图注偶发被裁、切题闪图与「上一题」失效、无模型 AI 解析未回退离线正则等问题"
+                  "新增：编辑页题间/章末及空题库「在此新增题目」与「在此批量新增」（支持文本/JSON 粘贴及复选框选定插入）",
+                  "新增：编辑弹窗支持删除题目、配图点击全屏预览及移除前二次确认防误触",
+                  "新增：模型配置新增「自定义请求参数」JSON 配置与一键恢复默认",
+                  "新增：知识库支持 Markdown 配图、.kbk 图文包导出/导入，大纲页支持层级编号与快速滚动条",
+                  "新增：设置页「关于」新增官网入口（https://www.naatsumeee.top）",
+                  "优化：自动兼容 Kimi 系列模型 temperature 限制并优化神经图谱手势与标签密度"
               ],
     "downloads":  [
-                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.7.0/Shualegeti-arm64-v8a-1.7.0.apk",
-                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.7.0/Shualegeti-arm64-v8a-1.7.0.apk"
+                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.7.1/Shualegeti-arm64-v8a-1.7.1.apk",
+                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.7.1/Shualegeti-arm64-v8a-1.7.1.apk"
                   ],
-    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.7.0",
-    "sha256":  "B0930A84B3EDD179EE629AC6A14016128779C71C6E6C3D18BC990A02CBD0C49D"
+    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.7.1",
+    "sha256":  "FCF3631E500B538FFF5B562BCCB127259107906D73CA8854150ECBFA6B18B985"
 }
