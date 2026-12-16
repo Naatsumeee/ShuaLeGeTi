@@ -122,11 +122,10 @@ fun EditorScreen(
     val vm: EditorViewModel = viewModel()
     val state by vm.state.collectAsState()
     val lifecycleOwner = LocalLifecycleOwner.current
-    var resumedOnce by remember { mutableStateOf(false) }
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                if (resumedOnce) vm.reload() else resumedOnce = true
+                vm.reload()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)

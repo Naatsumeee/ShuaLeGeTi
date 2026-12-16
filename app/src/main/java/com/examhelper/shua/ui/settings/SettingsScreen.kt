@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -1652,6 +1653,10 @@ private fun ProviderCard(
                             Spacer(Modifier.width(6.dp))
                             SemanticChip("OpenCode", ChipTone.Neutral)
                         }
+                        if (!provider.requestParamsJson.isNullOrBlank()) {
+                            Spacer(Modifier.width(6.dp))
+                            SemanticChip("自定义参数", ChipTone.Neutral)
+                        }
                     }
                     Spacer(Modifier.height(2.dp))
                     Text(
@@ -1711,7 +1716,10 @@ private fun ProviderEditDialog(
     var model by remember { mutableStateOf(initial.model) }
     var openCodeEnabled by remember { mutableStateOf(initial.openCodeHeaderEnabled) }
     var openCodeUa by remember { mutableStateOf(initial.openCodeUserAgent.orEmpty()) }
+    var requestParamsJson by remember(initial.id) { mutableStateOf(initial.requestParamsJson) }
+    var showParamsDialog by remember { mutableStateOf(false) }
     var showKey by remember { mutableStateOf(false) }
+    val extra = shuaColors
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1723,7 +1731,12 @@ private fun ProviderEditDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                Modifier
+                    .heightIn(max = 460.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 OutlinedTextField(
                     value = name, onValueChange = { name = it },
                     label = { Text("名称（如：吏部·DeepSeek）") }, singleLine = true,
@@ -1785,6 +1798,32 @@ private fun ProviderEditDialog(
                         shape = RoundedCornerShape(12.dp)
                     )
                 }
+                val isKimiFixed = com.examhelper.shua.data.llm.LlmClient.requiresFixedOrOmittedTemperature(model)
+                val customized = !requestParamsJson.isNullOrBlank()
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                        .clickable { showParamsDialog = true }
+                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text("自定义请求参数", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            if (isKimiFixed) "Kimi 模型默认自动省略 temperature"
+                            else "配置 JSON 请求体参数（如 temperature / top_p）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Text(
+                        if (customized) "已自定义 ›" else "默认 ›",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (customized) extra.terracotta else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         },
         confirmButton = {
@@ -1797,7 +1836,8 @@ private fun ProviderEditDialog(
                             apiKey = apiKey.trim(),
                             model = model.trim(),
                             openCodeHeaderEnabled = openCodeEnabled,
-                            openCodeUserAgent = openCodeUa.trim().takeIf { it.isNotEmpty() }
+                            openCodeUserAgent = openCodeUa.trim().takeIf { it.isNotEmpty() },
+                            requestParamsJson = requestParamsJson?.trim()?.takeIf { it.isNotEmpty() }
                         )
                     )
                 },
@@ -1805,6 +1845,98 @@ private fun ProviderEditDialog(
                     apiKey.isNotBlank() && model.isNotBlank(),
                 shape = RoundedCornerShape(12.dp)
             ) { Text("保存") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
+    )
+
+    if (showParamsDialog) {
+        RequestParamsConfigDialog(
+            model = model,
+            defaultTemperature = initial.temperature,
+            currentParamsJson = requestParamsJson,
+            onDismiss = { showParamsDialog = false },
+            onResetDefault = {
+                requestParamsJson = null
+                showParamsDialog = false
+            },
+            onApply = { updated ->
+                requestParamsJson = updated
+                showParamsDialog = false
+            }
+        )
+    }
+}
+
+@Composable
+private fun RequestParamsConfigDialog(
+    model: String,
+    defaultTemperature: Float,
+    currentParamsJson: String?,
+    onDismiss: () -> Unit,
+    onResetDefault: () -> Unit,
+    onApply: (String?) -> Unit
+) {
+    val defaultTemplate = remember(model, defaultTemperature) {
+        com.examhelper.shua.data.llm.LlmClient.defaultRequestParamsTemplate(model, defaultTemperature)
+    }
+    var draft by remember(currentParamsJson, defaultTemplate) {
+        mutableStateOf(currentParamsJson?.takeIf { it.isNotBlank() } ?: defaultTemplate)
+    }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val extra = shuaColors
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text("自定义请求参数", style = serifTitle(17.sp, FontWeight.Medium)) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    "JSON 对象格式，会合并到请求体；任意字段设为 null 表示不传该字段（如 \"temperature\": null、\"top_p\": 0.9、\"max_tokens\": 4096）。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        errorMsg = null
+                    },
+                    label = { Text("请求参数 JSON") },
+                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace
+                    ),
+                    minLines = 6,
+                    maxLines = 12,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                errorMsg?.let { err ->
+                    Text(err, style = MaterialTheme.typography.labelSmall, color = extra.sage)
+                }
+                TextButton(
+                    onClick = onResetDefault,
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Text("恢复默认", style = MaterialTheme.typography.labelMedium, color = extra.amber)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val trimmed = draft.trim()
+                    if (trimmed.isEmpty()) {
+                        onResetDefault()
+                        return@Button
+                    }
+                    com.examhelper.shua.data.llm.LlmClient.parseCustomRequestParams(trimmed).fold(
+                        onSuccess = { onApply(trimmed) },
+                        onFailure = { e -> errorMsg = "JSON 格式有误：${e.message ?: "请检查括号与引号"}" }
+                    )
+                },
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("应用") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
     )

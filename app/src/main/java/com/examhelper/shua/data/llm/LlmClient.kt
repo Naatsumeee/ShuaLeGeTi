@@ -7,6 +7,11 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.encodeToJsonElement
+import kotlinx.serialization.json.jsonObject
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Call
 import okhttp3.Callback
@@ -259,21 +264,36 @@ class LlmClient(
         reasoningEffort: ReasoningEffort? = null,
         usageContext: AiUsageContext = AiUsageContext()
     ): ChatResult = withContext(Dispatchers.IO) {
-        val result = runCatching { chatOnce(provider, messages, jsonMode, temperature, maxTokens, reasoningEffort) }
-            .recoverCatching {
-                // 两级降级，顺序不能反：
-                // 先去掉 reasoning_effort —— 不认这个字段的端点（Ollama、部分中转）
-                // 会直接 400。它是最"新"的参数，也最可能不被支持。
-                if (it is LlmException) {
-                    runCatching { chatOnce(provider, messages, jsonMode, temperature, maxTokens, null) }
-                        // 再退一步：去掉 response_format / max_tokens（老端点只认最朴素的请求）
-                        .recoverCatching {
-                            if (it is LlmException) chatOnce(provider, messages, false, temperature, null, null)
-                            else throw it
-                        }.getOrThrow()
-                } else throw it
+        var activeTemp = temperature
+        var bypassAutoTemp = false
+        val result = runCatching {
+            chatOnce(provider, messages, jsonMode, activeTemp, maxTokens, reasoningEffort, bypassAutoTemp)
+        }.recoverCatching { first ->
+            if (first !is LlmException) throw first
+            val (retryForTemp, suggestedTemp) = if (hasExplicitCustomTemperature(provider.requestParamsJson)) {
+                false to null
+            } else {
+                suggestedRetryTemperature(first.message)
             }
-            .getOrThrow()
+            if (retryForTemp) {
+                activeTemp = suggestedTemp
+                bypassAutoTemp = true
+                val tempRetry = runCatching {
+                    chatOnce(provider, messages, jsonMode, activeTemp, maxTokens, reasoningEffort, bypassAutoTemp)
+                }
+                if (tempRetry.isSuccess) return@recoverCatching tempRetry.getOrThrow()
+            }
+            // 两级降级，顺序不能反：
+            // 先去掉 reasoning_effort —— 不认这个字段的端点（Ollama、部分中转）
+            // 会直接 400。它是最"新"的参数，也最可能不被支持。
+            runCatching {
+                chatOnce(provider, messages, jsonMode, activeTemp, maxTokens, null, bypassAutoTemp)
+            }.recoverCatching {
+                if (it is LlmException) {
+                    chatOnce(provider, messages, false, activeTemp, null, null, bypassAutoTemp)
+                } else throw it
+            }.getOrThrow()
+        }.getOrThrow()
         runCatching { usageRecorder(provider, usageContext, result.usage) }
         result
     }
@@ -327,20 +347,48 @@ class LlmClient(
         // 界面上表现为「回答重复了两遍」，比直接报错更让人困惑。
         var emitted = false
         val trackDelta: (String) -> Unit = { d -> emitted = true; onDelta(d) }
+        var activeTemp = temperature
+        var bypassAutoTemp = false
         val result = runCatching {
-            streamOnce(provider, messages, jsonMode, temperature, maxTokens, reasoningEffort, onReasoning, trackDelta)
+            streamOnce(
+                provider, messages, jsonMode, activeTemp, maxTokens, reasoningEffort,
+                onReasoning, trackDelta, bypassAutoTemperature = bypassAutoTemp
+            )
         }.recoverCatching { first ->
             // 部分兼容端点不认 response_format / max_tokens / stream_options，
             // 去掉这些可选字段再试一次（仍保留 stream，流式是本次的核心诉求）。
             if (first !is LlmException || emitted) throw first
+            val (retryForTemp, suggestedTemp) = if (hasExplicitCustomTemperature(provider.requestParamsJson)) {
+                false to null
+            } else {
+                suggestedRetryTemperature(first.message)
+            }
+            if (retryForTemp) {
+                activeTemp = suggestedTemp
+                bypassAutoTemp = true
+                val tempRetry = runCatching {
+                    streamOnce(
+                        provider, messages, jsonMode, activeTemp, maxTokens, reasoningEffort,
+                        onReasoning, trackDelta, bypassAutoTemperature = bypassAutoTemp
+                    )
+                }
+                if (tempRetry.isSuccess) return@recoverCatching tempRetry.getOrThrow()
+                if (emitted) throw first
+            }
             // 第一级：只去掉 reasoning_effort（新参数，最可能不被支持）
             val second = runCatching {
-                streamOnce(provider, messages, jsonMode, temperature, maxTokens, null, onReasoning, trackDelta)
+                streamOnce(
+                    provider, messages, jsonMode, activeTemp, maxTokens, null,
+                    onReasoning, trackDelta, bypassAutoTemperature = bypassAutoTemp
+                )
             }
             if (second.isSuccess) return@recoverCatching second.getOrThrow()
             // 第二级：连 response_format / max_tokens / stream_options 一起去掉
             if (emitted) throw first
-            streamOnce(provider, messages, false, temperature, null, null, onReasoning, trackDelta, includeStreamOptions = false)
+            streamOnce(
+                provider, messages, false, activeTemp, null, null,
+                onReasoning, trackDelta, includeStreamOptions = false, bypassAutoTemperature = bypassAutoTemp
+            )
         }.getOrThrow()
         runCatching { usageRecorder(provider, usageContext, result.usage) }
         result
@@ -355,18 +403,25 @@ class LlmClient(
         reasoningEffort: ReasoningEffort?,
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
-        includeStreamOptions: Boolean = true
+        includeStreamOptions: Boolean = true,
+        bypassAutoTemperature: Boolean = false
     ): ChatResult {
+        val effectiveTemp = if (bypassAutoTemperature) {
+            temperature
+        } else {
+            resolveEffectiveTemperature(provider.model, temperature)
+        }
         val body = ChatCompletionRequest(
             model = provider.model,
             messages = messages,
-            temperature = temperature,
+            temperature = effectiveTemp,
             responseFormat = if (jsonMode) ChatCompletionRequest.ResponseFormat() else null,
             maxTokens = maxTokens,
             reasoningEffort = reasoningEffort?.apiValue,
             stream = true,
             streamOptions = if (includeStreamOptions) StreamOptions(includeUsage = true) else null
         )
+        val payload = buildRequestPayload(json, body, provider.requestParamsJson)
         val url = provider.baseUrl.trimEnd('/') + "/chat/completions"
         val request = Request.Builder()
             .url(url)
@@ -374,7 +429,7 @@ class LlmClient(
             .header("Content-Type", "application/json")
             .header("Accept", "text/event-stream")
             .applyProviderHeaders(provider, openCodeSessionId)
-            .post(json.encodeToString(body).toRequestBody(jsonMediaType))
+            .post(payload.toRequestBody(jsonMediaType))
             .build()
 
         return executeCancellable(request) { resp ->
@@ -460,23 +515,30 @@ class LlmClient(
         jsonMode: Boolean,
         temperature: Double?,
         maxTokens: Int?,
-        reasoningEffort: ReasoningEffort? = null
+        reasoningEffort: ReasoningEffort? = null,
+        bypassAutoTemperature: Boolean = false
     ): ChatResult {
+        val effectiveTemp = if (bypassAutoTemperature) {
+            temperature
+        } else {
+            resolveEffectiveTemperature(provider.model, temperature)
+        }
         val body = ChatCompletionRequest(
             model = provider.model,
             messages = messages,
-            temperature = temperature,
+            temperature = effectiveTemp,
             responseFormat = if (jsonMode) ChatCompletionRequest.ResponseFormat() else null,
             maxTokens = maxTokens,
             reasoningEffort = reasoningEffort?.apiValue
         )
+        val payload = buildRequestPayload(json, body, provider.requestParamsJson)
         val url = provider.baseUrl.trimEnd('/') + "/chat/completions"
         val request = Request.Builder()
             .url(url)
             .header("Authorization", "Bearer ${provider.apiKey}")
             .header("Content-Type", "application/json")
             .applyProviderHeaders(provider, openCodeSessionId)
-            .post(json.encodeToString(body).toRequestBody(jsonMediaType))
+            .post(payload.toRequestBody(jsonMediaType))
             .build()
 
         return executeCancellable(request) { resp ->
@@ -544,6 +606,68 @@ class LlmClient(
 
     companion object {
         const val DEFAULT_OPENCODE_USER_AGENT = "opencode/1.0.0"
+        private val KIMI_FIXED_TEMP_REGEX = Regex("""(?:^|[-_])kimi[-_]?k\d""")
+        private val prettyJson = Json { prettyPrint = true; isLenient = true }
+
+        internal fun requiresFixedOrOmittedTemperature(model: String): Boolean {
+            val normalized = model.trim().lowercase().substringAfterLast('/')
+            return KIMI_FIXED_TEMP_REGEX.containsMatchIn(normalized)
+        }
+
+        internal fun resolveEffectiveTemperature(model: String, requestedTemperature: Double?): Double? =
+            if (requiresFixedOrOmittedTemperature(model)) null else requestedTemperature
+
+        internal fun suggestedRetryTemperature(errorMessage: String?): Pair<Boolean, Double?> {
+            val msg = errorMessage?.lowercase() ?: return false to null
+            if (!msg.contains("temperature")) return false to null
+            return when {
+                msg.contains("only 1 is allowed") || msg.contains("must be 1") -> true to 1.0
+                msg.contains("invalid temperature") ||
+                    msg.contains("unsupported") ||
+                    msg.contains("not supported") -> true to null
+                else -> false to null
+            }
+        }
+
+        internal fun parseCustomRequestParams(raw: String?): Result<JsonObject?> {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return Result.success(null)
+            return runCatching {
+                val elem = prettyJson.parseToJsonElement(trimmed)
+                elem as? JsonObject ?: throw IllegalArgumentException("自定义参数必须是 JSON 对象（{...}）")
+            }
+        }
+
+        private fun hasExplicitCustomTemperature(raw: String?): Boolean =
+            parseCustomRequestParams(raw).getOrNull()?.containsKey("temperature") == true
+
+        fun defaultRequestParamsTemplate(model: String, temperature: Float = 0.2f): String =
+            if (requiresFixedOrOmittedTemperature(model)) {
+                "{\n  \"temperature\": null\n}"
+            } else {
+                val formatted = temperature.toDouble().let {
+                    if (it % 1.0 == 0.0) it.toInt().toString() else it.toString()
+                }
+                "{\n  \"temperature\": $formatted\n}"
+            }
+
+        internal fun buildRequestPayload(
+            json: Json,
+            base: ChatCompletionRequest,
+            customParamsJson: String?
+        ): String {
+            val baseObj = json.encodeToJsonElement(base).jsonObject
+            val merged = linkedMapOf<String, JsonElement>()
+            baseObj.forEach { (k, v) ->
+                if (v !is JsonNull) merged[k] = v
+            }
+            val custom = parseCustomRequestParams(customParamsJson).getOrNull()
+            custom?.forEach { (k, v) ->
+                if (k == "messages") return@forEach
+                if (v is JsonNull) merged.remove(k) else merged[k] = v
+            }
+            return json.encodeToString(JsonObject.serializer(), JsonObject(merged))
+        }
 
         internal fun Request.Builder.applyProviderHeaders(
             provider: LlmProvider,

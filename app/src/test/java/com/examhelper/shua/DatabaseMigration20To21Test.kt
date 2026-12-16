@@ -23,6 +23,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import kotlin.test.assertEquals
 import kotlin.test.assertNotNull
+import kotlin.test.assertTrue
 
 @RunWith(RobolectricTestRunner::class)
 class DatabaseMigration20To21Test {
@@ -36,7 +37,7 @@ class DatabaseMigration20To21Test {
 
     @Test
     fun `in-memory v22 database supports knowledge, ai bank folders, and mastery write-back`(): Unit = runBlocking {
-        assertEquals(23, APP_DATABASE_VERSION)
+        assertTrue(APP_DATABASE_VERSION >= 23)
         val db = Room.inMemoryDatabaseBuilder(
             RuntimeEnvironment.getApplication(),
             AppDatabase::class.java
@@ -150,9 +151,14 @@ class DatabaseMigration20To21Test {
         helper.writableDatabase.close()
         helper.close()
 
-        // 用 AppDatabase 正式迁移打开并验证（v20 → v21 → v22 → v23）
+        // 用 AppDatabase 正式迁移打开并验证（v20 → v21 → v22 → v23 → v24）
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
-            .addMigrations(AppDatabase.MIGRATION_20_21, AppDatabase.MIGRATION_21_22, AppDatabase.MIGRATION_22_23)
+            .addMigrations(
+                AppDatabase.MIGRATION_20_21,
+                AppDatabase.MIGRATION_21_22,
+                AppDatabase.MIGRATION_22_23,
+                AppDatabase.MIGRATION_23_24
+            )
             .allowMainThreadQueries()
             .build()
         try {

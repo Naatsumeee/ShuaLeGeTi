@@ -239,6 +239,7 @@ data class LlmProvider(
     val temperature: Float = 0.2f,
     val openCodeHeaderEnabled: Boolean = false,
     val openCodeUserAgent: String? = null,
+    val requestParamsJson: String? = null,
     val createdAt: Long = System.currentTimeMillis()
 )
 

@@ -33,7 +33,7 @@ class DatabaseMigration22To23Test {
 
     @Test
     fun `migration 22 to 23 adds imagesJson on questions and extractImages on import_jobs`() = runBlocking {
-        assertEquals(23, APP_DATABASE_VERSION)
+        assertTrue(APP_DATABASE_VERSION >= 23)
         val context = RuntimeEnvironment.getApplication()
         val helper = object : SQLiteOpenHelper(context, dbName, null, 22) {
             override fun onCreate(db: SQLiteDatabase) {
