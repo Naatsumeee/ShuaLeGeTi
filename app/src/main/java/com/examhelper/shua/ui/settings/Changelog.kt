@@ -20,9 +20,24 @@ data class NoteItem(val kind: Kind, val text: String) {
 
 val RELEASE_NOTES: List<ReleaseNote> = listOf(
     ReleaseNote(
+        version = "1.7.1",
+        date = "2026-12-16",
+        current = true,
+        items = listOf(
+            NoteItem(NoteItem.Kind.NEW, "维护题库「编辑题目 / 章节划分」页新增题间、章末及空题库「在此新增题目」入口：支持手动录入新题（自动归属当前章节、不破坏原分章），弹窗右上角提供「在此批量新增」"),
+            NoteItem(NoteItem.Kind.NEW, "「批量新增」支持从文件（PDF / docx / Markdown / 图片）、拍照/多图扫描、.json / .qbk 及「粘贴题目文本 / JSON」导入，自动清除原分章并以复选框列表勾选需要插入的题目，精准插入目标位置"),
+            NoteItem(NoteItem.Kind.NEW, "编辑题目弹窗右上角新增「删除题目」（二次确认并连带清理错题、收藏、斩题及作答记录），配图支持点击全屏缩放预览，移除按钮加独立边框并增加移除前确认提示"),
+            NoteItem(NoteItem.Kind.NEW, "模型配置弹窗新增「自定义请求参数」JSON 配置入口（可自由覆盖或设 null 剔除任意请求体字段，支持一键恢复默认）"),
+            NoteItem(NoteItem.Kind.NEW, "知识库支持 Markdown 配图渲染与 .kbk 图文知识库包导出/导入（无损迁移正文树、连线与图片资产）；大纲页新增层级编号与右侧快速滚动条（拖动浮显当前章节进度）"),
+            NoteItem(NoteItem.Kind.NEW, "设置页「关于」新增官网入口（https://www.naatsumeee.top，点击跳转）"),
+            NoteItem(NoteItem.Kind.IMPROVE, "兼容 Kimi 系列模型（如 kimi-k3.1-pro、kimi-k3、kimi-k2.5 等）：默认自动省略 temperature，并在遇到温度限制报错时自动适配重试，避免 HTTP 400"),
+            NoteItem(NoteItem.Kind.IMPROVE, "优化知识库神经图谱缩放拖动手势与节点标签密度排布")
+        )
+    ),
+    ReleaseNote(
         version = "1.7.0",
         date = "2026-12-11",
-        current = true,
+        current = false,
         items = listOf(
             NoteItem(NoteItem.Kind.NEW, "新增带图片题目全链路支持：导入页可选「同时提取配图」，支持 Word 原图抽取、PDF/扫描件版面裁切并自动合并图注、题干多图缩放画廊、编辑题目跨题复用/移动配图，以及错题本/题库 PDF 渲染插图"),
             NoteItem(NoteItem.Kind.NEW, "新增 .qbk 图文题库包格式（无配图导 .json，含配图自动打包 .qbk），.shua 全量备份同步支持配图迁移与恢复"),

@@ -92,6 +92,7 @@ import kotlinx.coroutines.flow.first
 
 private const val AUTHOR = "@Natsume"
 private const val CONTACT_EMAIL = "xu.tianhao@outlook.com"
+private const val WEBSITE_URL = "https://www.naatsumeee.top"
 private const val PROJECT_URL = "https://github.com/Naatsumeee/ShuaLeGeTi"
 internal val ABOUT_ICON_RES = R.drawable.ic_launcher_foreground
 internal val SPONSOR_WECHAT_RES = R.drawable.sponsor_wechat
@@ -1197,6 +1198,7 @@ private fun AboutCard(
 
             AboutLine("作者", AUTHOR, onClick = null)
             AboutLine("反馈邮箱", CONTACT_EMAIL, onClick = { onOpen("mailto:$CONTACT_EMAIL") })
+            AboutLine("官网", WEBSITE_URL, onClick = { onOpen(WEBSITE_URL) })
             AboutLine("项目地址", PROJECT_URL, onClick = { onOpen(PROJECT_URL) })
             AboutLine("版本", "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", onClick = null)
             AboutLine(
