@@ -1,7 +1,11 @@
 package com.examhelper.shua
 
+import com.examhelper.shua.data.db.Question
+import com.examhelper.shua.data.db.QuestionType
 import com.examhelper.shua.data.model.ParsedLine
 import com.examhelper.shua.data.repo.computeInsertedOrder
+import com.examhelper.shua.ui.editor.buildChapterBlocks
+import com.examhelper.shua.ui.editor.buildQuestionToListIndex
 import com.examhelper.shua.ui.import_.stripChaptersForBatchInsert
 import com.examhelper.shua.ui.import_.tryParsePastedJson
 import org.junit.Assert.assertEquals
@@ -61,5 +65,20 @@ class EditorInsertAndBatchTest {
         val invalidJson = tryParsePastedJson("{bad json")
         assertNotNull(invalidJson)
         assertTrue(invalidJson!!.isFailure)
+    }
+
+    @Test
+    fun `buildQuestionToListIndex matches activeBlocks size even after insertions`() {
+        assertEquals(0, buildQuestionToListIndex(emptyList()).size)
+        val qs = listOf(
+            Question(id = 1, bankId = 1, orderInBank = 0, chapter = "第一章", type = QuestionType.SINGLE, stem = "1"),
+            Question(id = 2, bankId = 1, orderInBank = 1, chapter = "第一章", type = QuestionType.SINGLE, stem = "2"),
+            Question(id = 3, bankId = 1, orderInBank = 2, chapter = "第二章", type = QuestionType.SINGLE, stem = "3")
+        )
+        val blocks = buildChapterBlocks(qs)
+        val indices = buildQuestionToListIndex(blocks)
+        assertEquals(3, indices.size)
+        // item 0=overview, 1=label, 2=block0 header, 3=q0, 4=q1, 5=block1 header, 6=q2
+        assertEquals(listOf(3, 4, 6), indices.toList())
     }
 }

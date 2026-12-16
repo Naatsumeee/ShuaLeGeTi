@@ -73,6 +73,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -170,6 +171,7 @@ fun EditorScreen(
         }
 
         val listState = rememberLazyListState()
+        val latestQuestions by rememberUpdatedState(state.questions)
         var orderedQuestions by remember { mutableStateOf(state.questions) }
         var draggingQuestionId by remember { mutableStateOf<Long?>(null) }
         var dragStartOffset by remember { mutableFloatStateOf(0f) }
@@ -192,16 +194,8 @@ fun EditorScreen(
             }
             map
         }
-        val questionToListIndex = remember(activeBlocks, orderedQuestions.size) {
-            val arr = IntArray(orderedQuestions.size)
-            var itemIdx = 2
-            activeBlocks.forEach { block ->
-                itemIdx += 1 // 跳过 ChapterBlockHeader
-                block.questions.indices.forEach { local ->
-                    arr[block.startIndex + local] = itemIdx++
-                }
-            }
-            arr
+        val questionToListIndex = remember(activeBlocks) {
+            buildQuestionToListIndex(activeBlocks)
         }
 
         Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -215,6 +209,7 @@ fun EditorScreen(
                         } ?: return@detectDragGesturesAfterLongPress
                         val qId = (hit.key as String).removePrefix("q_").toLongOrNull() ?: return@detectDragGesturesAfterLongPress
                         layoutInfoAtLastSwap = null
+                        orderedQuestions = latestQuestions
                         draggingQuestionId = qId
                         suppressClickFor = qId
                         dragStartOffset = hit.offset.toFloat()
@@ -279,7 +274,7 @@ fun EditorScreen(
                         layoutInfoAtLastSwap = null
                         dragTotalY = 0f
                         draggingQuestionId = null
-                        orderedQuestions = state.questions
+                        orderedQuestions = latestQuestions
                         if (dragId != null) {
                             scope.launch {
                                 kotlinx.coroutines.delay(120)
@@ -1858,6 +1853,21 @@ private fun BankImagePickerDialog(
             TextButton(onClick = onDismiss) { Text("完成") }
         }
     )
+}
+
+internal fun buildQuestionToListIndex(blocks: List<ChapterBlock>): IntArray {
+    val total = blocks.maxOfOrNull { it.startIndex + it.questions.size } ?: 0
+    val arr = IntArray(total)
+    var itemIdx = 2
+    blocks.forEach { block ->
+        itemIdx += 1 // 跳过 ChapterBlockHeader
+        block.questions.indices.forEach { local ->
+            val pos = block.startIndex + local
+            if (pos in arr.indices) arr[pos] = itemIdx
+            itemIdx++
+        }
+    }
+    return arr
 }
 
 /** 真正的流式折行：小屏放不下就换行，绝不把文字压成竖排或被右缘裁切 */
