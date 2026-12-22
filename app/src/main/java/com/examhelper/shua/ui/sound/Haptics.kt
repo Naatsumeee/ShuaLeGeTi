@@ -21,16 +21,26 @@ import com.examhelper.shua.ShuaApp
 object Haptics {
 
     enum class Beat(val ms: Long) {
-        TAP(5L),     // 选项点击 / 取消选择
-        TICK(6L),    // 切题 / 滑块刻度 / 热力图滑动
-        OK(8L),      // 答对
-        NG(11L),     // 答错
-        LONG(8L),    // 长按触发
-        DONE(9L)     // 完成本轮 / 返回 / 重刷
+        TAP(5L),      // 选项点击 / 取消选择
+        TICK(6L),     // 切题 / 滑块刻度 / 热力图滑动
+        SETTLE(4L),   // 过渡动画收尾轻震（防连震节流）
+        OK(8L),       // 答对
+        NG(11L),      // 答错
+        LONG(8L),     // 长按触发
+        DONE(9L),     // 完成本轮 / 返回 / 重刷
+        STREAK_3(8L), // 连对 3 题轻彩花激励
+        STREAK_5(10L) // 连对 5+ 题递增彩花激励
     }
 
+    internal const val SETTLE_DEBOUNCE_MS = 160L
     private const val IDLE_WAKE_THRESHOLD_MS = 2_500L
     private val mainHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var lastSettleAt: Long = 0L
+
+    internal fun shouldEmitSettle(nowMs: Long, lastMs: Long, debounceMs: Long = SETTLE_DEBOUNCE_MS): Boolean =
+        lastMs == 0L || (nowMs - lastMs) >= debounceMs
 
     @Volatile
     private var enabled: Boolean = true
@@ -62,10 +72,18 @@ object Haptics {
 
     fun tap() = play(Beat.TAP)
     fun tick() = play(Beat.TICK)
+    fun settle() {
+        if (!enabled) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (!shouldEmitSettle(now, lastSettleAt)) return
+        lastSettleAt = now
+        play(Beat.SETTLE)
+    }
     fun ok() = play(Beat.OK)
     fun ng() = play(Beat.NG)
     fun longPress() = play(Beat.LONG)
     fun done() = play(Beat.DONE)
+    fun streak(milestone: Int) = play(if (milestone >= 5) Beat.STREAK_5 else Beat.STREAK_3)
     fun click() = play(Beat.TAP)
     fun preview() = play(Beat.TICK)
 
@@ -117,13 +135,36 @@ object Haptics {
     private fun playPredefined(vibrator: Vibrator, beat: Beat) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
         // 小米 HyperOS 等 HAL 实测：HEAVY_CLICK(57ms) 最轻短、CLICK(78ms) 适中、TICK(90ms) 最重，
-        // 按 1..5 档由弱到强正序映射：1-2 轻、3-4 适中、5 强。
-        val baseId = when {
-            strength <= 2 -> VibrationEffect.EFFECT_HEAVY_CLICK
-            strength <= 4 -> VibrationEffect.EFFECT_CLICK
-            else -> VibrationEffect.EFFECT_TICK
+        // 按 beat + 强度差异化触感，连对 3/5 叠加递增轻快节拍。
+        when (beat) {
+            Beat.SETTLE -> {
+                vibrateEffect(vibrator, VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
+            }
+            Beat.STREAK_3 -> {
+                vibrateEffect(vibrator, VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
+                mainHandler.postDelayed({
+                    runCatching { vibrateEffect(vibrator, VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)) }
+                }, 75L)
+            }
+            Beat.STREAK_5 -> {
+                vibrateEffect(vibrator, VibrationEffect.createPredefined(VibrationEffect.EFFECT_HEAVY_CLICK))
+                mainHandler.postDelayed({
+                    runCatching { vibrateEffect(vibrator, VibrationEffect.createPredefined(VibrationEffect.EFFECT_CLICK)) }
+                }, 65L)
+                mainHandler.postDelayed({
+                    runCatching { vibrateEffect(vibrator, VibrationEffect.createPredefined(VibrationEffect.EFFECT_TICK)) }
+                }, 145L)
+            }
+            else -> {
+                val baseId = when {
+                    beat == Beat.NG -> if (strength <= 3) VibrationEffect.EFFECT_CLICK else VibrationEffect.EFFECT_TICK
+                    strength <= 2 -> VibrationEffect.EFFECT_HEAVY_CLICK
+                    strength <= 4 -> VibrationEffect.EFFECT_CLICK
+                    else -> VibrationEffect.EFFECT_TICK
+                }
+                vibrateEffect(vibrator, VibrationEffect.createPredefined(baseId))
+            }
         }
-        vibrateEffect(vibrator, VibrationEffect.createPredefined(baseId))
     }
 
     private fun composePrimitiveEffect(vibrator: Vibrator, beat: Beat): VibrationEffect? {
@@ -138,6 +179,9 @@ object Haptics {
 
         val comp = VibrationEffect.startComposition()
         when (beat) {
+            Beat.SETTLE -> {
+                comp.addPrimitive(tickPrim, (scale * 0.55f).coerceAtLeast(0.16f))
+            }
             Beat.TICK -> {
                 val p = if (duration >= 4) clickPrim else tickPrim
                 comp.addPrimitive(p, scale)
@@ -152,6 +196,15 @@ object Haptics {
             Beat.OK, Beat.DONE -> {
                 comp.addPrimitive(tickPrim, (scale * 0.8f).coerceAtLeast(0.25f))
                 comp.addPrimitive(clickPrim, scale, 60)
+            }
+            Beat.STREAK_3 -> {
+                comp.addPrimitive(tickPrim, (scale * 0.72f).coerceAtLeast(0.22f))
+                comp.addPrimitive(clickPrim, (scale * 0.92f).coerceAtLeast(0.32f), 55)
+            }
+            Beat.STREAK_5 -> {
+                comp.addPrimitive(tickPrim, (scale * 0.72f).coerceAtLeast(0.22f))
+                comp.addPrimitive(clickPrim, (scale * 0.92f).coerceAtLeast(0.32f), 50)
+                comp.addPrimitive(clickPrim, (scale * 1.12f).coerceAtMost(1f), 55)
             }
             Beat.NG -> {
                 val supportsThud = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&

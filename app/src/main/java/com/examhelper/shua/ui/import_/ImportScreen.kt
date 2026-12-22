@@ -755,6 +755,38 @@ fun ImportScreen(
                             job?.message?.let {
                                 Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
+                            if (state.batchJobs.size > 1) {
+                                val doneCnt = state.batchJobs.count { it.stage == "DONE" || it.stage == "FAILED" || it.stage == "CANCELED" }
+                                Text(
+                                    "批量队列：已完成 $doneCnt/${state.batchJobs.size} 个文件（全部完成后统一确认导入）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = extra.terracottaDeep
+                                )
+                                state.batchJobs.forEach { bj ->
+                                    val statusLabel = when (bj.stage) {
+                                        "DONE" -> "已完成 · ${bj.parsedCount} 题"
+                                        "FAILED" -> "失败"
+                                        "CANCELED" -> "已取消"
+                                        "PARSE" -> "解析中"
+                                        else -> if (bj.id == job?.id) "识别中" else "排队中"
+                                    }
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            bj.sourceName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            statusLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (bj.stage == "FAILED") extra.sage else extra.terracottaDeep
+                                        )
+                                    }
+                                }
+                            }
                             if (job != null && job.totalUnits > 0) {
                                 val total = job.totalUnits
                                 val done = job.doneUnits
@@ -983,6 +1015,7 @@ fun ImportScreen(
                             Text(
                                 when {
                                     state.isInsertMode -> "插入已选 ${state.selectedPreviewIndices.size} 题"
+                                    state.batchJobs.size > 1 -> "确认全部导入（共 ${state.preview.size} 题）"
                                     state.targetBankId != null -> "追加 ${state.preview.size} 题"
                                     else -> "确认导入 ${state.preview.size} 题"
                                 },

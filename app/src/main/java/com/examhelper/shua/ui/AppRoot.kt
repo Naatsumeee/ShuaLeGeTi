@@ -210,8 +210,10 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
         val currentRoute = backStackEntry?.destination?.route
         val showBottomBar = currentRoute in activeRoutes
         val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+        val overlayHost = remember { RootOverlayHost() }
 
-        Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+        CompositionLocalProvider(LocalRootOverlayHost provides overlayHost) {
+            Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
                 // 顶部氛围晕染：平淡/极简风格 topGlowAlpha == 0 时跳过
                 if (shuaColors.topGlowAlpha > 0f) {
                     Box(
@@ -637,9 +639,18 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                     }
                 }
             }
+            overlayHost.content.value?.invoke()
+        }
         }
     }
 }
+
+/** 顶层窗口内覆盖层宿主：让 AskAiSheetHost 运行在 MainActivity 主窗口内以可靠接收 WindowInsets.ime */
+internal class RootOverlayHost {
+    val content = androidx.compose.runtime.mutableStateOf<(@Composable () -> Unit)?>(null)
+}
+
+internal val LocalRootOverlayHost = androidx.compose.runtime.staticCompositionLocalOf<RootOverlayHost?> { null }
 
 private fun tabIndex(route: String, activeRoutes: List<String>): Int =
     activeRoutes.indexOf(route).coerceAtLeast(0)

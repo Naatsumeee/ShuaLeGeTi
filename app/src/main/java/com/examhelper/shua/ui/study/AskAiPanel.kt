@@ -2,9 +2,7 @@
 
 package com.examhelper.shua.ui.study
 
-import android.graphics.Color as AndroidColor
-import android.graphics.drawable.ColorDrawable
-import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
@@ -55,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -62,6 +61,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -70,19 +70,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
-import androidx.compose.ui.window.DialogWindowProvider
-import androidx.core.view.WindowCompat
 import com.examhelper.shua.data.model.ChatTurn
+import com.examhelper.shua.ui.LocalRootOverlayHost
 import com.examhelper.shua.ui.theme.Markdown
 import com.examhelper.shua.ui.theme.Latex
 import com.examhelper.shua.ui.theme.monoStyle
@@ -199,6 +194,38 @@ fun AskAiSheetHost(
     onClear: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val overlayHost = LocalRootOverlayHost.current
+    val curState by rememberUpdatedState(state)
+    val curOnAsk by rememberUpdatedState(onAsk)
+    val curOnClear by rememberUpdatedState(onClear)
+    val curOnDismiss by rememberUpdatedState(onDismiss)
+
+    val overlayContent: @Composable () -> Unit = {
+        AskAiSheetContent(
+            state = curState,
+            onAsk = curOnAsk,
+            onClear = curOnClear,
+            onDismiss = curOnDismiss
+        )
+    }
+
+    if (overlayHost != null) {
+        SideEffect { overlayHost.content.value = overlayContent }
+        DisposableEffect(overlayHost) {
+            onDispose { overlayHost.content.value = null }
+        }
+    } else {
+        overlayContent()
+    }
+}
+
+@Composable
+private fun AskAiSheetContent(
+    state: AskAiState,
+    onAsk: (String) -> Unit,
+    onClear: () -> Unit,
+    onDismiss: () -> Unit
+) {
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val heightFraction = remember { Animatable(0f) }
@@ -210,6 +237,7 @@ fun AskAiSheetHost(
 
     LaunchedEffect(Unit) {
         heightFraction.animateTo(AskAiSheetPhysics.DEFAULT_FRACTION, snapSpec)
+        Haptics.settle()
     }
 
     fun animateDismiss() {
@@ -230,103 +258,93 @@ fun AskAiSheetHost(
         val target = if (heightFraction.value > 0.90f) AskAiSheetPhysics.DEFAULT_FRACTION else 1f
         scope.launch {
             heightFraction.animateTo(target, snapSpec)
+            Haptics.settle()
         }
     }
 
-    Dialog(
-        onDismissRequest = ::animateDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+    BackHandler(onBack = ::animateDismiss)
+
+    val imeBottomPx = WindowInsets.ime.getBottom(density)
+    val imeOpen = imeBottomPx > 0
+    val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
     ) {
-        val view = LocalView.current
-        SideEffect {
-            val window = (view.parent as? DialogWindowProvider)?.window ?: return@SideEffect
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
-            window.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
-            window.setDimAmount(0f)
-        }
+        val availH = maxHeight
+        val availHPx = with(density) { availH.toPx().coerceAtLeast(1f) }
+        val frac = heightFraction.value.coerceIn(0f, 1f)
 
-        val imeBottomPx = WindowInsets.ime.getBottom(density)
-        val imeOpen = imeBottomPx > 0
-        val statusTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
-        val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-
-        BoxWithConstraints(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .imePadding()
+                .background(Color.Black.copy(alpha = 0.42f * frac))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = ::animateDismiss
+                )
+        )
+
+        val sheetHeight = if (imeOpen && !closing) {
+            maxOf(availH * frac, minOf(availH, 320.dp)).coerceAtMost(availH)
+        } else {
+            (availH * frac).coerceAtMost(availH)
+        }
+        val fullProgress = ((frac - 0.85f) / 0.15f).coerceIn(0f, 1f)
+        val cornerRadius = (24f * (1f - fullProgress)).dp
+        val topSafe = statusTop * ((frac - 0.82f) / 0.18f).coerceIn(0f, 1f)
+        val bottomInset = if (imeOpen) 6.dp else maxOf(navBottom, 10.dp)
+
+        val dragState = rememberDraggableState { deltaY ->
+            val next = (heightFraction.value - deltaY / availHPx).coerceIn(0.05f, 1f)
+            scope.launch { heightFraction.snapTo(next) }
+        }
+
+        Surface(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(sheetHeight),
+            shape = RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius),
+            color = MaterialTheme.colorScheme.surface,
+            shadowElevation = 12.dp
         ) {
-            val availH = maxHeight
-            val availHPx = with(density) { availH.toPx().coerceAtLeast(1f) }
-            val frac = heightFraction.value.coerceIn(0f, 1f)
-
-            // 遮罩随抽屉高度连续联动
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.42f * frac))
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = ::animateDismiss
-                    )
-            )
-
-            // 键盘弹出时保证至少 340dp（或可用高度），避免小抽屉被键盘压瘪
-            val sheetHeight = if (imeOpen && !closing) {
-                maxOf(availH * frac, minOf(availH, 340.dp)).coerceAtMost(availH)
-            } else {
-                (availH * frac).coerceAtMost(availH)
-            }
-            val fullProgress = ((frac - 0.85f) / 0.15f).coerceIn(0f, 1f)
-            val cornerRadius = (24f * (1f - fullProgress)).dp
-            val topSafe = statusTop * ((frac - 0.82f) / 0.18f).coerceIn(0f, 1f)
-            val bottomInset = if (imeOpen) 6.dp else maxOf(navBottom, 10.dp)
-
-            val dragState = rememberDraggableState { deltaY ->
-                val next = (heightFraction.value - deltaY / availHPx).coerceIn(0.05f, 1f)
-                scope.launch { heightFraction.snapTo(next) }
-            }
-
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .height(sheetHeight),
-                shape = RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius),
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 12.dp
-            ) {
-                AskAiPanel(
-                    state = state,
-                    onAsk = onAsk,
-                    onClear = onClear,
-                    onDismiss = ::animateDismiss,
-                    isFullscreen = frac > 0.90f,
-                    onToggleFullscreen = ::toggleFullscreen,
-                    bottomInset = bottomInset,
-                    headerModifier = Modifier
-                        .padding(top = topSafe)
-                        .draggable(
-                            orientation = Orientation.Vertical,
-                            state = dragState,
-                            onDragStopped = { velocity ->
-                                when (val target = AskAiSheetPhysics.resolveTarget(heightFraction.value, velocity)) {
-                                    AskAiSheetPhysics.SheetSnapTarget.Dismiss -> animateDismiss()
-                                    AskAiSheetPhysics.SheetSnapTarget.Fullscreen -> {
-                                        scope.launch { heightFraction.animateTo(1f, snapSpec) }
+            AskAiPanel(
+                state = state,
+                onAsk = onAsk,
+                onClear = onClear,
+                onDismiss = ::animateDismiss,
+                isFullscreen = frac > 0.90f,
+                onToggleFullscreen = ::toggleFullscreen,
+                bottomInset = bottomInset,
+                headerModifier = Modifier
+                    .padding(top = topSafe)
+                    .draggable(
+                        orientation = Orientation.Vertical,
+                        state = dragState,
+                        onDragStopped = { velocity ->
+                            when (val target = AskAiSheetPhysics.resolveTarget(heightFraction.value, velocity)) {
+                                AskAiSheetPhysics.SheetSnapTarget.Dismiss -> animateDismiss()
+                                AskAiSheetPhysics.SheetSnapTarget.Fullscreen -> {
+                                    scope.launch {
+                                        heightFraction.animateTo(1f, snapSpec)
+                                        Haptics.settle()
                                     }
-                                    is AskAiSheetPhysics.SheetSnapTarget.Free -> {
-                                        scope.launch { heightFraction.animateTo(target.fraction, snapSpec) }
+                                }
+                                is AskAiSheetPhysics.SheetSnapTarget.Free -> {
+                                    scope.launch {
+                                        heightFraction.animateTo(target.fraction, snapSpec)
+                                        Haptics.settle()
                                     }
                                 }
                             }
-                        )
-                )
-            }
+                        }
+                    )
+            )
         }
     }
 }

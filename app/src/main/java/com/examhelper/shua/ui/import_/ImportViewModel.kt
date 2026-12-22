@@ -104,6 +104,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val extractImages: Boolean = false,
         /** 当前批次队列总任务数（>1 时展示队列提示） */
         val queuedCount: Int = 0,
+        /** 当前批次全部 job ID（保持原始队列顺序） */
+        val batchJobIds: List<String> = emptyList(),
+        /** 当前批次全部任务实时状态（供 RUNNING / PREVIEW 展示） */
+        val batchJobs: List<ImportJob> = emptyList(),
         /** 分析过程日志（最新在下） */
         val log: List<String> = emptyList()
     ) {
@@ -910,9 +914,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 } else null
                 var firstJobId: String? = null
+                val batchIds = mutableListOf<String>()
                 queue.forEach { item ->
                     val jid = UUID.randomUUID().toString().take(18)
                     if (firstJobId == null) firstJobId = jid
+                    batchIds += jid
                     val stagedPath = withContext(Dispatchers.IO) {
                         val ext = item.displayName.substringBefore(" · 第").substringAfterLast('.', "bin")
                         val target = AppStorage.importStagedSourceFile(getApplication(), jid, ext)
@@ -957,7 +963,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 _state.value = _state.value.copy(
                     stage = Stage.RUNNING,
                     jobId = startJid,
-                    queuedCount = queue.size,
+                    queuedCount = batchIds.size,
+                    batchJobIds = batchIds,
+                    batchJobs = emptyList(),
+                    targetBankId = sharedTargetBankId ?: s.targetBankId,
                     pendingQueue = emptyList(),
                     pendingUri = null,
                     largePdfPrompt = null,
@@ -966,10 +975,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     pendingRawText = null,
                     pastedText = "",
                     imagePages = emptyList(),
-                    notice = fallbackNotice ?: "已将 ${queue.size} 个任务加入串行导入队列",
+                    notice = fallbackNotice ?: "已将 ${batchIds.size} 个任务加入串行导入队列",
                     providerModel = provider?.model ?: _state.value.providerModel
                 )
-                observeJob(startJid)
+                observeBatch(batchIds)
                 return@launch
             }
 
@@ -1075,6 +1084,61 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun observeBatch(jobIds: List<String>) {
+        if (jobIds.size <= 1) {
+            jobIds.firstOrNull()?.let(::observeJob)
+            return
+        }
+        observeJobHandle?.cancel()
+        observeJobHandle = viewModelScope.launch {
+            val idSet = jobIds.toSet()
+            var lastMessage: String? = null
+            var loadedFinalPreview = false
+            jobDao.observeAll().collect { all ->
+                val byId = all.filter { it.id in idSet }.associateBy { it.id }
+                val ordered = jobIds.mapNotNull(byId::get)
+                if (ordered.isEmpty()) return@collect
+
+                val anyActive = ordered.any { it.stage == "INGEST" || it.stage == "PARSE" }
+                val currentActive = ordered.firstOrNull { it.stage == "INGEST" || it.stage == "PARSE" }
+                    ?: ordered.last()
+                val newLog = if (currentActive.message != null && currentActive.message != lastMessage) {
+                    lastMessage = currentActive.message
+                    val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+                        .format(java.util.Date(currentActive.updatedAt))
+                    _state.value.log + "$ts  [${currentActive.sourceName}] ${currentActive.message}"
+                } else _state.value.log
+
+                if (anyActive) {
+                    loadedFinalPreview = false
+                    _state.value = _state.value.copy(
+                        jobId = currentActive.id,
+                        job = currentActive,
+                        batchJobs = ordered,
+                        log = newLog,
+                        stage = Stage.RUNNING
+                    )
+                } else {
+                    val doneJobs = ordered.filter { it.stage == "DONE" }
+                    val mergedPreview = if (!loadedFinalPreview) {
+                        loadedFinalPreview = true
+                        doneJobs.flatMap { readPreview(it) }
+                    } else {
+                        _state.value.preview
+                    }
+                    val allCanceled = ordered.all { it.stage == "CANCELED" }
+                    _state.value = _state.value.copy(
+                        job = doneJobs.lastOrNull() ?: ordered.last(),
+                        batchJobs = ordered,
+                        preview = mergedPreview,
+                        log = newLog,
+                        stage = if (allCanceled && mergedPreview.isEmpty()) Stage.IDLE else Stage.PREVIEW
+                    )
+                }
+            }
+        }
+    }
+
     private fun observeJob(jobId: String) {
         observeJobHandle?.cancel()
         observeJobHandle = viewModelScope.launch {
@@ -1139,11 +1203,18 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
      * 并通过 [onCanceled] 让导航退回上一页。
      */
     fun cancelJob(onCanceled: (() -> Unit)? = null) {
-        val jid = _state.value.jobId ?: return
-        ImportPipelineWorker.cancel(getApplication(), jid)
+        val batchIds = _state.value.batchJobIds
+        val jid = _state.value.jobId
+        val targetIds = if (batchIds.size > 1) batchIds else listOfNotNull(jid)
+        if (targetIds.isEmpty()) return
+        targetIds.forEach { ImportPipelineWorker.cancel(getApplication(), it) }
         viewModelScope.launch {
-            jobDao.getById(jid)?.let {
-                jobDao.upsert(it.copy(stage = "CANCELED", message = "已取消（进度已保存，可继续）"))
+            targetIds.forEach { id ->
+                jobDao.getById(id)?.let {
+                    if (it.stage == "INGEST" || it.stage == "PARSE") {
+                        jobDao.upsert(it.copy(stage = "CANCELED", message = "已取消（进度已保存，可继续）"))
+                    }
+                }
             }
             _state.value = UiState(
                 providersReady = _state.value.providersReady,
@@ -1187,8 +1258,65 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     fun save(onDone: () -> Unit) {
         val s = _state.value
         val job = s.job
-        if (!s.isInsertMode && job == null) return
         if (s.stage == Stage.SAVING) return
+
+        // 批量队列模式：所有已完成文件统一按队列顺序落库
+        if (s.batchJobIds.size > 1 && s.batchJobs.isNotEmpty()) {
+            val doneJobs = s.batchJobs.filter { it.stage == "DONE" }
+            if (doneJobs.isEmpty()) {
+                _state.value = s.copy(error = "没有可导入的已完成文件")
+                return
+            }
+            viewModelScope.launch {
+                _state.value = s.copy(stage = Stage.SAVING, error = null)
+                runCatching {
+                    for (bJob in doneJobs) {
+                        val lines = readPreview(bJob)
+                        if (lines.isEmpty()) continue
+                        val parsed = lines.map { line ->
+                            val pq = line.toParsedQuestion()
+                            val (opts, ans) = OptionNormalizer.normalize(pq.options, pq.answer)
+                            val (sopts, _) = OptionNormalizer.normalize(pq.sharedOptions, null)
+                            pq.options.clear()
+                            pq.options.addAll(opts)
+                            pq.answer = ans
+                            pq.sharedOptions.clear()
+                            pq.sharedOptions.addAll(sopts)
+                            pq
+                        }
+                        val allImages = parsed.flatMap { it.images }.distinct()
+                        if (allImages.isNotEmpty()) {
+                            com.examhelper.shua.data.storage.QuestionImageStore.promoteStagedImages(
+                                getApplication(),
+                                AppStorage.importQuestionImagesDir(getApplication(), bJob.id),
+                                allImages
+                            )
+                        }
+                        val targetId = bJob.targetBankId ?: s.targetBankId
+                        if (targetId != null) {
+                            bankRepo.appendQuestions(targetId, parsed)
+                        } else {
+                            bankRepo.createBank(
+                                bJob.bankName.ifBlank { "导入题库" },
+                                bJob.sourceName.ifBlank { null },
+                                parsed
+                            )
+                        }
+                    }
+                }.onSuccess {
+                    s.batchJobs.forEach { bJob ->
+                        cleanupJobFiles(bJob)
+                        jobDao.delete(bJob.id)
+                    }
+                    onDone()
+                }.onFailure {
+                    _state.value = _state.value.copy(stage = Stage.PREVIEW, error = "批量导入失败：${it.message}")
+                }
+            }
+            return
+        }
+
+        if (!s.isInsertMode && job == null) return
         val targetPreview = if (s.isInsertMode) {
             s.preview.filterIndexed { idx, _ -> idx in s.selectedPreviewIndices }
         } else s.preview
