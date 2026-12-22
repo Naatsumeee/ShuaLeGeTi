@@ -47,7 +47,11 @@ class MainActivity : ComponentActivity() {
             Haptics.setEnabled(settings.hapticEnabled)
             Haptics.setStrength(settings.hapticStrength)
             Haptics.setDuration(settings.hapticDuration)
-            ShuaTheme(darkTheme = settings.darkMode, uiStyle = settings.uiStyle) {
+            ShuaTheme(
+                darkTheme = settings.darkMode,
+                uiStyle = settings.uiStyle,
+                customTheme = if (settings.customThemeEnabled) settings.customTheme else null
+            ) {
                 AppRoot(fontScale = settings.fontScale, uiScale = settings.uiScale)
                 updateInfo?.let { info ->
                     UpdateAvailableDialog(

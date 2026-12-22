@@ -36,6 +36,9 @@ object AppStorage {
     private const val DIR_CAMERA = "camera"
     private const val DIR_SFX = "sfx"
     private const val DIR_QUESTION_IMAGES = "question_images"
+    private const val DIR_THEMES = "themes"
+    private const val DIR_THEME_BACKGROUNDS = "backgrounds"
+    private const val DIR_THEME_FONTS = "fonts"
 
     /** 导入任务中间产物的保留期：超过则视为废弃任务，启动时清理 */
     private val IMPORT_RETENTION_MS = TimeUnit.DAYS.toMillis(7)
@@ -69,6 +72,14 @@ object AppStorage {
     /** 题目配图永久存储目录（放在 filesDir，避免被系统清理缓存误删） */
     fun questionImagesDir(context: Context): File =
         ensureDir(File(context.filesDir, DIR_QUESTION_IMAGES))
+
+    /** 自定义主题背景图永久存储目录 */
+    fun themeBackgroundsDir(context: Context): File =
+        ensureDir(File(File(context.filesDir, DIR_THEMES), DIR_THEME_BACKGROUNDS))
+
+    /** 自定义主题字体文件永久存储目录 */
+    fun themeFontsDir(context: Context): File =
+        ensureDir(File(File(context.filesDir, DIR_THEMES), DIR_THEME_FONTS))
 
     // ---------- 具体文件 ----------
 

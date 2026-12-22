@@ -9,6 +9,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.examhelper.shua.data.knowledge.GraphSettings
 import com.examhelper.shua.data.llm.ReasoningEffort
 import com.examhelper.shua.data.model.JsonCodec
+import com.examhelper.shua.ui.theme.CustomThemeConfig
 import com.examhelper.shua.ui.theme.UiStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -44,6 +45,12 @@ data class AppSettings(
     val darkMode: Boolean? = null,
     /** 全局 UI 主题风格 */
     val uiStyle: UiStyle = UiStyle.WARM_PAPER,
+    /** 是否启用自定义主题配置 */
+    val customThemeEnabled: Boolean = false,
+    /** 当前编辑/生效的自定义主题 */
+    val customTheme: CustomThemeConfig? = null,
+    /** 用户保存的自定义主题方案列表 */
+    val savedCustomThemes: List<CustomThemeConfig> = emptyList(),
     /** 自定义系统提示词（空 = 默认） */
     val customParsePrompt: String = "",
     val customAnswerPrompt: String = "",
@@ -80,6 +87,9 @@ class SettingsStore(private val context: Context) {
         val STREAK_REWARD_ENABLED = booleanPreferencesKey("streak_reward_enabled")
         val DARK_MODE = stringPreferencesKey("dark_mode") // "system" / "on" / "off"
         val UI_STYLE = stringPreferencesKey("ui_style")
+        val CUSTOM_THEME_ENABLED = booleanPreferencesKey("custom_theme_enabled")
+        val CUSTOM_THEME_JSON = stringPreferencesKey("custom_theme_json")
+        val SAVED_CUSTOM_THEMES_JSON = stringPreferencesKey("saved_custom_themes_json")
         val CUSTOM_PARSE_PROMPT = stringPreferencesKey("custom_parse_prompt")
         val CUSTOM_ANSWER_PROMPT = stringPreferencesKey("custom_answer_prompt")
         val REASONING_EFFORT = stringPreferencesKey("reasoning_effort")
@@ -107,6 +117,15 @@ class SettingsStore(private val context: Context) {
                 else -> null
             },
             uiStyle = UiStyle.fromId(p[Keys.UI_STYLE]),
+            customThemeEnabled = p[Keys.CUSTOM_THEME_ENABLED] ?: false,
+            customTheme = p[Keys.CUSTOM_THEME_JSON]?.let { raw ->
+                CustomThemeConfig.fromJson(raw).getOrNull()
+            },
+            savedCustomThemes = p[Keys.SAVED_CUSTOM_THEMES_JSON]?.let { raw ->
+                runCatching {
+                    JsonCodec.json.decodeFromString<List<CustomThemeConfig>>(raw).map { it.clamped() }
+                }.getOrNull()
+            }.orEmpty(),
             customParsePrompt = p[Keys.CUSTOM_PARSE_PROMPT] ?: "",
             customAnswerPrompt = p[Keys.CUSTOM_ANSWER_PROMPT] ?: "",
             reasoningEffort = ReasoningEffort.fromName(p[Keys.REASONING_EFFORT]),
@@ -138,6 +157,44 @@ class SettingsStore(private val context: Context) {
         }
     }
     suspend fun setUiStyle(v: UiStyle) = context.dataStore.edit { it[Keys.UI_STYLE] = v.id }
+    suspend fun setCustomThemeEnabled(v: Boolean) = context.dataStore.edit { it[Keys.CUSTOM_THEME_ENABLED] = v }
+    suspend fun setCustomTheme(v: CustomThemeConfig?) = context.dataStore.edit {
+        if (v == null) it.remove(Keys.CUSTOM_THEME_JSON)
+        else it[Keys.CUSTOM_THEME_JSON] = JsonCodec.json.encodeToString(v.clamped())
+    }
+    suspend fun saveCustomThemePreset(v: CustomThemeConfig) = context.dataStore.edit { prefs ->
+        val clamped = v.clamped()
+        val current = prefs[Keys.SAVED_CUSTOM_THEMES_JSON]?.let { raw ->
+            runCatching { JsonCodec.json.decodeFromString<List<CustomThemeConfig>>(raw) }.getOrNull()
+        }.orEmpty()
+        val updated = (listOf(clamped) + current.filterNot { it.id == clamped.id }).take(24)
+        prefs[Keys.SAVED_CUSTOM_THEMES_JSON] = JsonCodec.json.encodeToString(updated)
+    }
+    suspend fun deleteCustomThemePreset(id: String) = context.dataStore.edit { prefs ->
+        val current = prefs[Keys.SAVED_CUSTOM_THEMES_JSON]?.let { raw ->
+            runCatching { JsonCodec.json.decodeFromString<List<CustomThemeConfig>>(raw) }.getOrNull()
+        }.orEmpty()
+        val updated = current.filterNot { it.id == id }
+        prefs[Keys.SAVED_CUSTOM_THEMES_JSON] = JsonCodec.json.encodeToString(updated)
+    }
+    suspend fun restoreThemeBundle(
+        uiStyle: UiStyle,
+        darkMode: Boolean?,
+        customThemeEnabled: Boolean,
+        customTheme: CustomThemeConfig?,
+        savedCustomThemes: List<CustomThemeConfig>
+    ) = context.dataStore.edit { prefs ->
+        prefs[Keys.UI_STYLE] = uiStyle.id
+        prefs[Keys.DARK_MODE] = when (darkMode) {
+            true -> "on"
+            false -> "off"
+            null -> "system"
+        }
+        prefs[Keys.CUSTOM_THEME_ENABLED] = customThemeEnabled
+        if (customTheme == null) prefs.remove(Keys.CUSTOM_THEME_JSON)
+        else prefs[Keys.CUSTOM_THEME_JSON] = JsonCodec.json.encodeToString(customTheme.clamped())
+        prefs[Keys.SAVED_CUSTOM_THEMES_JSON] = JsonCodec.json.encodeToString(savedCustomThemes.map { it.clamped() }.take(24))
+    }
     suspend fun setCustomParsePrompt(v: String) = context.dataStore.edit { it[Keys.CUSTOM_PARSE_PROMPT] = v.take(8000) }
     suspend fun setCustomAnswerPrompt(v: String) = context.dataStore.edit { it[Keys.CUSTOM_ANSWER_PROMPT] = v.take(8000) }
     suspend fun setReasoningEffort(v: ReasoningEffort) =

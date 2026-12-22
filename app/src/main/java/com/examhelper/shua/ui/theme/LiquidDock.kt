@@ -109,8 +109,8 @@ fun LiquidDock(
                 bottom = if (bottomInset > 14.dp) bottomInset else 14.dp
             )
     }
-    val dockShape = if (extra.style == UiStyle.WARM_PAPER) DockShape else RoundedCornerShape(extra.cardRadius)
-    val pillShape = if (extra.style == UiStyle.WARM_PAPER) PillShape else RoundedCornerShape((extra.cardRadius - 2.dp).coerceAtLeast(4.dp))
+    val dockShape = if (extra.style == UiStyle.WARM_PAPER && !extra.isCustom) DockShape else RoundedCornerShape(extra.cardRadius)
+    val pillShape = if (extra.style == UiStyle.WARM_PAPER && !extra.isCustom) PillShape else RoundedCornerShape((extra.cardRadius - 2.dp).coerceAtLeast(4.dp))
     val containerModifier = if (extra.dockedChrome) {
         val bg = if (extra.useGlass) MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
         else MaterialTheme.colorScheme.surface

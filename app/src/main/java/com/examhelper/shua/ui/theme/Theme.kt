@@ -191,6 +191,8 @@ data class ShuaExtraColors(
     // ---- 风格结构与材质 Token ----
     val style: UiStyle = UiStyle.WARM_PAPER,
     val titleFont: FontFamily = FontFamily.Serif,
+    val bodyFont: FontFamily = FontFamily.SansSerif,
+    val isCustom: Boolean = false,
     val titleWeightBoost: Boolean = false,
     /** true = 顶栏通栏底边线 + 底栏贴底全宽；false = 悬浮卡片顶栏 + 悬浮底栏 */
     val dockedChrome: Boolean = false,
@@ -202,6 +204,11 @@ data class ShuaExtraColors(
     val chipRadius: Dp = 8.dp,
     val borderWidth: Dp = 1.dp,
     val topGlowAlpha: Float = 0.07f,
+    val glassAlpha: Float = 0.85f,
+    val backgroundImageFile: String? = null,
+    val backgroundAlpha: Float = 0.22f,
+    val backgroundBlurDp: Float = 0f,
+    val backgroundScrimAlpha: Float = 0.25f,
     val dockBgTop: Color = Color(0xEEFFFDF9),
     val dockBgBottom: Color = Color(0xE4F4EFE2),
     val dockPillFill: Color = Color(0xFFFFF3EA),
@@ -672,6 +679,104 @@ internal fun themeSpec(style: UiStyle, dark: Boolean): ThemeBundle = when (style
             )
         }
     }
+
+    UiStyle.SAKURA_GLASS -> {
+        val shapes = Shapes(
+            extraSmall = RoundedCornerShape(10.dp),
+            small = RoundedCornerShape(14.dp),
+            medium = RoundedCornerShape(20.dp),
+            large = RoundedCornerShape(24.dp),
+            extraLarge = RoundedCornerShape(30.dp)
+        )
+        if (dark) {
+            buildStyleBundle(
+                style = style, dark = true,
+                canvas = Color(0xFF171115), surface = Color(0xFF21181E), sunken = Color(0xFF2B1F27),
+                ink = Color(0xFFFBEFF3), inkSoft = Color(0xFFCBB2BC), inkFaint = Color(0xFF967B86),
+                primary = Color(0xFFF48FB1), primaryDeep = Color(0xFFFFB2CE), primarySoft = Color(0xFF442432),
+                onPrimary = Color(0xFF2E0B1A), onPrimaryContainer = Color(0xFFFFD8E6),
+                error = Color(0xFFFF7A90), errorSoft = Color(0xFF461F28), onErrorContainer = Color(0xFFFFD9DF),
+                verdant = Color(0xFF7FD1AE), verdantSoft = Color(0xFF1D3A2F),
+                amber = Color(0xFFF7B977), amberSoft = Color(0xFF3E2D1B), onTertiaryContainer = Color(0xFFFFE5CA),
+                line = Color(0xFF382932), lineStrong = Color(0xFF4E3845),
+                titleFont = FontFamily.SansSerif, titleWeightBoost = true,
+                dockedChrome = false, flatSurface = false, useGlass = true,
+                cardRadius = 22.dp, chipRadius = 10.dp, borderWidth = 1.dp, topGlowAlpha = 0.08f,
+                shapes = shapes,
+                dockBgTop = Color(0xEC2B1E26), dockBgBottom = Color(0xE41E151B), dockPillFill = Color(0xFF4A2838),
+                glassFill = Color(0xBA241A20), glassStroke = Color(0x38FFD4E5),
+                shadowAmbient = Color(0x2E1A0810), shadowSpot = Color(0x3C14060C)
+            )
+        } else {
+            buildStyleBundle(
+                style = style, dark = false,
+                canvas = Color(0xFFFFF6F9), surface = Color(0xFFFFFCFD), sunken = Color(0xFFFCE9F0),
+                ink = Color(0xFF3A2430), inkSoft = Color(0xFF775666), inkFaint = Color(0xFFA98897),
+                primary = Color(0xFFE86A92), primaryDeep = Color(0xFFC94A73), primarySoft = Color(0xFFFDE2EB),
+                onPrimary = Color.White, onPrimaryContainer = Color(0xFF6B1E38),
+                error = Color(0xFFD64561), errorSoft = Color(0xFFFCE0E5), onErrorContainer = Color(0xFF621222),
+                verdant = Color(0xFF3F8C6E), verdantSoft = Color(0xFFDEF2EA),
+                amber = Color(0xFFDE8B3D), amberSoft = Color(0xFFFCEBD8), onTertiaryContainer = Color(0xFF5D340C),
+                line = Color(0xFFF6DFE7), lineStrong = Color(0xFFEAC7D4),
+                titleFont = FontFamily.SansSerif, titleWeightBoost = true,
+                dockedChrome = false, flatSurface = false, useGlass = true,
+                cardRadius = 22.dp, chipRadius = 10.dp, borderWidth = 1.dp, topGlowAlpha = 0.09f,
+                shapes = shapes,
+                dockBgTop = Color(0xF0FFFCFE), dockBgBottom = Color(0xE8FCEEF3), dockPillFill = Color(0xFFFDE4ED),
+                glassFill = Color(0xC2FFFDFE), glassStroke = Color(0xB8FFFFFF),
+                shadowAmbient = Color(0x1EE06E96), shadowSpot = Color(0x26C45880)
+            )
+        }
+    }
+
+    UiStyle.CREAM_PUDDING -> {
+        val shapes = Shapes(
+            extraSmall = RoundedCornerShape(10.dp),
+            small = RoundedCornerShape(14.dp),
+            medium = RoundedCornerShape(22.dp),
+            large = RoundedCornerShape(26.dp),
+            extraLarge = RoundedCornerShape(32.dp)
+        )
+        if (dark) {
+            buildStyleBundle(
+                style = style, dark = true,
+                canvas = Color(0xFF191510), surface = Color(0xFF231D16), sunken = Color(0xFF2E261C),
+                ink = Color(0xFFFFF4E3), inkSoft = Color(0xFFD0BE9F), inkFaint = Color(0xFF9C896C),
+                primary = Color(0xFFF4B85B), primaryDeep = Color(0xFFFFD185), primarySoft = Color(0xFF423117),
+                onPrimary = Color(0xFF2D1E05), onPrimaryContainer = Color(0xFFFFE6BF),
+                error = Color(0xFFEB7B6E), errorSoft = Color(0xFF452420), onErrorContainer = Color(0xFFFFDBD6),
+                verdant = Color(0xFF83C78F), verdantSoft = Color(0xFF1F3824),
+                amber = Color(0xFFEFA546), amberSoft = Color(0xFF412D13), onTertiaryContainer = Color(0xFFFFE4C2),
+                line = Color(0xFF392F22), lineStrong = Color(0xFF4F412F),
+                titleFont = FontFamily.SansSerif, titleWeightBoost = true,
+                dockedChrome = false, flatSurface = false, useGlass = true,
+                cardRadius = 24.dp, chipRadius = 12.dp, borderWidth = 1.dp, topGlowAlpha = 0.08f,
+                shapes = shapes,
+                dockBgTop = Color(0xEC2B231A), dockBgBottom = Color(0xE41E1812), dockPillFill = Color(0xFF46351A),
+                glassFill = Color(0xBA261F17), glassStroke = Color(0x36FFE6BD),
+                shadowAmbient = Color(0x2E1A1205), shadowSpot = Color(0x3C140E04)
+            )
+        } else {
+            buildStyleBundle(
+                style = style, dark = false,
+                canvas = Color(0xFFFFFBF0), surface = Color(0xFFFFFEF8), sunken = Color(0xFFFBF0D5),
+                ink = Color(0xFF463420), inkSoft = Color(0xFF7B6346), inkFaint = Color(0xFFAB9374),
+                primary = Color(0xFFE89B3C), primaryDeep = Color(0xFFC9781D), primarySoft = Color(0xFFFFEBD0),
+                onPrimary = Color.White, onPrimaryContainer = Color(0xFF5D3406),
+                error = Color(0xFFD95B50), errorSoft = Color(0xFFFCE2DF), onErrorContainer = Color(0xFF5F1A14),
+                verdant = Color(0xFF4C8E5B), verdantSoft = Color(0xFFE0F2E3),
+                amber = Color(0xFFD98720), amberSoft = Color(0xFFFFEBC7), onTertiaryContainer = Color(0xFF5A3300),
+                line = Color(0xFFF4E6C9), lineStrong = Color(0xFFE7D0A5),
+                titleFont = FontFamily.SansSerif, titleWeightBoost = true,
+                dockedChrome = false, flatSurface = false, useGlass = true,
+                cardRadius = 24.dp, chipRadius = 12.dp, borderWidth = 1.dp, topGlowAlpha = 0.09f,
+                shapes = shapes,
+                dockBgTop = Color(0xF0FFFEF9), dockBgBottom = Color(0xE8FDF3DC), dockPillFill = Color(0xFFFFEDD2),
+                glassFill = Color(0xC2FFFEF9), glassStroke = Color(0xB8FFFFFF),
+                shadowAmbient = Color(0x1ED89838), shadowSpot = Color(0x26C08028)
+            )
+        }
+    }
 }
 
 val LocalShuaColors = staticCompositionLocalOf { LightExtra }
@@ -717,7 +822,11 @@ fun monoStyle(size: TextUnit = 13.sp, weight: FontWeight = FontWeight.Normal) =
         letterSpacing = 0.sp
     )
 
-private fun shuaTypography(titleFont: FontFamily, weightBoost: Boolean) = Typography(
+private fun shuaTypography(
+    titleFont: FontFamily,
+    bodyFont: FontFamily = SansFamily,
+    weightBoost: Boolean
+) = Typography(
     displayLarge = titleTextStyle(titleFont, 46.sp, FontWeight.Medium, weightBoost),
     displayMedium = titleTextStyle(titleFont, 40.sp, FontWeight.Medium, weightBoost),
     displaySmall = titleTextStyle(titleFont, 34.sp, FontWeight.Medium, weightBoost),
@@ -727,14 +836,14 @@ private fun shuaTypography(titleFont: FontFamily, weightBoost: Boolean) = Typogr
     titleLarge = titleTextStyle(titleFont, 20.sp, FontWeight.Medium, weightBoost),
     titleMedium = titleTextStyle(titleFont, 16.sp, FontWeight.Medium, weightBoost),
     titleSmall = TextStyle(
-        fontFamily = SansFamily,
+        fontFamily = bodyFont,
         fontWeight = FontWeight.SemiBold,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         letterSpacing = 0.1.sp
     ),
     bodyLarge = TextStyle(
-        fontFamily = SansFamily,
+        fontFamily = bodyFont,
         fontWeight = FontWeight.Normal,
         fontSize = 16.sp,
         lineHeight = 27.sp,   // 1.68
@@ -743,7 +852,7 @@ private fun shuaTypography(titleFont: FontFamily, weightBoost: Boolean) = Typogr
         hyphens = Hyphens.None
     ),
     bodyMedium = TextStyle(
-        fontFamily = SansFamily,
+        fontFamily = bodyFont,
         fontWeight = FontWeight.Normal,
         fontSize = 14.sp,
         lineHeight = 23.sp,   // 1.64
@@ -752,7 +861,7 @@ private fun shuaTypography(titleFont: FontFamily, weightBoost: Boolean) = Typogr
         hyphens = Hyphens.None
     ),
     bodySmall = TextStyle(
-        fontFamily = SansFamily,
+        fontFamily = bodyFont,
         fontWeight = FontWeight.Normal,
         fontSize = 12.sp,
         lineHeight = 19.sp,   // 1.58
@@ -761,14 +870,14 @@ private fun shuaTypography(titleFont: FontFamily, weightBoost: Boolean) = Typogr
         hyphens = Hyphens.None
     ),
     labelLarge = TextStyle(
-        fontFamily = SansFamily,
+        fontFamily = bodyFont,
         fontWeight = FontWeight.Medium,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         letterSpacing = 0.2.sp
     ),
     labelMedium = TextStyle(
-        fontFamily = SansFamily,
+        fontFamily = bodyFont,
         fontWeight = FontWeight.Medium,
         fontSize = 12.sp,
         lineHeight = 16.sp,
@@ -788,11 +897,29 @@ fun ShuaTheme(
     /** null = 跟随系统；true/false = 用户手动指定 */
     darkTheme: Boolean? = null,
     uiStyle: UiStyle = UiStyle.WARM_PAPER,
+    customTheme: CustomThemeConfig? = null,
     content: @Composable () -> Unit
 ) {
     val dark = darkTheme ?: isSystemInDarkTheme()
-    val bundle = themeSpec(uiStyle, dark)
     val view = LocalView.current
+    val loadedCustomFont = if (!view.isInEditMode && customTheme?.customFontFile != null) {
+        androidx.compose.runtime.remember(customTheme.customFontFile) {
+            com.examhelper.shua.data.storage.ThemeAssetStore.loadFontFamily(
+                view.context,
+                customTheme.customFontFile
+            )
+        }
+    } else null
+    val bundle = if (customTheme != null) {
+        applyCustomTheme(
+            base = themeSpec(UiStyle.fromId(customTheme.baseStyle), dark),
+            custom = customTheme,
+            dark = dark,
+            customFontFamily = loadedCustomFont
+        )
+    } else {
+        themeSpec(uiStyle, dark)
+    }
     if (!view.isInEditMode) {
         SideEffect {
             val window = generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
@@ -809,7 +936,11 @@ fun ShuaTheme(
     CompositionLocalProvider(LocalShuaColors provides bundle.extra) {
         MaterialTheme(
             colorScheme = bundle.colorScheme,
-            typography = shuaTypography(bundle.extra.titleFont, bundle.extra.titleWeightBoost),
+            typography = shuaTypography(
+                titleFont = bundle.extra.titleFont,
+                bodyFont = bundle.extra.bodyFont,
+                weightBoost = bundle.extra.titleWeightBoost
+            ),
             shapes = bundle.shapes
         ) {
             CompositionLocalProvider(

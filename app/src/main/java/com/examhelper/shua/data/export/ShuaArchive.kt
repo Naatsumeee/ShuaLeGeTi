@@ -31,8 +31,10 @@ object ShuaArchive {
     const val MANIFEST = "manifest.json"
     const val RECORDS = "learning-records.json"
     const val KNOWLEDGE = "knowledge.json"
+    const val THEME = "theme.json"
     private const val BANKS_DIR = "banks/"
     private const val IMAGES_DIR = "images/"
+    private const val THEME_ASSETS_DIR = "theme_assets/"
 
     data class Entry(val name: String, val bytes: ByteArray)
     data class ValidatedArchive(
@@ -47,7 +49,9 @@ object ShuaArchive {
         val favoriteCount: Int,
         val killCount: Int,
         val knowledge: JsonObject? = null,
-        val images: Map<String, ByteArray> = emptyMap()
+        val images: Map<String, ByteArray> = emptyMap(),
+        val themeJson: String? = null,
+        val themeAssets: Map<String, ByteArray> = emptyMap()
     )
     private data class PreparedBank(
         val bank: ShuaBankFile,
@@ -73,7 +77,9 @@ object ShuaArchive {
         banks: List<Pair<ShuaBankFile, ByteArray>>,
         learningRecordsJson: ByteArray,
         knowledgeJson: ByteArray? = null,
-        images: Map<String, ByteArray> = emptyMap()
+        images: Map<String, ByteArray> = emptyMap(),
+        themeJson: ByteArray? = null,
+        themeAssets: Map<String, ByteArray> = emptyMap()
     ): ByteArray {
         val prepared = banks.mapIndexed { i, (bank, bytes) ->
             val fileName = "$BANKS_DIR${(bank.bankId ?: i.toLong()).toString().padStart(6, '0')}-${safeFile(bank.name)}.json"
@@ -88,6 +94,12 @@ object ShuaArchive {
             images.forEach { (name, imgBytes) ->
                 if (com.examhelper.shua.data.storage.QuestionImageStore.isValidFileName(name) && imgBytes.isNotEmpty()) {
                     add(Entry("$IMAGES_DIR$name", imgBytes))
+                }
+            }
+            if (themeJson != null && themeJson.isNotEmpty()) add(Entry(THEME, themeJson))
+            themeAssets.forEach { (relPath, assetBytes) ->
+                if (assetBytes.isNotEmpty() && !relPath.contains("..") && !relPath.startsWith("/") && !relPath.contains("\\")) {
+                    add(Entry("$THEME_ASSETS_DIR$relPath", assetBytes))
                 }
             }
         }
@@ -200,6 +212,14 @@ object ShuaArchive {
             }
             .toMap()
 
+        val themeJson = entries[THEME]?.toString(Charsets.UTF_8)
+        val themeAssets = entries.entries
+            .filter { (k, _) ->
+                k.startsWith(THEME_ASSETS_DIR, ignoreCase = true) &&
+                    !k.contains("..") && !k.contains("\\")
+            }
+            .associate { (k, v) -> k.substringAfter(THEME_ASSETS_DIR) to v }
+
         return ValidatedArchive(
             schema = schema,
             exportedAt = exportedAt,
@@ -212,7 +232,9 @@ object ShuaArchive {
             favoriteCount = favorites.size,
             killCount = kills.size,
             knowledge = knowledge,
-            images = images
+            images = images,
+            themeJson = themeJson,
+            themeAssets = themeAssets
         )
     }
 

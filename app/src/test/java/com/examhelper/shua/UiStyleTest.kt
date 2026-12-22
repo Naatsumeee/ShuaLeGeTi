@@ -13,7 +13,7 @@ class UiStyleTest {
 
     @Test
     fun uiStyleEntriesAreDistinctAndFallbackToWarmPaper() {
-        assertEquals(6, UiStyle.entries.size)
+        assertEquals(8, UiStyle.entries.size)
         val ids = UiStyle.entries.map { it.id }
         assertEquals(ids.size, ids.distinct().size)
         assertTrue(ids.all { it.isNotBlank() })
@@ -75,5 +75,17 @@ class UiStyleTest {
         assertTrue(nordicDark.useGlass)
         assertEquals(FontFamily.SansSerif, nordicDark.titleFont)
         assertTrue(nordicDark.titleWeightBoost)
+
+        val sakuraLight = themeSpec(UiStyle.SAKURA_GLASS, false).extra
+        assertFalse(sakuraLight.dockedChrome)
+        assertFalse(sakuraLight.flatSurface)
+        assertTrue(sakuraLight.useGlass)
+        assertEquals(22.dp, sakuraLight.cardRadius)
+
+        val puddingLight = themeSpec(UiStyle.CREAM_PUDDING, false).extra
+        assertFalse(puddingLight.dockedChrome)
+        assertFalse(puddingLight.flatSurface)
+        assertTrue(puddingLight.useGlass)
+        assertEquals(24.dp, puddingLight.cardRadius)
     }
 }

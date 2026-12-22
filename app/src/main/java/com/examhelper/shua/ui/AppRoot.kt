@@ -42,8 +42,14 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import coil.compose.AsyncImage
+import com.examhelper.shua.data.storage.ThemeAssetStore
+import com.examhelper.shua.ui.settings.AppearanceScreen
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -79,6 +85,7 @@ object Routes {
     const val WRONGBOOK = "wrongbook"
     const val STATS = "stats"
     const val SETTINGS = "settings"
+    const val APPEARANCE = "appearance"
     const val IMPORT_TEXT = "import_text"
     const val IMPORT_FILE = "import_file?jobId={jobId}&targetBankId={targetBankId}&insertAt={insertAt}&insertChapter={insertChapter}"
     const val GENERATE = "generate/{bankId}"
@@ -228,6 +235,8 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
 
         CompositionLocalProvider(LocalRootOverlayHost provides overlayHost) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
+                // 自定义背景壁纸层（位于氛围光与页面内容之下）
+                ThemeWallpaperLayer()
                 // 顶部氛围晕染：平淡/极简风格 topGlowAlpha == 0 时跳过
                 if (shuaColors.topGlowAlpha > 0f) {
                     Box(
@@ -414,7 +423,15 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                             }
                         )
                     }
-                    composable(Routes.SETTINGS) { SettingsScreen(contentPadding = PaddingValues(top = topInset)) }
+                    composable(Routes.SETTINGS) {
+                        SettingsScreen(
+                            contentPadding = PaddingValues(top = topInset),
+                            onOpenAppearance = { navController.navigate(Routes.APPEARANCE) }
+                        )
+                    }
+                    composable(Routes.APPEARANCE) {
+                        AppearanceScreen(onBack = { navController.popBackStack() })
+                    }
                     composable(Routes.SEARCH) {
                         SearchScreen(onBack = { navController.popBackStack() })
                     }
@@ -655,6 +672,35 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
             }
             overlayHost.content.value?.invoke()
         }
+        }
+    }
+}
+
+@Composable
+private fun ThemeWallpaperLayer() {
+    val extra = shuaColors
+    val fileName = extra.backgroundImageFile ?: return
+    val context = LocalContext.current
+    val file = remember(fileName) { ThemeAssetStore.resolveBackgroundFile(context, fileName) } ?: return
+    val blurModifier = if (android.os.Build.VERSION.SDK_INT >= 31 && extra.backgroundBlurDp > 0.5f) {
+        Modifier.blur(extra.backgroundBlurDp.dp)
+    } else {
+        Modifier
+    }
+    Box(Modifier.fillMaxSize()) {
+        AsyncImage(
+            model = file,
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            alpha = extra.backgroundAlpha.coerceIn(0f, 0.8f),
+            modifier = Modifier.fillMaxSize().then(blurModifier)
+        )
+        if (extra.backgroundScrimAlpha > 0f) {
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background.copy(alpha = extra.backgroundScrimAlpha.coerceIn(0f, 0.75f)))
+            )
         }
     }
 }

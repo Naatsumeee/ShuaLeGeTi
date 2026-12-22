@@ -21,7 +21,7 @@ class AppContainer(app: Application) {
     val balanceClient: BalanceClient = BalanceClient()
     val bankRepo: BankRepository = BankRepository(database)
     val studyRepo: StudyRepository = StudyRepository(database)
-    val localDataRepo: LocalDataRepository = LocalDataRepository(database)
+    val localDataRepo: LocalDataRepository = LocalDataRepository(database, settingsStore = settings)
     val knowledgeRepo: KnowledgeRepository = KnowledgeRepository(database)
     val aiPracticeRepo: AiPracticeRepository = AiPracticeRepository(database)
 }
