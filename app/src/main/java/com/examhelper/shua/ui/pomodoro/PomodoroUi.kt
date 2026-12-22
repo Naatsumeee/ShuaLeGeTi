@@ -42,12 +42,16 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -78,21 +82,41 @@ import kotlin.math.roundToInt
 @Composable
 fun PomodoroDialog(controller: PomodoroController) {
     val state by controller.state.collectAsState()
-    if (!state.showInAppPanel && !state.phase.isFinished) return
     val context = LocalContext.current
-    val extra = shuaColors
-    var confirmStop by remember(state.phase) { mutableStateOf(false) }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    // 权限状态（重新打开面板时自动刷新）
-    var hasNotif by remember(state.showInAppPanel, state.phase) {
+    // 权限状态：在 ON_RESUME 时实时刷新（用户从系统权限页返回立即更新）
+    var hasNotif by remember {
         mutableStateOf(PomodoroPermissionHelper.hasNotificationPermission(context))
     }
-    var hasOverlay by remember(state.showInAppPanel, state.phase) {
+    var hasOverlay by remember {
         mutableStateOf(PomodoroPermissionHelper.hasOverlayPermission(context))
     }
-    var hasUsage by remember(state.showInAppPanel, state.phase) {
+    var hasUsage by remember {
         mutableStateOf(PomodoroPermissionHelper.hasUsageStatsPermission(context))
     }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val prevOverlay = hasOverlay
+                hasNotif = PomodoroPermissionHelper.hasNotificationPermission(context)
+                hasOverlay = PomodoroPermissionHelper.hasOverlayPermission(context)
+                hasUsage = PomodoroPermissionHelper.hasUsageStatsPermission(context)
+                if (!prevOverlay && hasOverlay && controller.state.value.phase.isActive) {
+                    controller.requestOverlayRefresh()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // 悬浮窗权限已开时，结束庆祝卡片由系统悬浮窗单独弹出，避免两个窗格重叠
+    val shouldShow = state.showInAppPanel || (state.phase.isFinished && !hasOverlay)
+    if (!shouldShow) return
+    val extra = shuaColors
+    var confirmStop by remember(state.phase) { mutableStateOf(false) }
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -202,21 +226,23 @@ fun PomodoroDialog(controller: PomodoroController) {
                         }
                     }
 
-                    // 专注/休息时长调整
-                    DurationStepperRow(
-                        label = "专注",
-                        value = state.focusMinutes,
-                        presets = listOf(15, 25, 45),
-                        enabled = !state.phase.isActive,
-                        onChange = { controller.updateConfig(focusMinutes = it) }
-                    )
-                    DurationStepperRow(
-                        label = "休息",
-                        value = state.breakMinutes,
-                        presets = listOf(5, 10, 15),
-                        enabled = !state.phase.isActive,
-                        onChange = { controller.updateConfig(breakMinutes = it) }
-                    )
+                    // 仅未启动时允许调整时长
+                    if (state.phase == PomodoroPhase.IDLE) {
+                        DurationStepperRow(
+                            label = "专注",
+                            value = state.focusMinutes,
+                            presets = listOf(15, 25, 45),
+                            enabled = true,
+                            onChange = { controller.updateConfig(focusMinutes = it) }
+                        )
+                        DurationStepperRow(
+                            label = "休息",
+                            value = state.breakMinutes,
+                            presets = listOf(5, 10, 15),
+                            enabled = true,
+                            onChange = { controller.updateConfig(breakMinutes = it) }
+                        )
+                    }
 
                     HorizontalDivider(color = extra.creamLine)
 
@@ -394,10 +420,12 @@ fun PomodoroInAppFloatingOrb(controller: PomodoroController) {
     val state by controller.state.collectAsState()
     val context = LocalContext.current
     if (!state.phase.isActive) return
+    if (state.dockedInStudy) return
     if (PomodoroPermissionHelper.hasOverlayPermission(context)) return
 
     val extra = shuaColors
     val density = LocalDensity.current
+    val screenW = context.resources.displayMetrics.widthPixels.coerceAtLeast(1)
     var offsetX by remember { mutableFloatStateOf(with(density) { 16.dp.toPx() }) }
     var offsetY by remember { mutableFloatStateOf(with(density) { 160.dp.toPx() }) }
     val progress = PomodoroEngine.progressRemaining(state.remainingMs, state.totalDurationMs)
@@ -415,6 +443,7 @@ fun PomodoroInAppFloatingOrb(controller: PomodoroController) {
                     change.consume()
                     offsetX += dragAmount.x
                     offsetY += dragAmount.y
+                    controller.updateOrbCenterXFrac((offsetX + with(density) { 29.dp.toPx() }) / screenW)
                 }
             }
             .clickable {

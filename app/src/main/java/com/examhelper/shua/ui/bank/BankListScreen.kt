@@ -124,6 +124,7 @@ fun BankListScreen(
     onSearch: () -> Unit,
     onOpenKnowledge: () -> Unit = {},
     onOpenAiFolder: () -> Unit = {},
+    showKnowledgeButton: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     val vm: BankListViewModel = viewModel()
@@ -216,12 +217,14 @@ fun BankListScreen(
                     )
                     Spacer(Modifier.width(iconGap))
                 }
-                com.examhelper.shua.ui.theme.GlassIconButton(
-                    icon = Icons.Filled.Hub,
-                    contentDescription = "知识库",
-                    onClick = onOpenKnowledge
-                )
-                Spacer(Modifier.width(iconGap))
+                if (showKnowledgeButton) {
+                    com.examhelper.shua.ui.theme.GlassIconButton(
+                        icon = Icons.Filled.Hub,
+                        contentDescription = "知识库",
+                        onClick = onOpenKnowledge
+                    )
+                    Spacer(Modifier.width(iconGap))
+                }
                 com.examhelper.shua.ui.theme.GlassIconButton(
                     icon = Icons.Filled.Search,
                     contentDescription = "搜索",

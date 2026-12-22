@@ -64,6 +64,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,6 +79,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -104,7 +106,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -305,6 +309,12 @@ fun StudyScreen(
                     val bodyState = if (frozen) stateFor(q) else state
 
                     // ---- 细进度条 + 题号 ----
+                    val pomodoroCtrl = remember { com.examhelper.shua.ShuaApp.instance.container.pomodoroController }
+                    val pomodoroState by pomodoroCtrl.state.collectAsState()
+                    DisposableEffect(pomodoroCtrl) {
+                        pomodoroCtrl.setStudyDocked(true)
+                        onDispose { pomodoroCtrl.setStudyDocked(false) }
+                    }
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -339,6 +349,93 @@ fun StudyScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    // ---- 番茄钟停靠倒计时条（超紧凑 20dp，随悬浮球位置方向丝滑收进）----
+                    val expandFromLeft = pomodoroState.orbCenterXFrac < 0.5f
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = pomodoroState.phase.isActive,
+                        enter = androidx.compose.animation.expandVertically(
+                            animationSpec = tween(220, easing = FastOutSlowInEasing)
+                        ) + fadeIn(tween(180)) + androidx.compose.animation.slideInHorizontally(
+                            animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            initialOffsetX = { w -> if (expandFromLeft) -w / 6 else w / 6 }
+                        ),
+                        exit = androidx.compose.animation.shrinkVertically(
+                            animationSpec = tween(180, easing = FastOutSlowInEasing)
+                        ) + fadeOut(tween(140))
+                    ) {
+                        val remProgress = com.examhelper.shua.data.pomodoro.PomodoroEngine
+                            .progressRemaining(pomodoroState.remainingMs, pomodoroState.totalDurationMs)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 1.dp)
+                                .height(20.dp)
+                                .onGloballyPositioned { coords ->
+                                    val pos = coords.positionInWindow()
+                                    pomodoroCtrl.updateStudyDockAnchor(
+                                        com.examhelper.shua.data.pomodoro.PomodoroDockAnchor(
+                                            leftPx = pos.x,
+                                            topPx = pos.y,
+                                            widthPx = coords.size.width.toFloat(),
+                                            heightPx = coords.size.height.toFloat()
+                                        )
+                                    )
+                                }
+                                .clip(CircleShape)
+                                .background(extra.terracottaSoft.copy(alpha = 0.52f))
+                                .clickable {
+                                    com.examhelper.shua.ui.sound.Haptics.tap()
+                                    pomodoroCtrl.openPanel()
+                                }
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Filled.Timer,
+                                contentDescription = null,
+                                tint = extra.terracottaDeep,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                when {
+                                    pomodoroState.phase.isPaused -> "暂停"
+                                    pomodoroState.phase.isBreak -> "休息"
+                                    else -> "专注"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = extra.terracottaDeep,
+                                maxLines = 1
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(3.5.dp)
+                                    .clip(CircleShape)
+                                    .background(extra.terracotta.copy(alpha = 0.18f))
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(remProgress)
+                                        .height(3.5.dp)
+                                        .clip(CircleShape)
+                                        .background(extra.terracotta)
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                com.examhelper.shua.data.pomodoro.PomodoroEngine
+                                    .formatCountdown(pomodoroState.remainingMs),
+                                style = monoStyle(11.sp, FontWeight.SemiBold),
+                                color = extra.terracottaDeep,
+                                maxLines = 1
                             )
                         }
                     }

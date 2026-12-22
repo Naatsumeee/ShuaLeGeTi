@@ -7,16 +7,19 @@ import android.app.PendingIntent
 import android.content.Context
 import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.widget.RemoteViews
 import androidx.core.app.NotificationCompat
 import com.examhelper.shua.R
 
 /**
  * 番茄钟通知栏管理：
- * - 使用系统原生 Chronometer 倒计时（零轮询刷新，仅在开始/暂停/继续/结束等状态跃迁时更新）。
- * - Android 16 (API 36+) 安全启用实况通知（Live Updates / requestPromotedOngoing）。
+ * - 采用原生 Chronometer 零轮询倒计时，仅在开始/暂停/继续/结束状态跃迁时更新。
+ * - API 26–35：使用 DecoratedCustomViewStyle + RemoteViews <Chronometer>，兼容旧安卓与 MIUI/HyperOS 显示倒计时。
+ * - API 36+（Android 16/17）：保持标准样式并启用实况通知（requestPromotedOngoing + setShortCriticalText）。
  */
 object PomodoroNotification {
-    const val CHANNEL_TIMER = "pomodoro_timer"
+    const val CHANNEL_TIMER = "pomodoro_timer_v2"
     const val CHANNEL_FINISH = "pomodoro_finish"
     const val NOTIFICATION_ID = 41001
     const val FINISH_NOTIFICATION_ID = 41002
@@ -28,7 +31,7 @@ object PomodoroNotification {
                 NotificationChannel(
                     CHANNEL_TIMER,
                     "番茄钟计时",
-                    NotificationManager.IMPORTANCE_LOW
+                    NotificationManager.IMPORTANCE_DEFAULT
                 ).apply {
                     description = "显示番茄钟倒计时（由系统原生时钟驱动）"
                     setShowBadge(false)
@@ -70,7 +73,7 @@ object PomodoroNotification {
         }
 
         val text = when {
-            state.phase.isRunning -> "今日已完成 ${state.stats.todayCount} 次 · ${state.stats.todayMinutes} 分钟"
+            state.phase.isRunning -> "今日 ${state.stats.todayCount} 次 · ${state.stats.todayMinutes} 分钟"
             state.phase.isPaused -> "剩余 ${PomodoroEngine.formatCountdown(state.remainingMs)}"
             state.phase.isFinished -> state.finishedQuote.ifBlank { "点击返回刷了个题" }
             else -> "准备开始专注"
@@ -85,7 +88,7 @@ object PomodoroNotification {
             .setOnlyAlertOnce(true)
             .setSilent(true)
             .setCategory(NotificationCompat.CATEGORY_PROGRESS)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
             .setColor(state.accentColorArgb)
 
         if (state.phase.isRunning && state.endEpochMs > 0L) {
@@ -94,6 +97,21 @@ object PomodoroNotification {
                 .setShowWhen(true)
                 .setUsesChronometer(true)
                 .setChronometerCountDown(true)
+
+            // 旧版安卓与部分定制 ROM（如 MIUI）对标准 chronometer 展示不全，补充原生 RemoteViews 倒计时
+            if (Build.VERSION.SDK_INT < 36) {
+                val base = SystemClock.elapsedRealtime() + state.remainingMs.coerceAtLeast(0L)
+                val rv = RemoteViews(context.packageName, R.layout.notification_pomodoro).apply {
+                    setTextViewText(R.id.pomodoro_notif_title, title)
+                    setTextViewText(R.id.pomodoro_notif_sub, text)
+                    setChronometerCountDown(R.id.pomodoro_notif_chrono, true)
+                    setChronometer(R.id.pomodoro_notif_chrono, base, "%s", true)
+                    setTextColor(R.id.pomodoro_notif_chrono, state.accentColorArgb)
+                }
+                builder
+                    .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                    .setCustomContentView(rv)
+            }
         } else {
             builder
                 .setShowWhen(false)
@@ -105,7 +123,7 @@ object PomodoroNotification {
                 putBoolean("android.requestPromotedOngoing", true)
             }
             builder.addExtras(extras)
-            // 安全反射调用 Android 16 setShortCriticalText（compileSdk 35 下零报错）
+            // 安全反射调用 Android 16/17 setShortCriticalText（compileSdk 35 下零报错）
             runCatching {
                 val shortLabel = if (state.phase.isFocus) "专注" else "休息"
                 val m = NotificationCompat.Builder::class.java.getMethod(

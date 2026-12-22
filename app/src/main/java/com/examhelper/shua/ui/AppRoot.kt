@@ -387,7 +387,8 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                             onContinueAdd = { bankId -> navController.navigate(Routes.importFile(targetBankId = bankId)) },
                             onSearch = { navController.navigate(Routes.SEARCH) },
                             onOpenKnowledge = { navController.navigate(Routes.knowledgeList()) },
-                            onOpenAiFolder = { navController.navigate(Routes.aiBankFolder()) }
+                            onOpenAiFolder = { navController.navigate(Routes.aiBankFolder()) },
+                            showKnowledgeButton = !settings.showKnowledgeTab
                         )
                     }
                     composable(Routes.AI_BANK_FOLDER) { entry ->

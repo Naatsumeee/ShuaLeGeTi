@@ -2,8 +2,10 @@ package com.examhelper.shua
 
 import com.examhelper.shua.data.db.APP_DATABASE_VERSION
 import com.examhelper.shua.data.db.PomodoroSession
+import com.examhelper.shua.data.pomodoro.PomodoroDockAnchor
 import com.examhelper.shua.data.pomodoro.PomodoroEngine
 import com.examhelper.shua.data.pomodoro.PomodoroPhase
+import com.examhelper.shua.data.pomodoro.PomodoroState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -66,5 +68,14 @@ class PomodoroEngineTest {
         assertTrue(PomodoroPhase.BREAK_PAUSED.isPaused)
         assertTrue(PomodoroPhase.BREAK_PAUSED.isBreak)
         assertTrue(PomodoroPhase.FINISHED_FOCUS.isFinished)
+    }
+
+    @Test
+    fun `dock anchor and default state fields initialize cleanly`() {
+        val s = PomodoroState()
+        assertFalse(s.dockedInStudy)
+        assertEquals(0.92f, s.orbCenterXFrac, 0.001f)
+        val a = PomodoroDockAnchor(leftPx = 10f, topPx = 20f, widthPx = 300f, heightPx = 20f)
+        assertEquals(300f, a.widthPx, 0.001f)
     }
 }

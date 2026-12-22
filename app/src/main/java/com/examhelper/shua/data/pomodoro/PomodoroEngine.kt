@@ -29,6 +29,13 @@ data class PomodoroStatsSummary(
     val totalMinutes: Int = 0
 )
 
+data class PomodoroDockAnchor(
+    val leftPx: Float,
+    val topPx: Float,
+    val widthPx: Float,
+    val heightPx: Float
+)
+
 data class PomodoroState(
     val phase: PomodoroPhase = PomodoroPhase.IDLE,
     val focusMinutes: Int = 25,
@@ -40,7 +47,11 @@ data class PomodoroState(
     val stats: PomodoroStatsSummary = PomodoroStatsSummary(),
     val finishedQuote: String = "",
     val showInAppPanel: Boolean = false,
-    val accentColorArgb: Int = 0xFFD97757.toInt()
+    val accentColorArgb: Int = 0xFFD97757.toInt(),
+    val dockedInStudy: Boolean = false,
+    val dockAnchor: PomodoroDockAnchor? = null,
+    val orbCenterXFrac: Float = 0.92f,
+    val overlayRefreshTick: Int = 0
 )
 
 object PomodoroEngine {

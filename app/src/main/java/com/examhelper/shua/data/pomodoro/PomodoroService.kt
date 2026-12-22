@@ -62,7 +62,7 @@ class PomodoroService : Service() {
                         PomodoroNotification.notifyOngoing(this@PomodoroService, state)
                     }
                 }
-                overlayManager.render(state)
+                overlayManager.render(state, controller.foregroundTracker.isForeground.value)
                 if (state.phase == PomodoroPhase.IDLE) {
                     overlayManager.removeAll()
                     stopForeground(STOP_FOREGROUND_REMOVE)
@@ -75,6 +75,7 @@ class PomodoroService : Service() {
 
         serviceScope.launch {
             controller.foregroundTracker.isForeground.collect { inFg ->
+                overlayManager.render(controller.state.value, inFg)
                 if (inFg) {
                     guardJob?.cancel()
                     overlayManager.hideShield()

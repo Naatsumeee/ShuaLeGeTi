@@ -68,6 +68,35 @@ class PomodoroController(
         }
     }
 
+    fun setStudyDocked(docked: Boolean) {
+        if (_state.value.dockedInStudy != docked) {
+            _state.value = _state.value.copy(dockedInStudy = docked)
+        }
+    }
+
+    fun updateStudyDockAnchor(anchor: PomodoroDockAnchor) {
+        val cur = _state.value.dockAnchor
+        if (cur == null ||
+            kotlin.math.abs(cur.leftPx - anchor.leftPx) > 1f ||
+            kotlin.math.abs(cur.topPx - anchor.topPx) > 1f ||
+            kotlin.math.abs(cur.widthPx - anchor.widthPx) > 1f ||
+            kotlin.math.abs(cur.heightPx - anchor.heightPx) > 1f
+        ) {
+            _state.value = _state.value.copy(dockAnchor = anchor)
+        }
+    }
+
+    fun updateOrbCenterXFrac(frac: Float) {
+        val clamped = frac.coerceIn(0f, 1f)
+        if (kotlin.math.abs(_state.value.orbCenterXFrac - clamped) > 0.01f) {
+            _state.value = _state.value.copy(orbCenterXFrac = clamped)
+        }
+    }
+
+    fun requestOverlayRefresh() {
+        _state.value = _state.value.copy(overlayRefreshTick = _state.value.overlayRefreshTick + 1)
+    }
+
     fun updateConfig(
         focusMinutes: Int = _state.value.focusMinutes,
         breakMinutes: Int = _state.value.breakMinutes,

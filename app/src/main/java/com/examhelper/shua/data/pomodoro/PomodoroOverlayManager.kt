@@ -1,5 +1,8 @@
 package com.examhelper.shua.data.pomodoro
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
@@ -11,22 +14,24 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
-import android.widget.Button
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
+import com.examhelper.shua.ui.sound.Haptics
 import kotlin.math.abs
 
 /**
- * 原生 View 驱动的系统悬浮窗管理器（无 Compose 生命周期依赖，稳定可靠）：
- * 1. 圆形悬浮球（外圈加深进度环 + 等宽倒计时 + 拖动吸附边缘）；
- * 2. 点击展开简易配置与状态卡（含今日/累计统计、时长调节、增强模式、二次确认强行停止）；
- * 3. 计时结束放大庆祝卡片（励志小句 + 数据 + 开始休息/再来一轮/关闭）；
- * 4. 增强模式全屏拦截罩（双保险防止后台拉起限制导致防切出失效）。
+ * 原生 View 驱动的系统悬浮窗管理器：
+ * 1. 圆形悬浮球：位置记忆、外圈加深进度环、拖动吸边、震动反馈；
+ * 2. 点击从悬浮球位置丝滑展开菜单（无运行中时间调节、无异常矩形阴影、点击空白/返回键收起）；
+ * 3. 进入刷题页时平滑飞入并收进进度条下方倒计时条，离开时从倒计时条飞回原位；
+ * 4. 计时结束弹出放大庆祝卡片；增强模式支持全屏拦截罩。
  */
 class PomodoroOverlayManager(
     private val context: Context,
@@ -35,17 +40,39 @@ class PomodoroOverlayManager(
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val dm get() = context.resources.displayMetrics
     private fun dp(v: Float): Int = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, dm).toInt()
+    private val easeOut = PathInterpolator(0.22f, 1f, 0.36f, 1f)
+    private val easeIn = PathInterpolator(0.4f, 0f, 1f, 1f)
 
     private var orbView: PomodoroOrbView? = null
     private var orbParams: WindowManager.LayoutParams? = null
-    private var panelView: View? = null
+    private var panelBackdrop: FrameLayout? = null
+    private var panelCard: LinearLayout? = null
     private var shieldView: View? = null
+
+    private var savedOrbX: Int? = null
+    private var savedOrbY: Int? = null
     private var panelConfirmStop = false
     private var shieldConfirmStop = false
     private var lastPhase: PomodoroPhase = PomodoroPhase.IDLE
     private var panelVisible = false
+    private var isDockedHidden = false
+    private var panelAnimatingOut = false
+    private var dockAnimator: ValueAnimator? = null
 
-    fun render(state: PomodoroState) {
+    private fun orbSizePx(): Int = dp(62f)
+
+    private fun resolvedOrbX(sizePx: Int): Int {
+        val maxX = (dm.widthPixels - sizePx).coerceAtLeast(0)
+        return (savedOrbX ?: (maxX - dp(10f))).coerceIn(0, maxX)
+    }
+
+    private fun resolvedOrbY(sizePx: Int): Int {
+        val minY = dp(28f)
+        val maxY = (dm.heightPixels - sizePx - dp(28f)).coerceAtLeast(minY)
+        return (savedOrbY ?: dp(180f)).coerceIn(minY, maxY)
+    }
+
+    fun render(state: PomodoroState, appInForeground: Boolean = true) {
         if (!PomodoroPermissionHelper.hasOverlayPermission(context)) {
             removeAll()
             return
@@ -56,22 +83,36 @@ class PomodoroOverlayManager(
             }
             state.phase.isFinished -> {
                 if (lastPhase != state.phase) {
+                    dockAnimator?.cancel()
+                    isDockedHidden = false
                     panelConfirmStop = false
                     panelVisible = true
                     hideShield()
                     removeOrb()
-                    showOrUpdatePanel(state)
+                    showOrUpdatePanel(state, animateIn = true)
                 } else if (panelVisible) {
-                    showOrUpdatePanel(state)
+                    showOrUpdatePanel(state, animateIn = false)
                 }
             }
             else -> {
+                val shouldDock = state.dockedInStudy && appInForeground && !panelVisible
                 if (panelVisible) {
                     removeOrb()
-                    showOrUpdatePanel(state)
+                    showOrUpdatePanel(state, animateIn = false)
+                } else if (shouldDock) {
+                    removePanelImmediate()
+                    if (!isDockedHidden) {
+                        isDockedHidden = true
+                        animateOrbIntoDock(state)
+                    }
                 } else {
-                    removePanel()
-                    showOrUpdateOrb(state)
+                    removePanelImmediate()
+                    if (isDockedHidden) {
+                        isDockedHidden = false
+                        animateOrbOutOfDock(state)
+                    } else {
+                        showOrUpdateOrb(state)
+                    }
                 }
                 if (shieldView != null) {
                     updateShieldCountdown(state)
@@ -79,6 +120,82 @@ class PomodoroOverlayManager(
             }
         }
         lastPhase = state.phase
+    }
+
+    private fun animateOrbIntoDock(state: PomodoroState) {
+        dockAnimator?.cancel()
+        val orb = orbView ?: return
+        val lp = orbParams ?: return
+        val anchor = state.dockAnchor
+        if (anchor == null || anchor.widthPx <= 0f) {
+            removeOrb()
+            return
+        }
+        val sizePx = orbSizePx()
+        val startX = lp.x.toFloat()
+        val startY = lp.y.toFloat()
+        val targetX = anchor.leftPx + anchor.widthPx / 2f - sizePx / 2f
+        val targetY = anchor.topPx + anchor.heightPx / 2f - sizePx / 2f
+
+        dockAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 250L
+            interpolator = easeIn
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                lp.x = (startX + (targetX - startX) * f).toInt()
+                lp.y = (startY + (targetY - startY) * f).toInt()
+                orb.scaleX = 1f - 0.68f * f
+                orb.scaleY = 1f - 0.68f * f
+                orb.alpha = 1f - f
+                runCatching { wm.updateViewLayout(orb, lp) }
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (isDockedHidden) removeOrb()
+                }
+            })
+            start()
+        }
+    }
+
+    private fun animateOrbOutOfDock(state: PomodoroState) {
+        dockAnimator?.cancel()
+        val sizePx = orbSizePx()
+        val targetX = resolvedOrbX(sizePx).toFloat()
+        val targetY = resolvedOrbY(sizePx).toFloat()
+        val anchor = state.dockAnchor
+
+        showOrUpdateOrb(state)
+        val orb = orbView ?: return
+        val lp = orbParams ?: return
+        if (anchor == null || anchor.widthPx <= 0f) {
+            orb.scaleX = 1f; orb.scaleY = 1f; orb.alpha = 1f
+            return
+        }
+
+        val startX = anchor.leftPx + anchor.widthPx / 2f - sizePx / 2f
+        val startY = anchor.topPx + anchor.heightPx / 2f - sizePx / 2f
+        lp.x = startX.toInt()
+        lp.y = startY.toInt()
+        orb.scaleX = 0.32f
+        orb.scaleY = 0.32f
+        orb.alpha = 0f
+        runCatching { wm.updateViewLayout(orb, lp) }
+
+        dockAnimator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 270L
+            interpolator = easeOut
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                lp.x = (startX + (targetX - startX) * f).toInt()
+                lp.y = (startY + (targetY - startY) * f).toInt()
+                orb.scaleX = 0.32f + 0.68f * f
+                orb.scaleY = 0.32f + 0.68f * f
+                orb.alpha = f
+                runCatching { wm.updateViewLayout(orb, lp) }
+            }
+            start()
+        }
     }
 
     fun showShield(state: PomodoroState) {
@@ -110,45 +227,34 @@ class PomodoroOverlayManager(
             gravity = Gravity.CENTER
             setPadding(0, dp(10f), 0, dp(24f))
         }
-        val backBtn = Button(context).apply {
-            text = "立即返回刷了个题"
-            setTextColor(Color.WHITE)
-            background = roundedBg(state.accentColorArgb, dp(14f))
-            setPadding(dp(24f), dp(14f), dp(24f), dp(14f))
-            setOnClickListener {
+        val backBtn = styledOverlayButton("立即返回刷了个题", state.accentColorArgb, Color.WHITE) {
+            Haptics.tap()
+            hideShield()
+            runCatching { context.startActivity(PomodoroPermissionHelper.bringAppToFrontIntent(context)) }
+        }
+        val stopBtn = styledOverlayButton("强行停止", Color.argb(45, 255, 255, 255), Color.rgb(255, 170, 160)) { view ->
+            if (!shieldConfirmStop) {
+                Haptics.tick()
+                shieldConfirmStop = true
+                view.text = "再次点击确认停止"
+                view.background = roundedBg(Color.rgb(185, 55, 55), dp(12f))
+                view.setTextColor(Color.WHITE)
+            } else {
+                Haptics.ng()
                 hideShield()
-                runCatching { context.startActivity(PomodoroPermissionHelper.bringAppToFrontIntent(context)) }
+                controller.forceStop()
             }
         }
-        val stopRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            setPadding(0, dp(22f), 0, 0)
-        }
-        val stopBtn = Button(context).apply {
-            text = "强行停止"
-            setTextColor(Color.rgb(255, 160, 150))
-            background = roundedBg(Color.argb(40, 255, 255, 255), dp(12f))
-            setOnClickListener {
-                if (!shieldConfirmStop) {
-                    shieldConfirmStop = true
-                    text = "再次点击确认停止"
-                    background = roundedBg(Color.rgb(185, 55, 55), dp(12f))
-                    setTextColor(Color.WHITE)
-                } else {
-                    hideShield()
-                    controller.forceStop()
-                }
-            }
-        }
-        stopRow.addView(stopBtn)
         root.addView(title)
         root.addView(timer)
         root.addView(backBtn, LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
             LinearLayout.LayoutParams.WRAP_CONTENT
         ))
-        root.addView(stopRow)
+        root.addView(stopBtn, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.WRAP_CONTENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { topMargin = dp(20f) })
 
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.MATCH_PARENT,
@@ -181,8 +287,14 @@ class PomodoroOverlayManager(
             existing.update(state)
             return
         }
-        val sizePx = dp(62f)
+        val sizePx = orbSizePx()
         val orb = PomodoroOrbView(context).apply { update(state) }
+        val initX = resolvedOrbX(sizePx)
+        val initY = resolvedOrbY(sizePx)
+        savedOrbX = initX
+        savedOrbY = initY
+        controller.updateOrbCenterXFrac((initX + sizePx / 2f) / dm.widthPixels.coerceAtLeast(1))
+
         val lp = WindowManager.LayoutParams(
             sizePx,
             sizePx,
@@ -191,8 +303,8 @@ class PomodoroOverlayManager(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dm.widthPixels - sizePx - dp(14f)
-            y = dp(180f)
+            x = initX
+            y = initY
         }
         var downX = 0f
         var downY = 0f
@@ -202,9 +314,11 @@ class PomodoroOverlayManager(
         orb.setOnTouchListener { _, e ->
             when (e.action) {
                 MotionEvent.ACTION_DOWN -> {
+                    dockAnimator?.cancel()
                     downX = e.rawX; downY = e.rawY
                     startX = lp.x; startY = lp.y
                     moved = false
+                    orb.animate().scaleX(0.92f).scaleY(0.92f).setDuration(90L).start()
                     true
                 }
                 MotionEvent.ACTION_MOVE -> {
@@ -212,20 +326,45 @@ class PomodoroOverlayManager(
                     val dy = (e.rawY - downY).toInt()
                     if (abs(dx) > dp(4f) || abs(dy) > dp(4f)) moved = true
                     lp.x = (startX + dx).coerceIn(0, (dm.widthPixels - sizePx).coerceAtLeast(0))
-                    lp.y = (startY + dy).coerceIn(dp(24f), (dm.heightPixels - sizePx - dp(24f)).coerceAtLeast(dp(24f)))
+                    lp.y = (startY + dy).coerceIn(dp(28f), (dm.heightPixels - sizePx - dp(28f)).coerceAtLeast(dp(28f)))
+                    savedOrbX = lp.x
+                    savedOrbY = lp.y
                     runCatching { wm.updateViewLayout(orb, lp) }
                     true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!moved) {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    orb.animate().scaleX(1f).scaleY(1f).setDuration(110L).start()
+                    if (!moved && e.action == MotionEvent.ACTION_UP) {
+                        Haptics.tap()
+                        savedOrbX = lp.x
+                        savedOrbY = lp.y
+                        controller.updateOrbCenterXFrac((lp.x + sizePx / 2f) / dm.widthPixels.coerceAtLeast(1))
                         panelConfirmStop = false
                         panelVisible = true
                         removeOrb()
-                        showOrUpdatePanel(controller.state.value)
+                        showOrUpdatePanel(controller.state.value, animateIn = true)
                     } else {
                         val centerX = lp.x + sizePx / 2
-                        lp.x = if (centerX < dm.widthPixels / 2) dp(10f) else (dm.widthPixels - sizePx - dp(10f))
-                        runCatching { wm.updateViewLayout(orb, lp) }
+                        val snapX = if (centerX < dm.widthPixels / 2) dp(10f) else (dm.widthPixels - sizePx - dp(10f))
+                        val fromX = lp.x
+                        ValueAnimator.ofInt(fromX, snapX).apply {
+                            duration = 170L
+                            interpolator = easeOut
+                            addUpdateListener { a ->
+                                lp.x = a.animatedValue as Int
+                                savedOrbX = lp.x
+                                runCatching { wm.updateViewLayout(orb, lp) }
+                            }
+                            addListener(object : AnimatorListenerAdapter() {
+                                override fun onAnimationEnd(animation: Animator) {
+                                    savedOrbX = lp.x
+                                    savedOrbY = lp.y
+                                    controller.updateOrbCenterXFrac((lp.x + sizePx / 2f) / dm.widthPixels.coerceAtLeast(1))
+                                    Haptics.tick()
+                                }
+                            })
+                            start()
+                        }
                     }
                     true
                 }
@@ -239,41 +378,112 @@ class PomodoroOverlayManager(
         }
     }
 
-    private fun showOrUpdatePanel(state: PomodoroState) {
-        val current = panelView
-        if (current != null) {
+    private fun orbCenterOffsetFromScreenCenter(): Pair<Float, Float> {
+        val sizePx = orbSizePx()
+        val ox = resolvedOrbX(sizePx) + sizePx / 2f
+        val oy = resolvedOrbY(sizePx) + sizePx / 2f
+        return (ox - dm.widthPixels / 2f) to (oy - dm.heightPixels / 2f)
+    }
+
+    private fun collapsePanelToOrb() {
+        if (panelAnimatingOut) return
+        val card = panelCard
+        val backdrop = panelBackdrop
+        if (card == null || backdrop == null) {
+            panelVisible = false
+            removePanelImmediate()
+            val s = controller.state.value
+            if (s.phase.isActive) showOrUpdateOrb(s)
+            return
+        }
+        panelAnimatingOut = true
+        panelConfirmStop = false
+        val (dx, dy) = orbCenterOffsetFromScreenCenter()
+        backdrop.animate().alpha(0f).setDuration(170L).start()
+        card.animate()
+            .translationX(dx)
+            .translationY(dy)
+            .scaleX(0.28f)
+            .scaleY(0.28f)
+            .alpha(0f)
+            .setDuration(185L)
+            .setInterpolator(easeIn)
+            .withEndAction {
+                panelAnimatingOut = false
+                panelVisible = false
+                removePanelImmediate()
+                Haptics.settle()
+                val s = controller.state.value
+                if (s.phase.isActive) {
+                    if (s.dockedInStudy && controller.foregroundTracker.isForeground.value) {
+                        isDockedHidden = true
+                    } else {
+                        showOrUpdateOrb(s)
+                    }
+                }
+            }
+            .start()
+    }
+
+    private fun showOrUpdatePanel(state: PomodoroState, animateIn: Boolean) {
+        val current = panelCard
+        if (current != null && panelBackdrop != null) {
             val tag = current.tag as? String
             val expectedTag = if (state.phase.isFinished) "finished" else "config"
             if (tag == expectedTag) {
-                val tvTimer = current.findViewWithTag<TextView>("panel_timer")
-                tvTimer?.text = PomodoroEngine.formatCountdown(state.remainingMs)
-                val tvStats = current.findViewWithTag<TextView>("panel_stats")
-                tvStats?.text = "今日专注 ${state.stats.todayCount} 次 · ${state.stats.todayMinutes} 分钟\n累计专注 ${state.stats.totalCount} 次 · ${state.stats.totalMinutes} 分钟"
+                current.findViewWithTag<TextView>("panel_timer")?.text = PomodoroEngine.formatCountdown(state.remainingMs)
+                current.findViewWithTag<TextView>("panel_stats")?.text =
+                    "今日专注 ${state.stats.todayCount} 次 · ${state.stats.todayMinutes} 分钟\n累计专注 ${state.stats.totalCount} 次 · ${state.stats.totalMinutes} 分钟"
+                current.findViewWithTag<TextView>("panel_header")?.text = phaseHeader(state.phase)
+                current.findViewWithTag<TextView>("panel_pause_btn")?.text = if (state.phase.isRunning) "暂停" else "继续"
                 return
             }
-            removePanel()
+            removePanelImmediate()
+        }
+
+        val backdrop = object : FrameLayout(context) {
+            override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
+                    if (state.phase.isFinished) {
+                        panelVisible = false
+                        removePanelImmediate()
+                        controller.dismissFinished()
+                    } else {
+                        collapsePanelToOrb()
+                    }
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+        }.apply {
+            setBackgroundColor(Color.argb(88, 0, 0, 0))
+            isFocusableInTouchMode = true
+            setOnClickListener {
+                if (state.phase.isFinished) {
+                    panelVisible = false
+                    removePanelImmediate()
+                    controller.dismissFinished()
+                } else {
+                    Haptics.tick()
+                    collapsePanelToOrb()
+                }
+            }
         }
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             tag = if (state.phase.isFinished) "finished" else "config"
-            background = roundedBg(Color.rgb(255, 253, 248), dp(22f)).apply {
+            isClickable = true // 拦截内部点击，不触发蒙层关闭
+            background = roundedBg(Color.rgb(255, 253, 248), dp(24f)).apply {
                 setStroke(dp(1.2f), state.accentColorArgb)
             }
-            setPadding(dp(18f), dp(16f), dp(18f), dp(16f))
+            setPadding(dp(20f), dp(18f), dp(20f), dp(18f))
             elevation = dp(10f).toFloat()
         }
 
         val header = TextView(context).apply {
-            text = when (state.phase) {
-                PomodoroPhase.FINISHED_FOCUS -> "本轮专注圆满完成！"
-                PomodoroPhase.FINISHED_BREAK -> "休息结束啦"
-                PomodoroPhase.FOCUS_RUNNING -> "番茄钟 · 专注中"
-                PomodoroPhase.FOCUS_PAUSED -> "番茄钟 · 已暂停"
-                PomodoroPhase.BREAK_RUNNING -> "番茄钟 · 休息中"
-                PomodoroPhase.BREAK_PAUSED -> "番茄钟 · 休息暂停"
-                PomodoroPhase.IDLE -> "番茄钟"
-            }
+            tag = "panel_header"
+            text = phaseHeader(state.phase)
             textSize = 17f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.rgb(28, 27, 25))
@@ -287,18 +497,18 @@ class PomodoroOverlayManager(
                 textSize = 13.5f
                 setTextColor(Color.rgb(90, 84, 73))
                 gravity = Gravity.CENTER
-                setPadding(0, dp(8f), 0, dp(10f))
+                setPadding(0, dp(8f), 0, dp(12f))
             }
             card.addView(quoteTv)
         } else {
             val timerTv = TextView(context).apply {
                 tag = "panel_timer"
                 text = PomodoroEngine.formatCountdown(state.remainingMs)
-                textSize = 28f
-                typeface = Typeface.MONOSPACE
+                textSize = 30f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
                 setTextColor(state.accentColorArgb)
                 gravity = Gravity.CENTER
-                setPadding(0, dp(6f), 0, dp(6f))
+                setPadding(0, dp(8f), 0, dp(8f))
             }
             card.addView(timerTv)
         }
@@ -310,157 +520,167 @@ class PomodoroOverlayManager(
             setTextColor(Color.rgb(100, 94, 83))
             gravity = Gravity.CENTER
             background = roundedBg(Color.rgb(245, 240, 230), dp(12f))
-            setPadding(dp(12f), dp(8f), dp(12f), dp(8f))
+            setPadding(dp(12f), dp(9f), dp(12f), dp(9f))
         }
         card.addView(statsTv)
 
         if (state.phase.isFinished) {
             val actions = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(12f), 0, 0)
+                setPadding(0, dp(14f), 0, 0)
             }
-            val primaryBtn = Button(context).apply {
-                text = if (state.phase == PomodoroPhase.FINISHED_FOCUS) "开始休息 ${state.breakMinutes}m" else "再来一轮 ${state.focusMinutes}m"
-                setTextColor(Color.WHITE)
-                background = roundedBg(state.accentColorArgb, dp(12f))
-                setOnClickListener {
-                    panelVisible = false
-                    removePanel()
-                    if (state.phase == PomodoroPhase.FINISHED_FOCUS) controller.startBreak() else controller.startFocus()
-                }
+            val primaryBtn = styledOverlayButton(
+                if (state.phase == PomodoroPhase.FINISHED_FOCUS) "开始休息 ${state.breakMinutes}m" else "再来一轮 ${state.focusMinutes}m",
+                state.accentColorArgb,
+                Color.WHITE
+            ) {
+                Haptics.tap()
+                panelVisible = false
+                removePanelImmediate()
+                if (state.phase == PomodoroPhase.FINISHED_FOCUS) controller.startBreak() else controller.startFocus()
             }
-            val closeBtn = Button(context).apply {
-                text = "关闭"
-                setTextColor(Color.rgb(90, 84, 73))
-                background = roundedBg(Color.rgb(238, 234, 224), dp(12f))
-                setOnClickListener {
-                    panelVisible = false
-                    removePanel()
-                    controller.dismissFinished()
-                }
+            val closeBtn = styledOverlayButton("关闭", Color.rgb(238, 234, 224), Color.rgb(80, 75, 68)) {
+                Haptics.tap()
+                panelVisible = false
+                removePanelImmediate()
+                controller.dismissFinished()
             }
             actions.addView(primaryBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.4f).apply { marginEnd = dp(8f) })
             actions.addView(closeBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             card.addView(actions)
         } else {
-            // 时长微调行
-            val durRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER
-                setPadding(0, dp(10f), 0, dp(6f))
-            }
-            val focusTv = TextView(context).apply {
-                text = "专注 ${state.focusMinutes}m"
-                textSize = 12.5f
-                setTextColor(Color.rgb(40, 38, 35))
-            }
-            val fMinus = miniChipBtn("-") { controller.updateConfig(focusMinutes = state.focusMinutes - 5); focusTv.text = "专注 ${controller.state.value.focusMinutes}m" }
-            val fPlus = miniChipBtn("+") { controller.updateConfig(focusMinutes = state.focusMinutes + 5); focusTv.text = "专注 ${controller.state.value.focusMinutes}m" }
-            val breakTv = TextView(context).apply {
-                text = "休息 ${state.breakMinutes}m"
-                textSize = 12.5f
-                setTextColor(Color.rgb(40, 38, 35))
-                setPadding(dp(12f), 0, 0, 0)
-            }
-            val bMinus = miniChipBtn("-") { controller.updateConfig(breakMinutes = state.breakMinutes - 1); breakTv.text = "休息 ${controller.state.value.breakMinutes}m" }
-            val bPlus = miniChipBtn("+") { controller.updateConfig(breakMinutes = state.breakMinutes + 1); breakTv.text = "休息 ${controller.state.value.breakMinutes}m" }
-            durRow.addView(fMinus); durRow.addView(focusTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { setMargins(dp(4f), 0, dp(4f), 0) }); durRow.addView(fPlus)
-            durRow.addView(breakTv); durRow.addView(bMinus); durRow.addView(bPlus)
-            card.addView(durRow)
-
-            // 增强模式开关
+            // 运行中不再显示时间调整，只保留增强模式开关与操作按钮
             val enhRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(4f), 0, dp(8f))
+                setPadding(0, dp(10f), 0, dp(12f))
             }
             enhRow.addView(TextView(context).apply {
                 text = "增强模式（切出拉回）"
-                textSize = 12.5f
+                textSize = 13f
                 setTextColor(Color.rgb(40, 38, 35))
             }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             enhRow.addView(Switch(context).apply {
                 isChecked = state.enhancedMode
                 setOnCheckedChangeListener { _, checked ->
+                    Haptics.tick()
                     controller.updateConfig(enhancedMode = checked)
                 }
             })
             card.addView(enhRow)
 
-            // 暂停 / 收起
             val btnRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
             }
-            val pauseBtn = Button(context).apply {
-                text = if (state.phase.isRunning) "暂停" else "继续"
-                setTextColor(Color.WHITE)
-                background = roundedBg(state.accentColorArgb, dp(12f))
-                setOnClickListener { controller.togglePause() }
-            }
-            val hideBtn = Button(context).apply {
-                text = "收起"
-                setTextColor(Color.rgb(70, 66, 60))
-                background = roundedBg(Color.rgb(238, 234, 224), dp(12f))
-                setOnClickListener {
-                    panelVisible = false
-                    panelConfirmStop = false
-                    removePanel()
-                    showOrUpdateOrb(controller.state.value)
-                }
+            val pauseBtn = styledOverlayButton(
+                if (state.phase.isRunning) "暂停" else "继续",
+                state.accentColorArgb,
+                Color.WHITE
+            ) {
+                controller.togglePause()
+            }.apply { tag = "panel_pause_btn" }
+            val hideBtn = styledOverlayButton("收起", Color.rgb(238, 234, 224), Color.rgb(70, 66, 60)) {
+                Haptics.tick()
+                collapsePanelToOrb()
             }
             btnRow.addView(pauseBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8f) })
             btnRow.addView(hideBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             card.addView(btnRow)
 
-            // 强行停止（二次确认）
-            val stopBtn = Button(context).apply {
-                text = "强行停止"
-                setTextColor(Color.rgb(185, 55, 55))
-                background = roundedBg(Color.rgb(252, 232, 230), dp(12f))
-                setOnClickListener {
-                    if (!panelConfirmStop) {
-                        panelConfirmStop = true
-                        text = "确认强行停止？再次点击停止"
-                        setTextColor(Color.WHITE)
-                        background = roundedBg(Color.rgb(185, 55, 55), dp(12f))
-                    } else {
-                        panelVisible = false
-                        panelConfirmStop = false
-                        controller.forceStop()
-                    }
+            val stopBtn = styledOverlayButton("强行停止", Color.rgb(252, 232, 230), Color.rgb(185, 55, 55)) { view ->
+                if (!panelConfirmStop) {
+                    Haptics.tick()
+                    panelConfirmStop = true
+                    view.text = "确认强行停止？再次点击停止"
+                    view.setTextColor(Color.WHITE)
+                    view.background = roundedBg(Color.rgb(185, 55, 55), dp(12f))
+                } else {
+                    panelVisible = false
+                    panelConfirmStop = false
+                    removePanelImmediate()
+                    controller.forceStop()
                 }
             }
             card.addView(stopBtn, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(8f) })
+            ).apply { topMargin = dp(10f) })
         }
 
-        val widthPx = (dm.widthPixels * 0.82f).toInt().coerceAtMost(dp(340f))
-        val lp = WindowManager.LayoutParams(
-            widthPx,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+        val widthPx = (dm.widthPixels * 0.84f).toInt().coerceAtMost(dp(340f))
+        val cardLp = FrameLayout.LayoutParams(widthPx, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
+        backdrop.addView(card, cardLp)
+
+        val winLp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL,
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.CENTER
-        }
+        )
+
         runCatching {
-            wm.addView(card, lp)
-            panelView = card
+            wm.addView(backdrop, winLp)
+            panelBackdrop = backdrop
+            panelCard = card
+            backdrop.requestFocus()
+            if (animateIn) {
+                val (dx, dy) = orbCenterOffsetFromScreenCenter()
+                backdrop.alpha = 0f
+                backdrop.animate().alpha(1f).setDuration(200L).start()
+                card.translationX = dx
+                card.translationY = dy
+                card.scaleX = 0.28f
+                card.scaleY = 0.28f
+                card.alpha = 0f
+                card.animate()
+                    .translationX(0f)
+                    .translationY(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .alpha(1f)
+                    .setDuration(240L)
+                    .setInterpolator(easeOut)
+                    .withEndAction { Haptics.settle() }
+                    .start()
+            }
         }
     }
 
-    private fun miniChipBtn(label: String, onClick: () -> Unit): TextView = TextView(context).apply {
+    @SuppressLint("ClickableViewAccessibility")
+    private fun styledOverlayButton(
+        label: String,
+        bgColor: Int,
+        textColor: Int,
+        onClick: (TextView) -> Unit
+    ): TextView = TextView(context).apply {
         text = label
         textSize = 14f
         typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
-        setTextColor(Color.rgb(40, 38, 35))
-        background = roundedBg(Color.rgb(238, 234, 224), dp(8f))
-        setPadding(dp(8f), dp(2f), dp(8f), dp(2f))
-        setOnClickListener { onClick() }
+        setTextColor(textColor)
+        background = roundedBg(bgColor, dp(12f))
+        setPadding(dp(16f), dp(12f), dp(16f), dp(12f))
+        elevation = 0f
+        isClickable = true
+        setOnTouchListener { v, e ->
+            when (e.action) {
+                MotionEvent.ACTION_DOWN -> v.alpha = 0.78f
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> v.alpha = 1f
+            }
+            false
+        }
+        setOnClickListener { onClick(this) }
+    }
+
+    private fun phaseHeader(phase: PomodoroPhase): String = when (phase) {
+        PomodoroPhase.FINISHED_FOCUS -> "本轮专注圆满完成！"
+        PomodoroPhase.FINISHED_BREAK -> "休息结束啦"
+        PomodoroPhase.FOCUS_RUNNING -> "番茄钟 · 专注中"
+        PomodoroPhase.FOCUS_PAUSED -> "番茄钟 · 已暂停"
+        PomodoroPhase.BREAK_RUNNING -> "番茄钟 · 休息中"
+        PomodoroPhase.BREAK_PAUSED -> "番茄钟 · 休息暂停"
+        PomodoroPhase.IDLE -> "番茄钟"
     }
 
     private fun roundedBg(color: Int, radiusPx: Int): GradientDrawable = GradientDrawable().apply {
@@ -475,17 +695,21 @@ class PomodoroOverlayManager(
         orbParams = null
     }
 
-    private fun removePanel() {
-        panelView?.let { runCatching { wm.removeView(it) } }
-        panelView = null
+    private fun removePanelImmediate() {
+        panelBackdrop?.let { runCatching { wm.removeView(it) } }
+        panelBackdrop = null
+        panelCard = null
     }
 
     fun removeAll() {
+        dockAnimator?.cancel()
         removeOrb()
-        removePanel()
+        removePanelImmediate()
         hideShield()
         panelVisible = false
         panelConfirmStop = false
+        panelAnimatingOut = false
+        isDockedHidden = false
     }
 
     /** 圆形倒计时悬浮球：实心圆底 + 外圈加深环形进度条 */
