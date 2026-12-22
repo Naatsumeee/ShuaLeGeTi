@@ -102,7 +102,9 @@ class WrongBookPdfViewModel(
     private suspend fun load() {
         val questions = loadSourceQuestions()
         questionEntities = questions.associateBy { it.id }
-        val banks = bankDao.observeAll().first().filter { !it.archived }
+        val allBanks = bankDao.observeAll().first()
+        val archivedGroupIds = allBanks.filter { it.isGroup && it.archived }.map { it.id }.toSet()
+        val banks = allBanks.filter { !it.archived && (it.groupId == null || it.groupId !in archivedGroupIds) }
         val presentBankIds = questions.map { it.bankId }.distinct()
         val names = presentBankIds.mapNotNull { id ->
             banks.firstOrNull { it.id == id }?.let { id to it.name }

@@ -875,42 +875,16 @@ fun BankListScreen(
         )
     }
 
-    // 首页问 AI 面板：与刷题页同一个组件，样式与交互完全一致
+    // 首页问 AI 自由高度抽屉：与刷题页同一个组件，支持自由拖拽/全屏/收起与键盘防遮挡
     if (askOpen) {
-        val askSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-        var closing by remember { mutableStateOf(false) }
-        ModalBottomSheet(
-            onDismissRequest = {
-                Haptics.tap()
-                askVm.close()
-            },
-            containerColor = MaterialTheme.colorScheme.surface,
-            contentWindowInsets = { WindowInsets.ime },
-            // 保留半展开锚点：内容较高时可在半屏/全屏/关闭三档间拖动，
-            // 松手由 Material3 按 velocity 自动选择最近锚点。
-            sheetState = askSheetState
-        ) {
-            com.examhelper.shua.ui.study.AskAiPanel(
-                state = askState.copy(
-                    hint = "想问什么就问什么：概念、考点、复习方法都可以"
-                ),
-                onAsk = askVm::ask,
-                onClear = askVm::clear,
-                onDismiss = {
-                    if (closing) return@AskAiPanel
-                    closing = true
-                    Haptics.tap()
-                    reorderScope.launch {
-                        try {
-                            runCatching { askSheetState.hide() }
-                        } finally {
-                            closing = false
-                            askVm.close()
-                        }
-                    }
-                }
-            )
-        }
+        com.examhelper.shua.ui.study.AskAiSheetHost(
+            state = askState.copy(
+                hint = "想问什么就问什么：概念、考点、复习方法都可以"
+            ),
+            onAsk = askVm::ask,
+            onClear = askVm::clear,
+            onDismiss = askVm::close
+        )
     }
 }
 }

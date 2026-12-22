@@ -239,22 +239,22 @@ interface RecordDao {
     @Query("SELECT * FROM attempt_records WHERE questionId = :questionId ORDER BY answeredAt DESC LIMIT 1")
     suspend fun latestAttempt(questionId: Long): AttemptRecord?
 
-    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId WHERE COALESCE(b.archived, 0) = 0 AND r.answeredAt >= :since")
+    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.answeredAt >= :since")
     fun observeAttemptCountSince(since: Long): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId WHERE COALESCE(b.archived, 0) = 0 AND r.correctKnown = 1 AND r.answeredAt >= :since")
+    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.correctKnown = 1 AND r.answeredAt >= :since")
     fun observeKnownAttemptCountSince(since: Long): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId WHERE COALESCE(b.archived, 0) = 0 AND r.correct = 1 AND r.correctKnown = 1 AND r.answeredAt >= :since")
+    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.correct = 1 AND r.correctKnown = 1 AND r.answeredAt >= :since")
     fun observeCorrectCountSince(since: Long): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId WHERE COALESCE(b.archived, 0) = 0")
+    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0")
     fun observeTotalAttempts(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId WHERE COALESCE(b.archived, 0) = 0 AND r.correctKnown = 1")
+    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.correctKnown = 1")
     fun observeKnownTotalAttempts(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId WHERE COALESCE(b.archived, 0) = 0 AND r.correct = 1 AND r.correctKnown = 1")
+    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.correct = 1 AND r.correctKnown = 1")
     fun observeTotalCorrect(): Flow<Int>
 
     // 测试模式报告
@@ -268,13 +268,13 @@ interface RecordDao {
     suspend fun updateAttemptResult(id: Long, correct: Boolean, correctKnown: Boolean)
 
     // 热力图：日期聚合在 Kotlin 层做
-    @Query("SELECT r.answeredAt FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId WHERE COALESCE(b.archived, 0) = 0 AND r.answeredAt >= :since")
+    @Query("SELECT r.answeredAt FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.answeredAt >= :since")
     suspend fun timestampsSince(since: Long): List<Long>
 
-    @Query("SELECT r.answeredAt FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId WHERE COALESCE(b.archived, 0) = 0 AND r.answeredAt >= :since")
+    @Query("SELECT r.answeredAt FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.answeredAt >= :since")
     fun observeTimestampsSince(since: Long): Flow<List<Long>>
 
-    @Query("SELECT r.* FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId WHERE COALESCE(b.archived, 0) = 0 AND r.answeredAt >= :startMs AND r.answeredAt < :endMs ORDER BY r.answeredAt DESC, r.id DESC")
+    @Query("SELECT r.* FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.answeredAt >= :startMs AND r.answeredAt < :endMs ORDER BY r.answeredAt DESC, r.id DESC")
     fun observeAttemptsInRange(startMs: Long, endMs: Long): Flow<List<AttemptRecord>>
 
     // ---- 每日刷题时长 ----
@@ -349,7 +349,8 @@ interface RecordDao {
                SUM(CASE WHEN r.correctKnown = 1 AND r.correct = 1 THEN 1 ELSE 0 END) as ok
         FROM attempt_records r
         LEFT JOIN banks b ON b.id = r.bankId
-        WHERE COALESCE(b.archived, 0) = 0
+        LEFT JOIN banks g ON g.id = b.groupId
+        WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0
         GROUP BY r.bankId
     """)
     fun observeBankStats(): Flow<List<BankStatRow>>
@@ -358,17 +359,17 @@ interface RecordDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWrong(record: WrongRecord)
 
-    @Query("SELECT w.* FROM wrong_records w LEFT JOIN banks b ON b.id = w.bankId WHERE COALESCE(b.archived, 0) = 0 AND w.mastered = 0 ORDER BY w.lastWrongAt DESC")
+    @Query("SELECT w.* FROM wrong_records w LEFT JOIN banks b ON b.id = w.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND w.mastered = 0 ORDER BY w.lastWrongAt DESC")
     fun observeWrongBook(): Flow<List<WrongRecord>>
 
-    @Query("SELECT w.* FROM wrong_records w LEFT JOIN banks b ON b.id = w.bankId WHERE COALESCE(b.archived, 0) = 0 AND w.mastered = 1 ORDER BY w.lastWrongAt DESC")
+    @Query("SELECT w.* FROM wrong_records w LEFT JOIN banks b ON b.id = w.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND w.mastered = 1 ORDER BY w.lastWrongAt DESC")
     fun observeMasteredWrong(): Flow<List<WrongRecord>>
 
     @Query("SELECT * FROM wrong_records WHERE questionId = :questionId")
     suspend fun getWrong(questionId: Long): WrongRecord?
 
     /** 重点标记的分组：按标记时间无存储，统一按最近做错时间排 */
-    @Query("SELECT w.* FROM wrong_records w LEFT JOIN banks b ON b.id = w.bankId WHERE COALESCE(b.archived, 0) = 0 AND w.flagged = 1 ORDER BY w.lastWrongAt DESC")
+    @Query("SELECT w.* FROM wrong_records w LEFT JOIN banks b ON b.id = w.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND w.flagged = 1 ORDER BY w.lastWrongAt DESC")
     fun observeFlaggedWrong(): Flow<List<WrongRecord>>
 
     @Query("UPDATE wrong_records SET flagged = :flagged WHERE questionId = :questionId")
@@ -393,7 +394,7 @@ interface RecordDao {
     @Query("SELECT * FROM favorites WHERE questionId = :questionId")
     suspend fun getFavorite(questionId: Long): FavoriteRecord?
 
-    @Query("SELECT f.* FROM favorites f LEFT JOIN banks b ON b.id = f.bankId WHERE COALESCE(b.archived, 0) = 0 ORDER BY f.createdAt DESC")
+    @Query("SELECT f.* FROM favorites f LEFT JOIN banks b ON b.id = f.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 ORDER BY f.createdAt DESC")
     fun observeFavorites(): Flow<List<FavoriteRecord>>
 
     @Query("DELETE FROM attempt_records WHERE questionId = :questionId")
@@ -468,7 +469,7 @@ interface RecordDao {
     @Query("DELETE FROM kill_records WHERE questionId = :questionId")
     suspend fun removeKill(questionId: Long)
 
-    @Query("SELECT k.* FROM kill_records k LEFT JOIN banks b ON b.id = k.bankId WHERE COALESCE(b.archived, 0) = 0 ORDER BY k.killedAt DESC")
+    @Query("SELECT k.* FROM kill_records k LEFT JOIN banks b ON b.id = k.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 ORDER BY k.killedAt DESC")
     fun observeKills(): Flow<List<KillRecord>>
 
     @Query("SELECT * FROM kill_records WHERE questionId = :questionId")

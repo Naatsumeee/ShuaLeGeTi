@@ -162,7 +162,8 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
         }
         viewModelScope.launch {
             bankDao.observeAll().collect { allBanks ->
-                val activeIds = allBanks.filter { !it.archived }.map { it.id }.toSet()
+                val archivedGroupIds = allBanks.filter { it.isGroup && it.archived }.map { it.id }.toSet()
+                val activeIds = allBanks.filter { !it.archived && (it.groupId == null || it.groupId !in archivedGroupIds) }.map { it.id }.toSet()
                 if (_selectedBank.value != null && _selectedBank.value !in activeIds) {
                     _selectedBank.value = null
                 }
@@ -183,8 +184,10 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
             _lists.value = _lists.value.copy(bankNames = emptyMap())
             return
         }
-        val names = (banks ?: bankDao.observeAll().first())
-            .filter { !it.archived }
+        val allBanks = banks ?: bankDao.observeAll().first()
+        val archivedGroupIds = allBanks.filter { it.isGroup && it.archived }.map { it.id }.toSet()
+        val names = allBanks
+            .filter { !it.archived && (it.groupId == null || it.groupId !in archivedGroupIds) }
             .associate { it.id to it.name }
         // 合并题库后，旧题库 id 已搬走；错题记录里的 bankId 已随合并更新。
         // 题库组是聚合视图，不直接拥有错题，不在筛选器里显示空组；已归档题库不展示。

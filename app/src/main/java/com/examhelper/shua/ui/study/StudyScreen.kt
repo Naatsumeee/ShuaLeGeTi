@@ -668,47 +668,21 @@ fun StudyScreen(
         )
     }
 
-    // ---- 问 AI 追问面板 ----
+    // ---- 问 AI 自由高度抽屉 ----
     if (state.askOpen) {
-        val askSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-        var closing by remember { mutableStateOf(false) }
-        ModalBottomSheet(
-            onDismissRequest = {
-                com.examhelper.shua.ui.sound.Haptics.tap()
-                vm.closeAsk()
-            },
-            containerColor = MaterialTheme.colorScheme.surface,
-            contentWindowInsets = { WindowInsets.ime },
-            // 键盘弹起时面板自动上移，输入框不会被遮挡
-            // 半屏/全屏/关闭三档锚点，跟手阻尼与松手速度吸附由 Material3 完成。
-            sheetState = askSheetState
-        ) {
-            AskAiPanel(
-                state = com.examhelper.shua.ui.study.AskAiState(
-                    chat = state.chat,
-                    asking = state.asking,
-                    askStream = state.askStream,
-                    askError = state.askError,
-                    askModelName = state.askModelName,
-                    deepSolved = state.deepSolved
-                ),
-                onAsk = vm::ask,
-                onClear = vm::clearAsk,
-                onDismiss = {
-                    if (closing) return@AskAiPanel
-                    closing = true
-                    com.examhelper.shua.ui.sound.Haptics.tap()
-                    pageScope.launch {
-                        try {
-                            runCatching { askSheetState.hide() }
-                        } finally {
-                            closing = false
-                            vm.closeAsk()
-                        }
-                    }
-                }
-            )
-        }
+        AskAiSheetHost(
+            state = com.examhelper.shua.ui.study.AskAiState(
+                chat = state.chat,
+                asking = state.asking,
+                askStream = state.askStream,
+                askError = state.askError,
+                askModelName = state.askModelName,
+                deepSolved = state.deepSolved
+            ),
+            onAsk = vm::ask,
+            onClear = vm::clearAsk,
+            onDismiss = vm::closeAsk
+        )
     }
 
     // ---- 答题卡 ----
