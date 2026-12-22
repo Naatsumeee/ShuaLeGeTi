@@ -50,6 +50,7 @@ class SettingsViewModel(
         val hapticEnabled: Boolean = true,
         val hapticStrength: Int = 3,
         val hapticDuration: Int = 3,
+        val streakRewardEnabled: Boolean = true,
         val darkMode: Boolean? = null,
         val uiStyle: com.examhelper.shua.ui.theme.UiStyle = com.examhelper.shua.ui.theme.UiStyle.WARM_PAPER,
         val customParsePrompt: String = "",
@@ -96,6 +97,7 @@ class SettingsViewModel(
                     hapticEnabled = it.hapticEnabled,
                     hapticStrength = it.hapticStrength,
                     hapticDuration = it.hapticDuration,
+                    streakRewardEnabled = it.streakRewardEnabled,
                     darkMode = it.darkMode,
                     uiStyle = it.uiStyle,
                     customParsePrompt = it.customParsePrompt,
@@ -151,6 +153,9 @@ class SettingsViewModel(
         Haptics.setDuration(v)
         viewModelScope.launch { settingsStore.setHapticDuration(v) }
     }
+
+    fun setStreakRewardEnabled(v: Boolean) =
+        viewModelScope.launch { settingsStore.setStreakRewardEnabled(v) }
 
     /** null = 跟随系统；true/false = 强制橄榄夜读 / 暖纸 */
     fun setDarkMode(v: Boolean?) = viewModelScope.launch { settingsStore.setDarkMode(v) }

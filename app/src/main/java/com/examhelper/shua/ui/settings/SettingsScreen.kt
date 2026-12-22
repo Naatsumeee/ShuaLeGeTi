@@ -209,6 +209,13 @@ fun SettingsScreen(contentPadding: PaddingValues = PaddingValues(0.dp)) {
                         }
                         DividerLine()
                         SettingSwitchRow(
+                            title = "连对奖励反馈",
+                            subtitle = "连对 3/5 题展示边沿轻彩花、进度火苗与「手感火热」提示",
+                            checked = ui.streakRewardEnabled,
+                            onCheckedChange = vm::setStreakRewardEnabled
+                        )
+                        DividerLine()
+                        SettingSwitchRow(
                             title = "暗黑护眼",
                             subtitle = if (ui.darkMode == null) "跟随系统"
                             else if (ui.darkMode == true) "夜间配色" else "日间配色",

@@ -38,6 +38,8 @@ data class AppSettings(
     val hapticStrength: Int = 3,
     /** 震动时长：1..5（默认 3） */
     val hapticDuration: Int = 3,
+    /** 连对 3/5 题奖励反馈开关（彩花 + 震动 + 进度火苗） */
+    val streakRewardEnabled: Boolean = true,
     /** 暗黑护眼（橄榄柔光夜读）模式；null = 跟随系统 */
     val darkMode: Boolean? = null,
     /** 全局 UI 主题风格 */
@@ -75,6 +77,7 @@ class SettingsStore(private val context: Context) {
         val HAPTIC_ENABLED = booleanPreferencesKey("haptic_enabled")
         val HAPTIC_STRENGTH = intPreferencesKey("haptic_strength_v2")
         val HAPTIC_DURATION = intPreferencesKey("haptic_duration_v2")
+        val STREAK_REWARD_ENABLED = booleanPreferencesKey("streak_reward_enabled")
         val DARK_MODE = stringPreferencesKey("dark_mode") // "system" / "on" / "off"
         val UI_STYLE = stringPreferencesKey("ui_style")
         val CUSTOM_PARSE_PROMPT = stringPreferencesKey("custom_parse_prompt")
@@ -97,6 +100,7 @@ class SettingsStore(private val context: Context) {
             hapticEnabled = p[Keys.HAPTIC_ENABLED] ?: true,
             hapticStrength = (p[Keys.HAPTIC_STRENGTH] ?: 3).coerceIn(1, 5),
             hapticDuration = (p[Keys.HAPTIC_DURATION] ?: 3).coerceIn(1, 5),
+            streakRewardEnabled = p[Keys.STREAK_REWARD_ENABLED] ?: true,
             darkMode = when (p[Keys.DARK_MODE]) {
                 "on" -> true
                 "off" -> false
@@ -125,6 +129,7 @@ class SettingsStore(private val context: Context) {
     suspend fun setHapticEnabled(v: Boolean) = context.dataStore.edit { it[Keys.HAPTIC_ENABLED] = v }
     suspend fun setHapticStrength(v: Int) = context.dataStore.edit { it[Keys.HAPTIC_STRENGTH] = v.coerceIn(1, 5) }
     suspend fun setHapticDuration(v: Int) = context.dataStore.edit { it[Keys.HAPTIC_DURATION] = v.coerceIn(1, 5) }
+    suspend fun setStreakRewardEnabled(v: Boolean) = context.dataStore.edit { it[Keys.STREAK_REWARD_ENABLED] = v }
     suspend fun setDarkMode(v: Boolean?) = context.dataStore.edit {
         it[Keys.DARK_MODE] = when (v) {
             true -> "on"

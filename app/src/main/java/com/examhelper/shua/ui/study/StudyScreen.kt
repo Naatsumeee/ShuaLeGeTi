@@ -320,8 +320,14 @@ fun StudyScreen(
                                 val total = session?.total ?: 0
                                 if (total == 0) 0f else (session?.doneCount ?: 0).toFloat() / total
                             },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            showFlame = state.streakRewardEnabled && state.correctStreak >= 3,
+                            strongFlame = state.correctStreak >= 5
                         )
+                        if (state.streakRewardEnabled && state.correctStreak >= 3) {
+                            Spacer(Modifier.width(8.dp))
+                            StreakHotPill(streak = state.correctStreak)
+                        }
                         state.filterSummary?.let {
                             Spacer(Modifier.width(8.dp))
                             Text(
@@ -435,6 +441,7 @@ fun StudyScreen(
                                     0f,
                                     tween(durationMs, easing = FastOutSlowInEasing)
                                 )
+                                com.examhelper.shua.ui.sound.Haptics.settle()
                             } finally {
                                 if (btnAnimGen == gen) {
                                     Snapshot.withMutableSnapshot {
@@ -508,6 +515,7 @@ fun StudyScreen(
                                             Animatable(drag).animateTo(
                                                 -w, tween(durationMs, easing = FastOutSlowInEasing)
                                             ) { drag = value }
+                                            com.examhelper.shua.ui.sound.Haptics.settle()
                                             Snapshot.withMutableSnapshot {
                                                 snapCur = nxt
                                                 snapPrev = cur
@@ -525,6 +533,7 @@ fun StudyScreen(
                                             Animatable(drag).animateTo(
                                                 w, tween(durationMs, easing = FastOutSlowInEasing)
                                             ) { drag = value }
+                                            com.examhelper.shua.ui.sound.Haptics.settle()
                                             Snapshot.withMutableSnapshot {
                                                 snapCur = prv
                                                 snapPrev = null
@@ -746,6 +755,15 @@ fun StudyScreen(
         }
     }
 
+    // 连对 3 / 5 / 5n 题边沿轻彩花（仅解析显示时出现，切题 streakMilestone 清空即消失）
+    val milestone = state.streakMilestone
+    if (state.streakRewardEnabled && milestone != null && state.revealed && state.session?.finished != true) {
+        EdgeConfettiOverlay(
+            milestone = milestone,
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+
     toastMsg?.let { msg ->
         LaunchedEffect(msg) {
             kotlinx.coroutines.delay(1800)
@@ -844,20 +862,142 @@ private fun PeekPage(
 }
 
 @Composable
-private fun ProgressThin(progress: () -> Float, modifier: Modifier = Modifier) {    val extra = shuaColors
+private fun ProgressThin(
+    progress: () -> Float,
+    modifier: Modifier = Modifier,
+    showFlame: Boolean = false,
+    strongFlame: Boolean = false
+) {
+    val extra = shuaColors
+    val pct = progress().coerceIn(0f, 1f)
     Box(
         modifier
-            .height(4.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .height(if (showFlame) 14.dp else 4.dp),
+        contentAlignment = Alignment.CenterStart
     ) {
         Box(
             Modifier
-                .fillMaxWidth(progress().coerceIn(0f, 1f))
+                .fillMaxWidth()
                 .height(4.dp)
                 .clip(CircleShape)
-                .background(extra.terracotta)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(pct)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (showFlame) androidx.compose.ui.graphics.Brush.horizontalGradient(
+                            listOf(extra.terracotta, Color(0xFFFF8F42))
+                        ) else androidx.compose.ui.graphics.SolidColor(extra.terracotta)
+                    )
+            )
+        }
+        if (showFlame) {
+            val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "flame")
+            val pulse by inf.animateFloat(
+                initialValue = 0.85f,
+                targetValue = 1.15f,
+                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                    animation = tween(680, easing = FastOutSlowInEasing),
+                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+                ),
+                label = "flamePulse"
+            )
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val fx = (size.width * pct).coerceIn(6.dp.toPx(), size.width - 6.dp.toPx())
+                val fy = size.height * 0.5f
+                val r = (if (strongFlame) 5.5.dp.toPx() else 4.5.dp.toPx()) * pulse
+                drawCircle(
+                    color = Color(0xFFFFA94D).copy(alpha = if (strongFlame) 0.42f else 0.28f),
+                    radius = r * 1.6f,
+                    center = androidx.compose.ui.geometry.Offset(fx, fy)
+                )
+                drawCircle(
+                    color = Color(0xFFFF6B2B),
+                    radius = r,
+                    center = androidx.compose.ui.geometry.Offset(fx, fy)
+                )
+                drawCircle(
+                    color = Color(0xFFFFE599),
+                    radius = r * 0.46f,
+                    center = androidx.compose.ui.geometry.Offset(fx, fy - r * 0.1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreakHotPill(streak: Int) {
+    val bg = androidx.compose.ui.graphics.Brush.horizontalGradient(
+        listOf(Color(0xFFFF7A3C), Color(0xFFE0523B))
+    )
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(bg)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            "手感火热 ×$streak",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = Color.White,
+            maxLines = 1,
+            softWrap = false
         )
+    }
+}
+
+/** 仅在左右边缘飘落柔和轻彩花（不遮挡题干与解析） */
+@Composable
+private fun EdgeConfettiOverlay(milestone: Int, modifier: Modifier = Modifier) {
+    val count = if (milestone >= 5) 24 else 14
+    val progress = remember(milestone) { Animatable(0f) }
+    LaunchedEffect(milestone) {
+        progress.snapTo(0f)
+        progress.animateTo(1f, tween(durationMillis = 1500, easing = androidx.compose.animation.core.LinearEasing))
+    }
+    val particles = remember(milestone, count) {
+        val rng = java.util.Random(milestone * 31L + 7L)
+        val palette = listOf(
+            Color(0xFFFF8F5C), Color(0xFFF6C453), Color(0xFF7BC8A4),
+            Color(0xFF6DA9E4), Color(0xFFE88CB5)
+        )
+        List(count) { i ->
+            val leftSide = (i % 2 == 0)
+            Triple(
+                leftSide,
+                floatArrayOf(
+                    0.02f + rng.nextFloat() * 0.16f, // edge x fraction
+                    rng.nextFloat() * 0.18f,         // start y fraction
+                    0.35f + rng.nextFloat() * 0.55f, // fall speed
+                    (rng.nextFloat() - 0.5f) * 0.08f,// sway amp
+                    rng.nextFloat() * 360f           // init phase
+                ),
+                palette[i % palette.size]
+            )
+        }
+    }
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val t = progress.value
+        val alpha = if (t < 0.72f) 0.90f else (1f - t) / 0.28f * 0.90f
+        if (alpha <= 0.01f) return@Canvas
+        particles.forEach { (leftSide, p, col) ->
+            val baseX = if (leftSide) p[0] else 1f - p[0]
+            val x = (baseX + kotlin.math.sin((t * 6f + p[4]).toDouble()).toFloat() * p[3]) * size.width
+            val y = (p[1] + t * p[2]) * size.height
+            val w = 7.dp.toPx()
+            val h = 4.dp.toPx()
+            drawRoundRect(
+                color = col.copy(alpha = alpha),
+                topLeft = androidx.compose.ui.geometry.Offset(x - w / 2f, y - h / 2f),
+                size = androidx.compose.ui.geometry.Size(w, h),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+            )
+        }
     }
 }
 
@@ -1075,7 +1215,15 @@ private fun QuestionBody(
         }
     } else {
         val revealState = remember(q.id) { androidx.compose.animation.core.MutableTransitionState(showAnswer) }
+        val wasShownOnEnter = remember(q.id) { showAnswer }
+        val settledOnce = remember(q.id) { androidx.compose.runtime.mutableStateOf(false) }
         revealState.targetState = showAnswer
+        LaunchedEffect(revealState.isIdle, revealState.currentState) {
+            if (!wasShownOnEnter && !settledOnce.value && revealState.isIdle && revealState.currentState) {
+                settledOnce.value = true
+                com.examhelper.shua.ui.sound.Haptics.settle()
+            }
+        }
         androidx.compose.animation.AnimatedVisibility(
             visibleState = revealState,
             enter = androidx.compose.animation.expandVertically(

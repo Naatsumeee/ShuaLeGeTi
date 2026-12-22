@@ -32,6 +32,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -41,6 +43,10 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.AnnotatedString
@@ -94,7 +100,7 @@ object Latex {
 
     private val symbols: Map<String, String> = mapOf(
         // 运算
-        "times" to "×", "div" to "÷", "pm" to "±", "mp" to "∓", "cdot" to "·",
+        "times" to "×", "div" to "÷", "pm" to "±", "mp" to "∓", "cdot" to "⋅",
         "ast" to "∗", "star" to "⋆", "circ" to "∘", "bullet" to "•",
         "oplus" to "⊕", "ominus" to "⊖", "otimes" to "⊗", "odot" to "⊙",
         // 关系
@@ -131,7 +137,63 @@ object Latex {
         "bigvee" to "⋁", "bigwedge" to "⋀",
         "percent" to "%", "ell" to "ℓ", "hbar" to "ℏ", "Re" to "ℜ", "Im" to "ℑ",
         "aleph" to "ℵ", "dagger" to "†", "S" to "§", "P" to "¶",
-        "colon" to ":", "mid" to "∣", "nmid" to "∤", "backslash" to "\\"
+        "colon" to ":", "mid" to "∣", "nmid" to "∤", "backslash" to "\\",
+        "langle" to "⟨", "rangle" to "⟩", "lfloor" to "⌊", "rfloor" to "⌋",
+        "lceil" to "⌈", "rceil" to "⌉", "vert" to "|", "Vert" to "‖",
+        "implies" to "⟹", "iff" to "⟺", "setminus" to "∖"
+    )
+
+    private fun toBlackboardBold(s: String): String = buildString(s.length) {
+        for (ch in s) append(
+            when (ch) {
+                'R' -> "ℝ"; 'N' -> "ℕ"; 'Z' -> "ℤ"; 'Q' -> "ℚ"; 'C' -> "ℂ"
+                'E' -> "𝔼"; 'P' -> "ℙ"; 'F' -> "𝔽"; 'H' -> "ℍ"
+                else -> ch.toString()
+            }
+        )
+    }
+
+    private fun accentCombiningSuffix(name: String): String = when (name) {
+        "bar", "overline" -> "\u0304"
+        "vec" -> "\u20D7"
+        "hat", "widehat" -> "\u0302"
+        "dot" -> "\u0307"
+        "ddot" -> "\u0308"
+        "tilde", "widetilde" -> "\u0303"
+        "underline" -> "\u0332"
+        else -> ""
+    }
+
+    private fun accentKindOf(name: String): Int = when (name) {
+        "overline" -> 0
+        "underline" -> 1
+        "vec" -> 2
+        "dot" -> 3
+        "bar" -> 4
+        "hat", "widehat" -> 5
+        "tilde", "widetilde" -> 6
+        "ddot" -> 7
+        else -> 4
+    }
+
+    private fun readDelimiter(c: Cursor): String {
+        c.skipSpaces()
+        if (c.eof()) return ""
+        val d = c.take()
+        if (d == '\\') {
+            val dn = buildString { while (!c.eof() && c.peek()!!.isLetter()) append(c.take()) }
+            return if (dn.isEmpty()) {
+                if (c.eof()) "" else c.take().toString()
+            } else {
+                symbol(dn)
+            }
+        }
+        return if (d == '.') "" else d.toString()
+    }
+
+    internal data class InlineMathContent(
+        val text: AnnotatedString,
+        val inlineContent: Map<String, InlineTextContent>
     )
 
     /** 函数名：正体排布，不斜体 */
@@ -382,7 +444,7 @@ object Latex {
         source: String,
         baseSp: Float,
         italic: Boolean = true,
-        mathFontFamily: FontFamily = FontFamily.Serif
+        mathFontFamily: FontFamily = KatexFonts.Main
     ): AnnotatedString = buildAnnotatedString {
         emitFlat(Cursor(source), baseSp, italic, mathFontFamily)
     }
@@ -505,24 +567,47 @@ object Latex {
                 append('√')
                 append(if (body.length > 1) "($body)" else body)
             }
-            name == "text" || name == "mathrm" || name == "mbox" ||
-                name == "operatorname" || name == "textbf" || name == "mathbf" -> {
-                append(plain(readGroup(c), italic = false))
+            name == "text" || name == "mathrm" || name == "mbox" || name == "operatorname" -> {
+                withStyle(SpanStyle(fontFamily = mathFont, fontStyle = FontStyle.Normal)) {
+                    append(plain(readGroup(c), italic = false))
+                }
             }
-            name == "mathit" || name == "mathcal" || name == "mathbb" -> {
-                append(plain(readGroup(c), italic))
+            name == "textbf" || name == "mathbf" -> {
+                withStyle(SpanStyle(fontFamily = mathFont, fontStyle = FontStyle.Normal, fontWeight = FontWeight.Bold)) {
+                    append(plain(readGroup(c), italic = false))
+                }
+            }
+            name == "mathbb" -> {
+                withStyle(SpanStyle(fontFamily = KatexFonts.Ams, fontStyle = FontStyle.Normal)) {
+                    append(toBlackboardBold(plain(readGroup(c), italic = false)))
+                }
+            }
+            name == "mathit" || name == "mathcal" -> {
+                withStyle(SpanStyle(fontFamily = KatexFonts.MathItalic, fontStyle = FontStyle.Italic)) {
+                    append(plain(readGroup(c), italic))
+                }
             }
             name == "overline" || name == "bar" || name == "vec" || name == "hat" ||
-                name == "dot" || name == "tilde" || name == "underline" || name == "widehat" -> {
+                name == "dot" || name == "ddot" || name == "tilde" || name == "widetilde" ||
+                name == "underline" || name == "widehat" -> {
                 val body = plain(readGroup(c), italic)
-                append(if (name == "vec") body + "\u20D7" else body)
+                val suffix = accentCombiningSuffix(name)
+                withStyle(SpanStyle(fontFamily = KatexFonts.MathItalic, fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal)) {
+                    append(body)
+                }
+                if (suffix.isNotEmpty()) {
+                    withStyle(SpanStyle(fontFamily = KatexFonts.Main, fontStyle = FontStyle.Normal)) {
+                        append(suffix)
+                    }
+                }
             }
             name == "left" || name == "right" || name == "big" || name == "Big" ||
                 name == "bigg" || name == "Bigg" -> {
-                c.skipSpaces()
-                if (!c.eof()) {
-                    val d = c.take()
-                    append(if (d == '.') "" else d.toString())
+                val d = readDelimiter(c)
+                if (d.isNotEmpty()) {
+                    withStyle(SpanStyle(fontFamily = mathFont, fontStyle = FontStyle.Normal)) {
+                        append(d)
+                    }
                 }
             }
             name == "quad" -> append("\u2003")
@@ -542,7 +627,9 @@ object Latex {
                     append(name)
                 }
             }
-            else -> append(symbol(name))
+            else -> withStyle(SpanStyle(fontFamily = mathFont, fontStyle = FontStyle.Normal)) {
+                append(symbol(name))
+            }
         }
     }
 
@@ -637,12 +724,17 @@ object Latex {
                 }
                 idx + "√" + plain(readGroup(c), italic)
             }
-            name == "text" || name == "mathrm" || name == "mbox" || name == "operatorname" ->
+            name == "text" || name == "mathrm" || name == "mbox" || name == "operatorname" ||
+                name == "textbf" || name == "mathbf" ->
                 plain(readGroup(c), false)
-            name == "left" || name == "right" || name == "big" || name == "Big" -> {
-                c.skipSpaces()
-                if (c.eof()) "" else c.take().toString()
+            name == "mathbb" -> toBlackboardBold(plain(readGroup(c), false))
+            name == "overline" || name == "bar" || name == "vec" || name == "hat" ||
+                name == "widehat" || name == "dot" || name == "ddot" || name == "tilde" ||
+                name == "widetilde" || name == "underline" -> {
+                plain(readGroup(c), italic) + accentCombiningSuffix(name)
             }
+            name == "left" || name == "right" || name == "big" || name == "Big" ||
+                name == "bigg" || name == "Bigg" -> readDelimiter(c)
             name == "quad" -> " "
             name == "qquad" -> "  "
             functions.contains(name) -> name
@@ -678,7 +770,12 @@ object Latex {
 
     internal sealed interface Node {
         /** 普通文字；[roman] 为 true 表示正体（\text、函数名） */
-        data class Txt(val text: String, val roman: Boolean = false) : Node
+        data class Txt(
+            val text: String,
+            val roman: Boolean = false,
+            val bold: Boolean = false,
+            val blackboard: Boolean = false
+        ) : Node
         data class Seq(val items: List<Node>) : Node
         data class Frac(val num: List<Node>, val den: List<Node>) : Node
         data class Root(val index: List<Node>?, val body: List<Node>) : Node
@@ -881,8 +978,10 @@ object Latex {
             name == "text" || name == "mathrm" || name == "mbox" || name == "operatorname" ->
                 Node.Txt(plain(readGroup(c), italic = false), roman = true)
             name == "textbf" || name == "mathbf" ->
-                Node.Txt(plain(readGroup(c), italic = false), roman = true)
-            name == "mathit" || name == "mathcal" || name == "mathbb" ->
+                Node.Txt(plain(readGroup(c), italic = false), roman = true, bold = true)
+            name == "mathbb" ->
+                Node.Txt(toBlackboardBold(plain(readGroup(c), italic = false)), roman = true, blackboard = true)
+            name == "mathit" || name == "mathcal" ->
                 Node.Txt(plain(readGroup(c), italic = true))
             name == "overline" -> Node.Accent(0, groupNodes(c))
             name == "underline" -> Node.Accent(1, groupNodes(c))
@@ -890,15 +989,12 @@ object Latex {
             name == "dot" -> Node.Accent(3, groupNodes(c))
             name == "bar" -> Node.Accent(4, groupNodes(c))
             name == "hat" || name == "widehat" -> Node.Accent(5, groupNodes(c))
-            name == "tilde" -> Node.Accent(4, groupNodes(c))
+            name == "tilde" || name == "widetilde" -> Node.Accent(6, groupNodes(c))
+            name == "ddot" -> Node.Accent(7, groupNodes(c))
             name == "left" || name == "right" || name == "big" || name == "Big" ||
                 name == "bigg" || name == "Bigg" || name == "middle" -> {
-                c.skipSpaces()
-                if (c.eof()) null
-                else {
-                    val d = c.take()
-                    if (d == '.') null else Node.Txt(d.toString(), roman = true)
-                }
+                val d = readDelimiter(c)
+                if (d.isEmpty()) null else Node.Txt(d, roman = true)
             }
             name == "quad" -> Node.Gap(1.0f)
             name == "qquad" -> Node.Gap(2.0f)
@@ -1032,7 +1128,7 @@ object Latex {
         modifier: Modifier = Modifier,
         style: TextStyle = MaterialTheme.typography.bodyLarge,
         color: Color = MaterialTheme.colorScheme.onSurface,
-        mathFontFamily: FontFamily = FontFamily.Serif,
+        mathFontFamily: FontFamily = KatexFonts.Main,
         center: Boolean = true
     ) {
         val baseSp = if (style.fontSize.isSp) style.fontSize.value else 16f
@@ -1145,17 +1241,34 @@ object Latex {
         mathFont: FontFamily
     ) {
         when (node) {
-            is Node.Txt -> Text(
-                text = node.text,
-                style = style.copy(
-                    fontFamily = mathFont,
-                    fontSize = baseSp.sp,
-                    fontStyle = if (node.roman) FontStyle.Normal else FontStyle.Italic
-                ),
-                color = color,
-                maxLines = 1,
-                softWrap = false
-            )
+            is Node.Txt -> {
+                val annotated = buildAnnotatedString {
+                    val binaryOps = setOf('=', '+', '-', '±', '∓', '×', '÷', '⋅', '≤', '≥', '≠', '≈', '≡', '→', '⇒', '↔', '⇔')
+                    node.text.forEachIndexed { idx, ch ->
+                        val isAsciiLetter = ch.code in 0x41..0x5A || ch.code in 0x61..0x7A
+                        val isOp = ch in binaryOps
+                        if (isOp && idx > 0 && node.text[idx - 1] != ' ') append("\u2009")
+                        when {
+                            node.blackboard -> withStyle(SpanStyle(fontFamily = KatexFonts.Ams, fontStyle = FontStyle.Normal)) { append(ch) }
+                            node.bold -> withStyle(SpanStyle(fontFamily = mathFont, fontStyle = FontStyle.Normal, fontWeight = FontWeight.Bold)) { append(ch) }
+                            !node.roman && isAsciiLetter -> withStyle(SpanStyle(fontFamily = KatexFonts.MathItalic, fontStyle = FontStyle.Italic)) { append(ch) }
+                            else -> withStyle(SpanStyle(fontFamily = mathFont, fontStyle = FontStyle.Normal)) { append(ch) }
+                        }
+                        if (isOp && idx + 1 < node.text.length && node.text[idx + 1] != ' ') append("\u2009")
+                    }
+                }
+                Text(
+                    text = annotated,
+                    style = style.copy(
+                        fontFamily = mathFont,
+                        fontSize = baseSp.sp,
+                        fontStyle = FontStyle.Normal
+                    ),
+                    color = color,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
 
             is Node.Seq -> RenderNodes(node.items, baseSp, style, color, mathFont)
 
@@ -1243,46 +1356,59 @@ object Latex {
             }
 
             is Node.Accent -> {
-                val mark = when (node.kind) {
-                    2 -> "→"
-                    3 -> "·"
-                    4 -> "‾"
-                    5 -> "^"
-                    else -> ""
-                }
-                Column(
-                    modifier = Modifier.width(IntrinsicSize.Max),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    when (node.kind) {
-                        0, 2, 3, 4, 5 -> {
-                            if (mark.isNotEmpty()) {
-                                Text(
-                                    mark,
-                                    style = style.copy(
-                                        fontFamily = mathFont,
-                                        fontSize = (baseSp * 0.8f).sp
-                                    ),
-                                    color = color
-                                )
-                            } else {
-                                HorizontalDivider(
-                                    modifier = Modifier.fillMaxWidth().widthIn(min = 8.dp),
-                                    thickness = 1.dp,
-                                    color = color.copy(alpha = 0.8f)
-                                )
+                val topPad = if (node.kind == 1) 0.dp else (baseSp * 0.24f).dp
+                val botPad = if (node.kind == 1) (baseSp * 0.14f).dp else 0.dp
+                Box(
+                    modifier = Modifier
+                        .padding(top = topPad, bottom = botPad, start = 0.5.dp, end = 0.5.dp)
+                        .drawWithContent {
+                            drawContent()
+                            val sw = (baseSp * 0.068f).dp.toPx().coerceAtLeast(1.4f)
+                            val w = size.width
+                            val h = size.height
+                            val yTop = -sw * 0.8f
+                            val yBot = h + sw * 0.6f
+                            val cx = w * 0.5f
+                            when (node.kind) {
+                                0, 4 -> drawLine(color, Offset(0f, yTop), Offset(w, yTop), strokeWidth = sw, cap = StrokeCap.Round)
+                                1 -> drawLine(color, Offset(0f, yBot), Offset(w, yBot), strokeWidth = sw, cap = StrokeCap.Round)
+                                2 -> {
+                                    drawLine(color, Offset(0f, yTop), Offset(w, yTop), strokeWidth = sw, cap = StrokeCap.Round)
+                                    val ah = sw * 2.2f
+                                    val p = Path().apply {
+                                        moveTo(w - ah, yTop - ah * 0.7f)
+                                        lineTo(w, yTop)
+                                        lineTo(w - ah, yTop + ah * 0.7f)
+                                    }
+                                    drawPath(p, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                                }
+                                3 -> drawCircle(color, radius = sw * 0.95f, center = Offset(cx, yTop))
+                                7 -> {
+                                    val gap = sw * 2.1f
+                                    drawCircle(color, radius = sw * 0.8f, center = Offset(cx - gap, yTop))
+                                    drawCircle(color, radius = sw * 0.8f, center = Offset(cx + gap, yTop))
+                                }
+                                5 -> {
+                                    val peak = sw * 2.6f
+                                    val p = Path().apply {
+                                        moveTo(0.5f, yTop + peak * 0.25f)
+                                        lineTo(cx, yTop - peak * 0.75f)
+                                        lineTo(w - 0.5f, yTop + peak * 0.25f)
+                                    }
+                                    drawPath(p, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                                }
+                                6 -> {
+                                    val amp = sw * 1.4f
+                                    val p = Path().apply {
+                                        moveTo(0f, yTop)
+                                        cubicTo(w * 0.30f, yTop - amp * 2f, w * 0.70f, yTop + amp * 2f, w, yTop)
+                                    }
+                                    drawPath(p, color, style = Stroke(sw, cap = StrokeCap.Round))
+                                }
                             }
                         }
-                        else -> Unit
-                    }
+                ) {
                     RenderNodes(node.body, baseSp, style, color, mathFont)
-                    if (node.kind == 1) {
-                        HorizontalDivider(
-                            modifier = Modifier.fillMaxWidth().widthIn(min = 8.dp),
-                            thickness = 1.dp,
-                            color = color.copy(alpha = 0.8f)
-                        )
-                    }
                 }
             }
 
@@ -1582,7 +1708,7 @@ object Latex {
         modifier: Modifier = Modifier,
         style: TextStyle = MaterialTheme.typography.bodyLarge,
         color: Color = MaterialTheme.colorScheme.onSurface,
-        mathFontFamily: FontFamily = FontFamily.Serif,
+        mathFontFamily: FontFamily = KatexFonts.Main,
         maxLines: Int = Int.MAX_VALUE,
         textAlign: TextAlign? = null,
         allowDisplay: Boolean = true,

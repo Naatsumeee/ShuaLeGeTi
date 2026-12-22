@@ -209,6 +209,20 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
         val showBottomBar = currentRoute in activeRoutes
+        val lastNavEntryId = remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+        val lastNavRoute = remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
+        androidx.compose.runtime.LaunchedEffect(backStackEntry?.id) {
+            val id = backStackEntry?.id ?: return@LaunchedEffect
+            val prevId = lastNavEntryId.value
+            val prevRoute = lastNavRoute.value
+            lastNavEntryId.value = id
+            lastNavRoute.value = currentRoute
+            if (prevId != null && prevId != id) {
+                val delayMs = if (isTabToTab(prevRoute, currentRoute, activeRoutes)) 155L else 220L
+                kotlinx.coroutines.delay(delayMs)
+                com.examhelper.shua.ui.sound.Haptics.settle()
+            }
+        }
         val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val overlayHost = remember { RootOverlayHost() }
 

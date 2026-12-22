@@ -77,6 +77,11 @@ data class StudyUiState(
     val answeredQuestionIds: Set<Long> = emptySet(),
     /** 当前轮次有序题目 ID 列表（供答题卡对照） */
     val queueQuestionIds: List<Long> = emptyList(),
+    /** 当前连对题数（仅计有参考答案或自评判分，答错归零） */
+    val correctStreak: Int = 0,
+    /** 当前题触发的连对里程碑（3 / 5 / 10 / 15...），切题立即清空 */
+    val streakMilestone: Int? = null,
+    val streakRewardEnabled: Boolean = true,
     val toast: String? = null
 )
 
@@ -235,6 +240,10 @@ class StudyViewModel(
         viewModelScope.launch {
             appSettings = settingsStore.settings.first()
             reload()
+            settingsStore.settings.collect { latest ->
+                appSettings = latest
+                _state.value = _state.value.copy(streakRewardEnabled = latest.streakRewardEnabled)
+            }
         }
     }
 
@@ -289,6 +298,9 @@ class StudyViewModel(
             roundWrongOnly = roundWrongFilter != null,
             answeredQuestionIds = roundAnswers.keys.toSet(),
             queueQuestionIds = sessionQueue.map { it.id },
+            correctStreak = 0,
+            streakMilestone = null,
+            streakRewardEnabled = appSettings.streakRewardEnabled,
             filterSummary = filter?.takeIf { !it.isDefault }?.let { f ->
                 buildList {
                     if (f.chapters.isNotEmpty()) add("${f.chapters.size}章")
@@ -346,14 +358,21 @@ class StudyViewModel(
         )
         // 先更新内存，再立即落库；翻页会等待这条写入，避免刚答完就被 reload 覆盖。
         roundAnswers[q.id] = answerStr to correct
-        // 震动只给一记：选项点击和判对错不叠加，否则用户听到的就是「震两下」。
-        // 答对/答错用不同手感，但仍然只有一次触发。
-        Haptics.click()
+        val (nextStreak, milestone) = updateStreak(s.correctStreak, correct)
+        val emitMilestone = if (appSettings.streakRewardEnabled && mode != StudyMode.RECITE) milestone else null
+        when {
+            emitMilestone != null -> Haptics.streak(emitMilestone)
+            correct == true -> Haptics.ok()
+            correct == false -> Haptics.ng()
+            else -> Haptics.click()
+        }
         // 记进「本轮错题」：完成页据此提供「刷本轮错题」入口
         if (correct == false) roundWrongIds.add(q.id)
         _state.value = _state.value.copy(
             answeredQuestionIds = roundAnswers.keys.toSet(),
-            roundWrongCount = roundWrongIds.size
+            roundWrongCount = roundWrongIds.size,
+            correctStreak = nextStreak,
+            streakMilestone = emitMilestone
         )
         answerWriteJob = viewModelScope.launch {
             runCatching {
@@ -391,12 +410,19 @@ class StudyViewModel(
         _state.value = s.copy(answered = true, correct = correct, revealed = true)
         roundAnswers[q.id] = s.textInput.trim().take(2000) to correct
         if (!correct) roundWrongIds.add(q.id)
+        val (nextStreak, milestone) = updateStreak(s.correctStreak, correct)
+        val emitMilestone = if (appSettings.streakRewardEnabled && mode != StudyMode.RECITE) milestone else null
         _state.value = _state.value.copy(
             answeredQuestionIds = roundAnswers.keys.toSet(),
-            roundWrongCount = roundWrongIds.size
+            roundWrongCount = roundWrongIds.size,
+            correctStreak = nextStreak,
+            streakMilestone = emitMilestone
         )
-        // 震动只给一记（与选择题一致），选对选错不额外加震
-        Haptics.click()
+        when {
+            emitMilestone != null -> Haptics.streak(emitMilestone)
+            correct -> Haptics.ok()
+            else -> Haptics.ng()
+        }
         answerWriteJob = viewModelScope.launch {
             runCatching {
                 studyRepo.submitAnswer(
@@ -476,7 +502,8 @@ class StudyViewModel(
             countdown = null,
             roundWrongCount = roundWrongIds.size,
             answeredQuestionIds = roundAnswers.keys.toSet(),
-            queueQuestionIds = sessionQueue.map { it.id }
+            queueQuestionIds = sessionQueue.map { it.id },
+            streakMilestone = null
         )
         navChannel.trySend(PersistNavTask(curSession.roundId, target, finished))
         if (newQ != null) {
@@ -1191,7 +1218,23 @@ class StudyViewModel(
         com.examhelper.shua.data.db.QuestionType.TERM -> "名词解释题"
     }
 
+    private fun updateStreak(current: Int, correct: Boolean?): Pair<Int, Int?> = when (correct) {
+        true -> {
+            val next = current + 1
+            next to resolveStreakMilestone(next)
+        }
+        false -> 0 to null
+        null -> current to null
+    }
+
     companion object {
+        /** 连对里程碑：3 题、5 题及后续每逢 5 的倍数（10/15/...） */
+        internal fun resolveStreakMilestone(streak: Int): Int? = when {
+            streak == 3 -> 3
+            streak >= 5 && streak % 5 == 0 -> streak
+            else -> null
+        }
+
         internal fun buildAskMessages(
             baseContext: String,
             history: List<ChatTurn>,
