@@ -33,6 +33,7 @@ class PomodoroService : Service() {
 
     private var lastNotifiedPhase: PomodoroPhase? = null
     private var lastNotifiedEnhanced: Boolean? = null
+    private var lastNotifiedSecond: Long = -1L
     private var lastPullBackAt = 0L
     private var guardJob: Job? = null
 
@@ -52,12 +53,17 @@ class PomodoroService : Service() {
         }
         lastNotifiedPhase = controller.state.value.phase
         lastNotifiedEnhanced = controller.state.value.enhancedMode
+        lastNotifiedSecond = ((controller.state.value.remainingMs.coerceAtLeast(0L) + 999L) / 1000L)
 
         serviceScope.launch {
             controller.state.collect { state ->
-                if (state.phase != lastNotifiedPhase || state.enhancedMode != lastNotifiedEnhanced) {
+                val curSec = ((state.remainingMs.coerceAtLeast(0L) + 999L) / 1000L)
+                val stateChanged = state.phase != lastNotifiedPhase || state.enhancedMode != lastNotifiedEnhanced
+                val islandTickChanged = Build.VERSION.SDK_INT >= 36 && state.phase.isRunning && curSec != lastNotifiedSecond
+                if (stateChanged || islandTickChanged) {
                     lastNotifiedPhase = state.phase
                     lastNotifiedEnhanced = state.enhancedMode
+                    lastNotifiedSecond = curSec
                     if (state.phase != PomodoroPhase.IDLE) {
                         PomodoroNotification.notifyOngoing(this@PomodoroService, state)
                     }
