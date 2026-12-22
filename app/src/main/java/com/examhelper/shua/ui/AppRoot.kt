@@ -43,12 +43,15 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import coil.compose.AsyncImage
 import com.examhelper.shua.data.storage.ThemeAssetStore
+import com.examhelper.shua.ui.pomodoro.PomodoroDialog
+import com.examhelper.shua.ui.pomodoro.PomodoroInAppFloatingOrb
 import com.examhelper.shua.ui.settings.AppearanceScreen
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
@@ -232,6 +235,11 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
         }
         val topInset = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
         val overlayHost = remember { RootOverlayHost() }
+        val pomodoroController = remember { ShuaApp.instance.container.pomodoroController }
+        val primaryArgb = MaterialTheme.colorScheme.primary.toArgb()
+        androidx.compose.runtime.LaunchedEffect(primaryArgb) {
+            pomodoroController.updateAccentColor(primaryArgb)
+        }
 
         CompositionLocalProvider(LocalRootOverlayHost provides overlayHost) {
             Box(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -670,6 +678,8 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                     }
                 }
             }
+            PomodoroInAppFloatingOrb(pomodoroController)
+            PomodoroDialog(pomodoroController)
             overlayHost.content.value?.invoke()
         }
         }

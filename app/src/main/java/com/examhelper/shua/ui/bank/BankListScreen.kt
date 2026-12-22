@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.Icons
@@ -186,6 +187,21 @@ fun BankListScreen(
                 .padding(top = contentPadding.calculateTopPadding() + 4.dp)
         ) {
             CompactTopBar(title = "刷题") {
+                val pomodoroCtrl = remember { com.examhelper.shua.ShuaApp.instance.container.pomodoroController }
+                val pomodoroState by pomodoroCtrl.state.collectAsState()
+                val compactBar = com.examhelper.shua.ui.theme.isCompactWidth()
+                val iconGap = if (compactBar) 4.dp else 6.dp
+                com.examhelper.shua.ui.theme.GlassIconButton(
+                    icon = Icons.Filled.Timer,
+                    contentDescription = "番茄钟",
+                    tint = if (pomodoroState.phase.isActive) extra.terracottaDeep else MaterialTheme.colorScheme.onSurfaceVariant,
+                    containerColor = if (pomodoroState.phase.isActive) extra.terracottaSoft else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    onClick = {
+                        Haptics.tap()
+                        pomodoroCtrl.openPanel()
+                    }
+                )
+                Spacer(Modifier.width(iconGap))
                 if (allBanks.isNotEmpty()) {
                     com.examhelper.shua.ui.theme.GlassIconButton(
                         icon = Icons.Filled.Edit,
@@ -198,20 +214,20 @@ fun BankListScreen(
                             if (!editMode) selected.clear()
                         }
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(iconGap))
                 }
                 com.examhelper.shua.ui.theme.GlassIconButton(
                     icon = Icons.Filled.Hub,
                     contentDescription = "知识库",
                     onClick = onOpenKnowledge
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(iconGap))
                 com.examhelper.shua.ui.theme.GlassIconButton(
                     icon = Icons.Filled.Search,
                     contentDescription = "搜索",
                     onClick = onSearch
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(iconGap))
                 // 问 AI：与刷题页同一套按钮与面板，只是没有「当前题目」上下文
                 com.examhelper.shua.ui.study.AskAiButton(
                     compact = true,
@@ -220,7 +236,7 @@ fun BankListScreen(
                         if (askOpen) askVm.close() else askVm.toggle()
                     }
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(iconGap))
                 // 导入入口放标题栏，紧挨搜索键右边 —— 原来右下角的悬浮按钮
                 // 会挡住列表最后一张卡片，而且不够显眼。
                 Box {

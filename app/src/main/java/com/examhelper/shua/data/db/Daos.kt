@@ -838,3 +838,21 @@ interface AiPracticeDao {
     @Query("DELETE FROM ai_practice_questions")
     suspend fun deleteAllQuestions()
 }
+
+@Dao
+interface PomodoroDao {
+    @Insert
+    suspend fun insert(session: PomodoroSession): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(sessions: List<PomodoroSession>)
+
+    @Query("SELECT * FROM pomodoro_sessions ORDER BY startedAt DESC")
+    suspend fun allSessions(): List<PomodoroSession>
+
+    @Query("SELECT * FROM pomodoro_sessions ORDER BY startedAt DESC")
+    fun observeAll(): Flow<List<PomodoroSession>>
+
+    @Query("DELETE FROM pomodoro_sessions")
+    suspend fun deleteAll()
+}

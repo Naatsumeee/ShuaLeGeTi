@@ -5,6 +5,8 @@ import com.examhelper.shua.data.db.AppDatabase
 import com.examhelper.shua.data.llm.BalanceClient
 import com.examhelper.shua.data.llm.AiUsageRecorder
 import com.examhelper.shua.data.llm.LlmClient
+import com.examhelper.shua.data.pomodoro.AppForegroundTracker
+import com.examhelper.shua.data.pomodoro.PomodoroController
 import com.examhelper.shua.data.repo.AiPracticeRepository
 import com.examhelper.shua.data.repo.BankRepository
 import com.examhelper.shua.data.repo.KnowledgeRepository
@@ -24,6 +26,13 @@ class AppContainer(app: Application) {
     val localDataRepo: LocalDataRepository = LocalDataRepository(database, settingsStore = settings)
     val knowledgeRepo: KnowledgeRepository = KnowledgeRepository(database)
     val aiPracticeRepo: AiPracticeRepository = AiPracticeRepository(database)
+    val foregroundTracker: AppForegroundTracker = AppForegroundTracker()
+    val pomodoroController: PomodoroController = PomodoroController(
+        app = app,
+        pomodoroDao = database.pomodoroDao(),
+        settingsStore = settings,
+        foregroundTracker = foregroundTracker
+    )
 }
 
 class ShuaApp : Application() {
@@ -34,6 +43,7 @@ class ShuaApp : Application() {
         super.onCreate()
         instance = this
         container = AppContainer(this)
+        registerActivityLifecycleCallbacks(container.foregroundTracker)
         // 清理过期的临时文件（PDF 落地、拍照输出等），只删过期的，不碰正在跑的任务
         runCatching {
             val app = this

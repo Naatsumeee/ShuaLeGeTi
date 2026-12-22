@@ -13,6 +13,7 @@ import com.examhelper.shua.data.db.KnowledgeBase
 import com.examhelper.shua.data.db.KnowledgeLink
 import com.examhelper.shua.data.db.KnowledgeNode
 import com.examhelper.shua.data.db.KnowledgeStylePreset
+import com.examhelper.shua.data.db.PomodoroSession
 import com.examhelper.shua.data.db.Question
 import com.examhelper.shua.data.db.QuestionBank
 import com.examhelper.shua.data.db.QuestionType
@@ -71,6 +72,7 @@ class LocalDataRepository(
     private val progressDao = db.progressDao()
     private val knowledgeDao = db.knowledgeDao()
     private val aiPracticeDao = db.aiPracticeDao()
+    private val pomodoroDao = db.pomodoroDao()
 
     data class ExportSummary(
         val fileName: String,
@@ -209,6 +211,7 @@ class LocalDataRepository(
                 recordDao.deleteAllKills()
                 recordDao.deleteAllDailyDurations()
                 recordDao.clearAllProgress()
+                pomodoroDao.deleteAll()
                 aiPracticeDao.deleteAllQuestions()
                 aiPracticeDao.deleteAllSessions()
                 knowledgeDao.deleteAllLinks()
@@ -413,6 +416,24 @@ class LocalDataRepository(
                     durationsToInsert.chunked(500).forEach { recordDao.insertDailyDurations(it) }
                 }
 
+                val pomodorosToInsert = archive.records["pomodoroSessions"]?.jsonArray.orEmpty().mapNotNull { el ->
+                    val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+                    val dayKey = obj["dayKey"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                    PomodoroSession(
+                        dayKey = dayKey,
+                        startedAt = obj["startedAt"]?.jsonPrimitive?.longOrNull ?: now,
+                        endedAt = obj["endedAt"]?.jsonPrimitive?.longOrNull ?: now,
+                        focusMinutes = (obj["focusMinutes"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0),
+                        plannedMinutes = (obj["plannedMinutes"]?.jsonPrimitive?.intOrNull ?: 25).coerceAtLeast(1),
+                        completed = obj["completed"]?.jsonPrimitive?.booleanOrNull ?: true,
+                        enhancedMode = obj["enhancedMode"]?.jsonPrimitive?.booleanOrNull ?: false
+                    )
+                }
+                if (pomodorosToInsert.isNotEmpty()) {
+                    pomodorosToInsert.chunked(500).forEach { pomodoroDao.insertAll(it) }
+                }
+
                 archive.knowledge?.let { kObj ->
                     val (oldKbIdToNew, oldNodeIdToNew) = restoreKnowledgeBundle(kObj, oldBankIdToNew, oldQuestionIdToNew, now)
                     // 回填 AI 出题库的 aiKbId 与题目的 knowledgeNodeIdsJson 新 ID 映射
@@ -520,6 +541,7 @@ class LocalDataRepository(
         val favorites = recordDao.allFavorites()
         val kills = recordDao.allKills()
         val durations = recordDao.allDailyDurations()
+        val pomodoros = pomodoroDao.allSessions()
         val questions = questionDao.getByIds(
             (attempts.map { it.questionId } + wrong.map { it.questionId } +
                 favorites.map { it.questionId } + kills.map { it.questionId }).distinct()
@@ -554,6 +576,11 @@ class LocalDataRepository(
             }) } })
             put("studyDurations", buildJsonArray { durations.forEach { d -> add(buildJsonObject {
                 put("dayKey", d.dayKey); put("durationMs", d.durationMs); put("updatedAt", d.updatedAt)
+            }) } })
+            put("pomodoroSessions", buildJsonArray { pomodoros.forEach { p -> add(buildJsonObject {
+                put("dayKey", p.dayKey); put("startedAt", p.startedAt); put("endedAt", p.endedAt)
+                put("focusMinutes", p.focusMinutes); put("plannedMinutes", p.plannedMinutes)
+                put("completed", p.completed); put("enhancedMode", p.enhancedMode)
             }) } })
         }
         return Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), json)

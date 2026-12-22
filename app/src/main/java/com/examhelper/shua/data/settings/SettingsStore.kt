@@ -69,7 +69,13 @@ data class AppSettings(
     /** 是否在底部悬浮导航栏固定显示「知识库」Tab（默认关闭） */
     val showKnowledgeTab: Boolean = false,
     /** 神经图谱外观与物理力度参数 */
-    val graphSettings: GraphSettings = GraphSettings()
+    val graphSettings: GraphSettings = GraphSettings(),
+    /** 番茄钟默认专注分钟数 */
+    val pomodoroFocusMinutes: Int = 25,
+    /** 番茄钟默认休息分钟数 */
+    val pomodoroBreakMinutes: Int = 5,
+    /** 番茄钟增强模式（切出自动拉回/悬浮拦截罩） */
+    val pomodoroEnhancedMode: Boolean = false
 )
 
 class SettingsStore(private val context: Context) {
@@ -96,6 +102,9 @@ class SettingsStore(private val context: Context) {
         val ONBOARDED = booleanPreferencesKey("onboarded")
         val SHOW_KNOWLEDGE_TAB = booleanPreferencesKey("show_knowledge_tab")
         val GRAPH_SETTINGS = stringPreferencesKey("graph_settings")
+        val POMODORO_FOCUS_MIN = intPreferencesKey("pomodoro_focus_min")
+        val POMODORO_BREAK_MIN = intPreferencesKey("pomodoro_break_min")
+        val POMODORO_ENHANCED = booleanPreferencesKey("pomodoro_enhanced")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
@@ -133,7 +142,10 @@ class SettingsStore(private val context: Context) {
             showKnowledgeTab = p[Keys.SHOW_KNOWLEDGE_TAB] ?: false,
             graphSettings = p[Keys.GRAPH_SETTINGS]?.let { raw ->
                 runCatching { JsonCodec.json.decodeFromString<GraphSettings>(raw).clamped() }.getOrNull()
-            } ?: GraphSettings()
+            } ?: GraphSettings(),
+            pomodoroFocusMinutes = (p[Keys.POMODORO_FOCUS_MIN] ?: 25).coerceIn(5, 90),
+            pomodoroBreakMinutes = (p[Keys.POMODORO_BREAK_MIN] ?: 5).coerceIn(1, 30),
+            pomodoroEnhancedMode = p[Keys.POMODORO_ENHANCED] ?: false
         )
     }
 
@@ -203,4 +215,10 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { it[Keys.SHOW_KNOWLEDGE_TAB] = v }
     suspend fun setGraphSettings(v: GraphSettings) =
         context.dataStore.edit { it[Keys.GRAPH_SETTINGS] = JsonCodec.json.encodeToString(v.clamped()) }
+    suspend fun setPomodoroConfig(focusMin: Int, breakMin: Int, enhanced: Boolean) =
+        context.dataStore.edit {
+            it[Keys.POMODORO_FOCUS_MIN] = focusMin.coerceIn(5, 90)
+            it[Keys.POMODORO_BREAK_MIN] = breakMin.coerceIn(1, 30)
+            it[Keys.POMODORO_ENHANCED] = enhanced
+        }
 }
