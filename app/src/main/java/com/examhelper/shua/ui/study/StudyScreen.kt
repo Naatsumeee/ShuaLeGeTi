@@ -64,6 +64,7 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.StarBorder
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -78,6 +79,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -104,7 +106,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -305,6 +309,12 @@ fun StudyScreen(
                     val bodyState = if (frozen) stateFor(q) else state
 
                     // ---- 细进度条 + 题号 ----
+                    val pomodoroCtrl = remember { com.examhelper.shua.ShuaApp.instance.container.pomodoroController }
+                    val pomodoroState by pomodoroCtrl.state.collectAsState()
+                    DisposableEffect(pomodoroCtrl) {
+                        pomodoroCtrl.setStudyDocked(true)
+                        onDispose { pomodoroCtrl.setStudyDocked(false) }
+                    }
                     Row(
                         Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -320,8 +330,17 @@ fun StudyScreen(
                                 val total = session?.total ?: 0
                                 if (total == 0) 0f else (session?.doneCount ?: 0).toFloat() / total
                             },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f),
+                            showFlame = state.streakRewardEnabled && state.correctStreak >= 3,
+                            strongFlame = state.correctStreak >= 5
                         )
+                        if (state.streakRewardEnabled && state.correctStreak >= 3) {
+                            Spacer(Modifier.width(8.dp))
+                            StreakHotPill(streak = state.correctStreak, shieldReady = state.streakShieldReady)
+                        } else if (state.streakRewardEnabled && state.streakPaused) {
+                            Spacer(Modifier.width(8.dp))
+                            StreakPausedPill()
+                        }
                         state.filterSummary?.let {
                             Spacer(Modifier.width(8.dp))
                             Text(
@@ -330,6 +349,93 @@ fun StudyScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    // ---- 番茄钟停靠倒计时条（超紧凑 20dp，随悬浮球位置方向丝滑收进）----
+                    val expandFromLeft = pomodoroState.orbCenterXFrac < 0.5f
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = pomodoroState.phase.isActive,
+                        enter = androidx.compose.animation.expandVertically(
+                            animationSpec = tween(220, easing = FastOutSlowInEasing)
+                        ) + fadeIn(tween(180)) + androidx.compose.animation.slideInHorizontally(
+                            animationSpec = tween(240, easing = FastOutSlowInEasing),
+                            initialOffsetX = { w -> if (expandFromLeft) -w / 6 else w / 6 }
+                        ),
+                        exit = androidx.compose.animation.shrinkVertically(
+                            animationSpec = tween(180, easing = FastOutSlowInEasing)
+                        ) + fadeOut(tween(140))
+                    ) {
+                        val remProgress = com.examhelper.shua.data.pomodoro.PomodoroEngine
+                            .progressRemaining(pomodoroState.remainingMs, pomodoroState.totalDurationMs)
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 1.dp)
+                                .height(20.dp)
+                                .onGloballyPositioned { coords ->
+                                    val pos = coords.positionInWindow()
+                                    pomodoroCtrl.updateStudyDockAnchor(
+                                        com.examhelper.shua.data.pomodoro.PomodoroDockAnchor(
+                                            leftPx = pos.x,
+                                            topPx = pos.y,
+                                            widthPx = coords.size.width.toFloat(),
+                                            heightPx = coords.size.height.toFloat()
+                                        )
+                                    )
+                                }
+                                .clip(CircleShape)
+                                .background(extra.terracottaSoft.copy(alpha = 0.52f))
+                                .clickable {
+                                    com.examhelper.shua.ui.sound.Haptics.tap()
+                                    pomodoroCtrl.openPanel()
+                                }
+                                .padding(horizontal = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                Icons.Filled.Timer,
+                                contentDescription = null,
+                                tint = extra.terracottaDeep,
+                                modifier = Modifier.size(11.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                when {
+                                    pomodoroState.phase.isPaused -> "暂停"
+                                    pomodoroState.phase.isBreak -> "休息"
+                                    else -> "专注"
+                                },
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium
+                                ),
+                                color = extra.terracottaDeep,
+                                maxLines = 1
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .height(3.5.dp)
+                                    .clip(CircleShape)
+                                    .background(extra.terracotta.copy(alpha = 0.18f))
+                            ) {
+                                Box(
+                                    Modifier
+                                        .fillMaxWidth(remProgress)
+                                        .height(3.5.dp)
+                                        .clip(CircleShape)
+                                        .background(extra.terracotta)
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                com.examhelper.shua.data.pomodoro.PomodoroEngine
+                                    .formatCountdown(pomodoroState.remainingMs),
+                                style = monoStyle(11.sp, FontWeight.SemiBold),
+                                color = extra.terracottaDeep,
+                                maxLines = 1
                             )
                         }
                     }
@@ -435,6 +541,7 @@ fun StudyScreen(
                                     0f,
                                     tween(durationMs, easing = FastOutSlowInEasing)
                                 )
+                                com.examhelper.shua.ui.sound.Haptics.settle()
                             } finally {
                                 if (btnAnimGen == gen) {
                                     Snapshot.withMutableSnapshot {
@@ -508,6 +615,7 @@ fun StudyScreen(
                                             Animatable(drag).animateTo(
                                                 -w, tween(durationMs, easing = FastOutSlowInEasing)
                                             ) { drag = value }
+                                            com.examhelper.shua.ui.sound.Haptics.settle()
                                             Snapshot.withMutableSnapshot {
                                                 snapCur = nxt
                                                 snapPrev = cur
@@ -525,6 +633,7 @@ fun StudyScreen(
                                             Animatable(drag).animateTo(
                                                 w, tween(durationMs, easing = FastOutSlowInEasing)
                                             ) { drag = value }
+                                            com.examhelper.shua.ui.sound.Haptics.settle()
                                             Snapshot.withMutableSnapshot {
                                                 snapCur = prv
                                                 snapPrev = null
@@ -668,47 +777,21 @@ fun StudyScreen(
         )
     }
 
-    // ---- 问 AI 追问面板 ----
+    // ---- 问 AI 自由高度抽屉 ----
     if (state.askOpen) {
-        val askSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-        var closing by remember { mutableStateOf(false) }
-        ModalBottomSheet(
-            onDismissRequest = {
-                com.examhelper.shua.ui.sound.Haptics.tap()
-                vm.closeAsk()
-            },
-            containerColor = MaterialTheme.colorScheme.surface,
-            contentWindowInsets = { WindowInsets.ime },
-            // 键盘弹起时面板自动上移，输入框不会被遮挡
-            // 半屏/全屏/关闭三档锚点，跟手阻尼与松手速度吸附由 Material3 完成。
-            sheetState = askSheetState
-        ) {
-            AskAiPanel(
-                state = com.examhelper.shua.ui.study.AskAiState(
-                    chat = state.chat,
-                    asking = state.asking,
-                    askStream = state.askStream,
-                    askError = state.askError,
-                    askModelName = state.askModelName,
-                    deepSolved = state.deepSolved
-                ),
-                onAsk = vm::ask,
-                onClear = vm::clearAsk,
-                onDismiss = {
-                    if (closing) return@AskAiPanel
-                    closing = true
-                    com.examhelper.shua.ui.sound.Haptics.tap()
-                    pageScope.launch {
-                        try {
-                            runCatching { askSheetState.hide() }
-                        } finally {
-                            closing = false
-                            vm.closeAsk()
-                        }
-                    }
-                }
-            )
-        }
+        AskAiSheetHost(
+            state = com.examhelper.shua.ui.study.AskAiState(
+                chat = state.chat,
+                asking = state.asking,
+                askStream = state.askStream,
+                askError = state.askError,
+                askModelName = state.askModelName,
+                deepSolved = state.deepSolved
+            ),
+            onAsk = vm::ask,
+            onClear = vm::clearAsk,
+            onDismiss = vm::closeAsk
+        )
     }
 
     // ---- 答题卡 ----
@@ -770,6 +853,15 @@ fun StudyScreen(
                 }
             }
         }
+    }
+
+    // 连对 3 / 5 / 5n 题边沿轻彩花（仅解析显示时出现，切题 streakMilestone 清空即消失）
+    val milestone = state.streakMilestone
+    if (state.streakRewardEnabled && milestone != null && state.revealed && state.session?.finished != true) {
+        EdgeConfettiOverlay(
+            milestone = milestone,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 
     toastMsg?.let { msg ->
@@ -870,20 +962,340 @@ private fun PeekPage(
 }
 
 @Composable
-private fun ProgressThin(progress: () -> Float, modifier: Modifier = Modifier) {    val extra = shuaColors
+private fun ProgressThin(
+    progress: () -> Float,
+    modifier: Modifier = Modifier,
+    showFlame: Boolean = false,
+    strongFlame: Boolean = false
+) {
+    val extra = shuaColors
+    val pct = progress().coerceIn(0f, 1f)
     Box(
         modifier
-            .height(4.dp)
-            .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .height(if (showFlame) 14.dp else 4.dp),
+        contentAlignment = Alignment.CenterStart
     ) {
         Box(
             Modifier
-                .fillMaxWidth(progress().coerceIn(0f, 1f))
+                .fillMaxWidth()
                 .height(4.dp)
                 .clip(CircleShape)
-                .background(extra.terracotta)
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+        ) {
+            Box(
+                Modifier
+                    .fillMaxWidth(pct)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (showFlame) androidx.compose.ui.graphics.Brush.horizontalGradient(
+                            listOf(extra.terracotta, Color(0xFFFF8F42))
+                        ) else androidx.compose.ui.graphics.SolidColor(extra.terracotta)
+                    )
+            )
+        }
+        if (showFlame) {
+            val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "flame")
+            val pulse by inf.animateFloat(
+                initialValue = 0.85f,
+                targetValue = 1.15f,
+                animationSpec = androidx.compose.animation.core.infiniteRepeatable(
+                    animation = tween(680, easing = FastOutSlowInEasing),
+                    repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
+                ),
+                label = "flamePulse"
+            )
+            androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
+                val fx = (size.width * pct).coerceIn(6.dp.toPx(), size.width - 6.dp.toPx())
+                val fy = size.height * 0.5f
+                val r = (if (strongFlame) 5.5.dp.toPx() else 4.5.dp.toPx()) * pulse
+                drawCircle(
+                    color = Color(0xFFFFA94D).copy(alpha = if (strongFlame) 0.42f else 0.28f),
+                    radius = r * 1.6f,
+                    center = androidx.compose.ui.geometry.Offset(fx, fy)
+                )
+                drawCircle(
+                    color = Color(0xFFFF6B2B),
+                    radius = r,
+                    center = androidx.compose.ui.geometry.Offset(fx, fy)
+                )
+                drawCircle(
+                    color = Color(0xFFFFE599),
+                    radius = r * 0.46f,
+                    center = androidx.compose.ui.geometry.Offset(fx, fy - r * 0.1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreakHotPill(streak: Int, shieldReady: Boolean = false) {
+    val bg = androidx.compose.ui.graphics.Brush.horizontalGradient(
+        listOf(Color(0xFFFF7A3C), Color(0xFFE0523B))
+    )
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(bg)
+            .then(
+                if (shieldReady) Modifier.border(1.dp, Color(0xFFFFD873), CircleShape)
+                else Modifier
+            )
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            "手感火热 ×$streak",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = Color.White,
+            maxLines = 1,
+            softWrap = false
         )
+    }
+}
+
+@Composable
+private fun StreakPausedPill() {
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(Color(0xFFFF8F5C).copy(alpha = 0.16f))
+            .border(0.75.dp, Color(0xFFFF8F5C).copy(alpha = 0.55f), CircleShape)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            "火苗待续",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = Color(0xFFC95A2B),
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+private data class ConfettiPiece(
+    val leftSide: Boolean,
+    val startYFrac: Float,
+    val vxFrac: Float,
+    val vyFrac: Float,
+    val gravityFrac: Float,
+    val drag: Float,
+    val flutterFreq: Float,
+    val flutterAmpFrac: Float,
+    val flutterPhase: Float,
+    val rot0Deg: Float,
+    val rotSpeedDeg: Float,
+    val flipFreq: Float,
+    val flipPhase: Float,
+    val widthDp: Float,
+    val heightDp: Float,
+    val shape: Int, // 0=ribbon, 1=diamond foil, 2=circle dot
+    val color: Color,
+    val delayFrac: Float
+)
+
+private data class SparkParticle(
+    val leftSide: Boolean,
+    val startYFrac: Float,
+    val vxFrac: Float,
+    val vyFrac: Float,
+    val gravityFrac: Float,
+    val radiusDp: Float,
+    val color: Color,
+    val phase: Float,
+    val delayFrac: Float
+)
+
+/** 仅在左右边缘喷射飘落的拟真物理彩花与粒子微光（不遮挡中间题干与解析） */
+@Composable
+private fun EdgeConfettiOverlay(milestone: Int, modifier: Modifier = Modifier) {
+    val confettiCount = if (milestone >= 5) 48 else 28
+    val sparkCount = if (milestone >= 5) 24 else 14
+    val progress = remember(milestone) { Animatable(0f) }
+    LaunchedEffect(milestone) {
+        progress.snapTo(0f)
+        progress.animateTo(
+            1f,
+            tween(durationMillis = 1850, easing = androidx.compose.animation.core.LinearEasing)
+        )
+    }
+    val (pieces, sparks) = remember(milestone, confettiCount, sparkCount) {
+        val rng = java.util.Random(milestone * 97L + 13L)
+        val palette = listOf(
+            Color(0xFFFF6B6B),
+            Color(0xFFFFB84D),
+            Color(0xFFFFD86B),
+            Color(0xFF5CCB9D),
+            Color(0xFF5FA8F5),
+            Color(0xFFEC7CB5),
+            Color(0xFFFF9A62),
+            Color(0xFFB388EB)
+        )
+        val generatedPieces = List(confettiCount) { i ->
+            val leftSide = (i % 2 == 0)
+            val shape = when {
+                i % 5 == 0 -> 1 // diamond foil
+                i % 7 == 0 -> 2 // circle dot
+                else -> 0       // ribbon
+            }
+            val w = when (shape) {
+                0 -> 7.5f + rng.nextFloat() * 4.5f
+                1 -> 6.0f + rng.nextFloat() * 3.0f
+                else -> 4.0f + rng.nextFloat() * 2.2f
+            }
+            val h = when (shape) {
+                0 -> 3.0f + rng.nextFloat() * 2.2f
+                1 -> w
+                else -> w
+            }
+            ConfettiPiece(
+                leftSide = leftSide,
+                startYFrac = 0.26f + rng.nextFloat() * 0.20f,
+                vxFrac = 0.08f + rng.nextFloat() * 0.22f,
+                vyFrac = -(0.22f + rng.nextFloat() * 0.34f),
+                gravityFrac = 0.72f + rng.nextFloat() * 0.42f,
+                drag = 2.6f + rng.nextFloat() * 1.4f,
+                flutterFreq = 6.5f + rng.nextFloat() * 5.0f,
+                flutterAmpFrac = 0.012f + rng.nextFloat() * 0.020f,
+                flutterPhase = rng.nextFloat() * (Math.PI * 2).toFloat(),
+                rot0Deg = rng.nextFloat() * 360f,
+                rotSpeedDeg = (rng.nextFloat() - 0.5f) * 760f,
+                flipFreq = 7.5f + rng.nextFloat() * 8.0f,
+                flipPhase = rng.nextFloat() * (Math.PI * 2).toFloat(),
+                widthDp = w,
+                heightDp = h,
+                shape = shape,
+                color = palette[rng.nextInt(palette.size)],
+                delayFrac = rng.nextFloat() * 0.14f
+            )
+        }
+        val sparkPalette = listOf(Color(0xFFFFE699), Color(0xFFFFC163), Color(0xFFFFFFFF), Color(0xFFFF9EC4))
+        val generatedSparks = List(sparkCount) { i ->
+            SparkParticle(
+                leftSide = (i % 2 == 0),
+                startYFrac = 0.24f + rng.nextFloat() * 0.24f,
+                vxFrac = 0.06f + rng.nextFloat() * 0.20f,
+                vyFrac = -(0.16f + rng.nextFloat() * 0.28f),
+                gravityFrac = 0.34f + rng.nextFloat() * 0.26f,
+                radiusDp = 1.6f + rng.nextFloat() * 2.0f,
+                color = sparkPalette[rng.nextInt(sparkPalette.size)],
+                phase = rng.nextFloat() * (Math.PI * 2).toFloat(),
+                delayFrac = rng.nextFloat() * 0.16f
+            )
+        }
+        generatedPieces to generatedSparks
+    }
+    val diamondPath = remember { androidx.compose.ui.graphics.Path() }
+
+    androidx.compose.foundation.Canvas(modifier = modifier) {
+        val tGlobal = progress.value
+        val wPx = size.width
+        val hPx = size.height
+        if (wPx <= 0f || hPx <= 0f) return@Canvas
+        val density = this.density
+
+        // 彩纸物理喷射与 3D 翻滚
+        pieces.forEach { p ->
+            val localT = ((tGlobal - p.delayFrac) / (1f - p.delayFrac)).coerceIn(0f, 1f)
+            if (localT <= 0f) return@forEach
+            val fadeAlpha = if (localT < 0.65f) 1f else ((1f - localT) / 0.35f).coerceIn(0f, 1f)
+            val edgeProgress = (1f - kotlin.math.exp((-p.drag * localT).toDouble()).toFloat()) / p.drag
+            val flutter = kotlin.math.sin((p.flutterFreq * localT + p.flutterPhase).toDouble()).toFloat() * p.flutterAmpFrac
+            val inwardFrac = (p.vxFrac * edgeProgress + flutter).coerceIn(0.005f, 0.24f)
+            val x = if (p.leftSide) inwardFrac * wPx else wPx * (1f - inwardFrac)
+            val y = (p.startYFrac + p.vyFrac * localT + 0.5f * p.gravityFrac * localT * localT) * hPx
+            if (y < -24f || y > hPx + 24f) return@forEach
+
+            val flip = kotlin.math.cos((p.flipFreq * localT + p.flipPhase).toDouble()).toFloat()
+            val flipAbs = kotlin.math.abs(flip).coerceAtLeast(0.18f)
+            val shadedColor = if (flip >= 0f) {
+                p.color.copy(alpha = fadeAlpha * 0.94f)
+            } else {
+                // 背面微调亮度模拟纸面反光
+                androidx.compose.ui.graphics.lerp(p.color, Color.White, 0.22f).copy(alpha = fadeAlpha * 0.88f)
+            }
+            val rotDeg = p.rot0Deg + p.rotSpeedDeg * localT
+            val pw = p.widthDp * density
+            val ph = p.heightDp * density
+
+            drawContext.canvas.save()
+            drawContext.canvas.translate(x, y)
+            drawContext.canvas.rotate(rotDeg)
+            when (p.shape) {
+                0 -> {
+                    val drawnH = ph * flipAbs
+                    drawRoundRect(
+                        color = shadedColor,
+                        topLeft = androidx.compose.ui.geometry.Offset(-pw / 2f, -drawnH / 2f),
+                        size = androidx.compose.ui.geometry.Size(pw, drawnH),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.2f * density, 1.2f * density)
+                    )
+                }
+                1 -> {
+                    val rx = pw * 0.5f
+                    val ry = ph * 0.5f * flipAbs
+                    diamondPath.reset()
+                    diamondPath.moveTo(0f, -ry)
+                    diamondPath.lineTo(rx, 0f)
+                    diamondPath.lineTo(0f, ry)
+                    diamondPath.lineTo(-rx, 0f)
+                    diamondPath.close()
+                    drawPath(diamondPath, color = shadedColor)
+                }
+                else -> {
+                    drawCircle(
+                        color = shadedColor,
+                        radius = pw * 0.45f
+                    )
+                }
+            }
+            drawContext.canvas.restore()
+        }
+
+        // 微粒火花与星芒闪烁
+        sparks.forEach { sp ->
+            val localT = ((tGlobal - sp.delayFrac) / (1f - sp.delayFrac)).coerceIn(0f, 1f)
+            if (localT <= 0f) return@forEach
+            val twinkle = 0.45f + 0.55f * kotlin.math.abs(
+                kotlin.math.sin((localT * 14f + sp.phase).toDouble()).toFloat()
+            )
+            val fadeAlpha = (1f - localT).coerceIn(0f, 1f) * twinkle
+            if (fadeAlpha <= 0.03f) return@forEach
+
+            val edgeProgress = (1f - kotlin.math.exp((-2.8 * localT).toDouble()).toFloat()) / 2.8f
+            val inwardFrac = (sp.vxFrac * edgeProgress).coerceIn(0.01f, 0.25f)
+            val x = if (sp.leftSide) inwardFrac * wPx else wPx * (1f - inwardFrac)
+            val y = (sp.startYFrac + sp.vyFrac * localT + 0.5f * sp.gravityFrac * localT * localT) * hPx
+            val r = sp.radiusDp * density
+
+            drawCircle(
+                color = sp.color.copy(alpha = fadeAlpha * 0.35f),
+                radius = r * 2.4f,
+                center = androidx.compose.ui.geometry.Offset(x, y)
+            )
+            drawCircle(
+                color = sp.color.copy(alpha = fadeAlpha),
+                radius = r,
+                center = androidx.compose.ui.geometry.Offset(x, y)
+            )
+            // 十字微星芒
+            val ray = r * 2.2f
+            val stroke = 0.9f * density
+            drawLine(
+                color = Color.White.copy(alpha = fadeAlpha * 0.85f),
+                start = androidx.compose.ui.geometry.Offset(x - ray, y),
+                end = androidx.compose.ui.geometry.Offset(x + ray, y),
+                strokeWidth = stroke
+            )
+            drawLine(
+                color = Color.White.copy(alpha = fadeAlpha * 0.85f),
+                start = androidx.compose.ui.geometry.Offset(x, y - ray),
+                end = androidx.compose.ui.geometry.Offset(x, y + ray),
+                strokeWidth = stroke
+            )
+        }
     }
 }
 
@@ -1101,7 +1513,15 @@ private fun QuestionBody(
         }
     } else {
         val revealState = remember(q.id) { androidx.compose.animation.core.MutableTransitionState(showAnswer) }
+        val wasShownOnEnter = remember(q.id) { showAnswer }
+        val settledOnce = remember(q.id) { androidx.compose.runtime.mutableStateOf(false) }
         revealState.targetState = showAnswer
+        LaunchedEffect(revealState.isIdle, revealState.currentState) {
+            if (!wasShownOnEnter && !settledOnce.value && revealState.isIdle && revealState.currentState) {
+                settledOnce.value = true
+                com.examhelper.shua.ui.sound.Haptics.settle()
+            }
+        }
         androidx.compose.animation.AnimatedVisibility(
             visibleState = revealState,
             enter = androidx.compose.animation.expandVertically(

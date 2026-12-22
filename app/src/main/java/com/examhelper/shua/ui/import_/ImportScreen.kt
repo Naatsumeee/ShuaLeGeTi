@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -141,6 +142,22 @@ fun ImportScreen(
             }
             val name = queryName(context, uri)
             vm.filePicked(uri, name)
+        }
+    }
+
+    val batchFilePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val items = uris.map { uri ->
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                uri to queryName(context, uri)
+            }
+            vm.filesPicked(items)
         }
     }
 
@@ -232,7 +249,7 @@ fun ImportScreen(
                         shape = RoundedCornerShape(14.dp)
                     )
                 }
-                PrimaryAction("选择文件 · PDF / docx / Markdown / 图片", extra.terracotta) {
+                PrimaryAction("选择文件 · PDF / docx / doc / pptx / md / 图片", extra.terracotta) {
                     runCatching {
                         if (android.os.Build.VERSION.SDK_INT >= 33) {
                             notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -243,20 +260,48 @@ fun ImportScreen(
                     // DocumentIngestor 再做扩展名 + MIME + 文件头校验并给出可行动错误。
                     filePicker.launch(arrayOf("*/*"))
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryAction("拍照 / 多图扫描", Modifier.weight(1.25f)) {
-                        runCatching {
-                            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                                notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
-                            }
+                SecondaryAction("选择多个文件批量导入", Modifier.fillMaxWidth()) {
+                    runCatching {
+                        if (android.os.Build.VERSION.SDK_INT >= 33) {
+                            notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
                         }
-                        vm.openCameraCapture()
                     }
-                    SecondaryAction("导入 .json / .qbk", Modifier.weight(1f)) {
-                        // 各家文件管理器给 .json/.qbk 报的 MIME 不统一，放开类型避免文件变灰选不中
-                        jsonPicker.launch(
-                            arrayOf("application/json", "text/plain", "application/octet-stream", "application/zip", "*/*")
-                        )
+                    batchFilePicker.launch(arrayOf("*/*"))
+                }
+                val stackActions = isCompactWidth() || LocalDensity.current.fontScale >= 1.25f
+                if (stackActions) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryAction("拍照 / 多图扫描", Modifier.fillMaxWidth()) {
+                            runCatching {
+                                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                                    notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }
+                            vm.openCameraCapture()
+                        }
+                        SecondaryAction("导入 .json / .qbk", Modifier.fillMaxWidth()) {
+                            // 各家文件管理器给 .json/.qbk 报的 MIME 不统一，放开类型避免文件变灰选不中
+                            jsonPicker.launch(
+                                arrayOf("application/json", "text/plain", "application/octet-stream", "application/zip", "*/*")
+                            )
+                        }
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SecondaryAction("拍照 / 多图扫描", Modifier.weight(1f)) {
+                            runCatching {
+                                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                                    notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }
+                            vm.openCameraCapture()
+                        }
+                        SecondaryAction("导入 .json / .qbk", Modifier.weight(1f)) {
+                            // 各家文件管理器给 .json/.qbk 报的 MIME 不统一，放开类型避免文件变灰选不中
+                            jsonPicker.launch(
+                                arrayOf("application/json", "text/plain", "application/octet-stream", "application/zip", "*/*")
+                            )
+                        }
                     }
                 }
                 if (state.isInsertMode) {
@@ -533,9 +578,46 @@ fun ImportScreen(
                 // Markdown / 纯文本本来就有文字，不需要 OCR —— 这种情况下把引擎选择整块隐藏，
                 // 否则用户会以为还要等一次「识别」，白担心一遍进度。
                 val lower = state.sourceName.lowercase()
-                val plainTextSource = state.pendingRawText != null ||
+                val queueAllNonOcr = state.pendingQueue.isNotEmpty() && state.pendingQueue.all {
+                    val n = it.displayName.lowercase()
+                    n.endsWith(".md") || n.endsWith(".markdown") || n.endsWith(".txt") ||
+                        n.endsWith(".text") || n.endsWith(".docx") || n.endsWith(".doc") || n.endsWith(".pptx")
+                }
+                val plainTextSource = state.pendingRawText != null || queueAllNonOcr ||
                     lower.endsWith(".md") || lower.endsWith(".markdown") ||
-                    lower.endsWith(".txt") || lower.endsWith(".text")
+                    lower.endsWith(".txt") || lower.endsWith(".text") ||
+                    lower.endsWith(".docx") || lower.endsWith(".doc") || lower.endsWith(".pptx")
+                if (state.pendingQueue.isNotEmpty()) {
+                    PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "待串行导入队列（${state.pendingQueue.size} 项）",
+                                style = serifTitle(14.sp, FontWeight.Medium),
+                                color = extra.terracottaDeep
+                            )
+                            state.pendingQueue.forEach { item ->
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        item.displayName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = { vm.removeQueueItem(item.id) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Close, contentDescription = "移除", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (!plainTextSource) {
                     PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -672,6 +754,38 @@ fun ImportScreen(
                             }
                             job?.message?.let {
                                 Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (state.batchJobs.size > 1) {
+                                val doneCnt = state.batchJobs.count { it.stage == "DONE" || it.stage == "FAILED" || it.stage == "CANCELED" }
+                                Text(
+                                    "批量队列：已完成 $doneCnt/${state.batchJobs.size} 个文件（全部完成后统一确认导入）",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = extra.terracottaDeep
+                                )
+                                state.batchJobs.forEach { bj ->
+                                    val statusLabel = when (bj.stage) {
+                                        "DONE" -> "已完成 · ${bj.parsedCount} 题"
+                                        "FAILED" -> "失败"
+                                        "CANCELED" -> "已取消"
+                                        "PARSE" -> "解析中"
+                                        else -> if (bj.id == job?.id) "识别中" else "排队中"
+                                    }
+                                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            bj.sourceName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Text(
+                                            statusLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (bj.stage == "FAILED") extra.sage else extra.terracottaDeep
+                                        )
+                                    }
+                                }
                             }
                             if (job != null && job.totalUnits > 0) {
                                 val total = job.totalUnits
@@ -901,6 +1015,7 @@ fun ImportScreen(
                             Text(
                                 when {
                                     state.isInsertMode -> "插入已选 ${state.selectedPreviewIndices.size} 题"
+                                    state.batchJobs.size > 1 -> "确认全部导入（共 ${state.preview.size} 题）"
                                     state.targetBankId != null -> "追加 ${state.preview.size} 题"
                                     else -> "确认导入 ${state.preview.size} 题"
                                 },
@@ -912,6 +1027,44 @@ fun ImportScreen(
                 state.error?.let { Text(it, color = extra.sage, style = MaterialTheme.typography.bodySmall) }
             }
         }
+    }
+
+    state.largePdfPrompt?.let { prompt ->
+        val sliceSummary = prompt.slices.joinToString("、") { "${it.first}-${it.last}页" }
+        AlertDialog(
+            onDismissRequest = { vm.resolveLargePdf("cancel") },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("检测到超大型扫描 PDF", style = serifTitle(17.sp, FontWeight.Medium)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "「${prompt.displayName}」共 ${prompt.totalPages} 页且疑似纯图片扫描件。",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        "建议整本继续（现已支持增量断点续传，且可完整保留文末答案表）；如需拆分，将按顺序切为 ${prompt.slices.size} 块导入同一题库：$sliceSummary（可能影响跨页答案表匹配）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { vm.resolveLargePdf("whole") },
+                    colors = ButtonDefaults.buttonColors(containerColor = extra.terracotta)
+                ) { Text("整本继续（推荐）") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { vm.resolveLargePdf("cancel") }) {
+                        Text("取消")
+                    }
+                    TextButton(onClick = { vm.resolveLargePdf("split") }) {
+                        Text("拆分按序导入")
+                    }
+                }
+            }
+        )
     }
 
     state.editingQuadPageId?.let { editId ->
@@ -1149,9 +1302,18 @@ private fun SecondaryAction(
         enabled = enabled,
         modifier = modifier.heightIn(min = 48.dp),
         shape = RoundedCornerShape(15.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, shuaColors.creamLine),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
-    ) { Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }
 
 private fun formatCacheTime(timestamp: Long): String =

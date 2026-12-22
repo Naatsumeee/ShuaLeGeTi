@@ -9,6 +9,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.examhelper.shua.data.knowledge.GraphSettings
 import com.examhelper.shua.data.llm.ReasoningEffort
 import com.examhelper.shua.data.model.JsonCodec
+import com.examhelper.shua.ui.theme.CustomThemeConfig
 import com.examhelper.shua.ui.theme.UiStyle
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -38,10 +39,18 @@ data class AppSettings(
     val hapticStrength: Int = 3,
     /** 震动时长：1..5（默认 3） */
     val hapticDuration: Int = 3,
+    /** 连对 3/5 题奖励反馈开关（彩花 + 震动 + 进度火苗） */
+    val streakRewardEnabled: Boolean = true,
     /** 暗黑护眼（橄榄柔光夜读）模式；null = 跟随系统 */
     val darkMode: Boolean? = null,
     /** 全局 UI 主题风格 */
     val uiStyle: UiStyle = UiStyle.WARM_PAPER,
+    /** 是否启用自定义主题配置 */
+    val customThemeEnabled: Boolean = false,
+    /** 当前编辑/生效的自定义主题 */
+    val customTheme: CustomThemeConfig? = null,
+    /** 用户保存的自定义主题方案列表 */
+    val savedCustomThemes: List<CustomThemeConfig> = emptyList(),
     /** 自定义系统提示词（空 = 默认） */
     val customParsePrompt: String = "",
     val customAnswerPrompt: String = "",
@@ -60,7 +69,13 @@ data class AppSettings(
     /** 是否在底部悬浮导航栏固定显示「知识库」Tab（默认关闭） */
     val showKnowledgeTab: Boolean = false,
     /** 神经图谱外观与物理力度参数 */
-    val graphSettings: GraphSettings = GraphSettings()
+    val graphSettings: GraphSettings = GraphSettings(),
+    /** 番茄钟默认专注分钟数 */
+    val pomodoroFocusMinutes: Int = 25,
+    /** 番茄钟默认休息分钟数 */
+    val pomodoroBreakMinutes: Int = 5,
+    /** 番茄钟增强模式（切出自动拉回/悬浮拦截罩） */
+    val pomodoroEnhancedMode: Boolean = false
 )
 
 class SettingsStore(private val context: Context) {
@@ -75,14 +90,21 @@ class SettingsStore(private val context: Context) {
         val HAPTIC_ENABLED = booleanPreferencesKey("haptic_enabled")
         val HAPTIC_STRENGTH = intPreferencesKey("haptic_strength_v2")
         val HAPTIC_DURATION = intPreferencesKey("haptic_duration_v2")
+        val STREAK_REWARD_ENABLED = booleanPreferencesKey("streak_reward_enabled")
         val DARK_MODE = stringPreferencesKey("dark_mode") // "system" / "on" / "off"
         val UI_STYLE = stringPreferencesKey("ui_style")
+        val CUSTOM_THEME_ENABLED = booleanPreferencesKey("custom_theme_enabled")
+        val CUSTOM_THEME_JSON = stringPreferencesKey("custom_theme_json")
+        val SAVED_CUSTOM_THEMES_JSON = stringPreferencesKey("saved_custom_themes_json")
         val CUSTOM_PARSE_PROMPT = stringPreferencesKey("custom_parse_prompt")
         val CUSTOM_ANSWER_PROMPT = stringPreferencesKey("custom_answer_prompt")
         val REASONING_EFFORT = stringPreferencesKey("reasoning_effort")
         val ONBOARDED = booleanPreferencesKey("onboarded")
         val SHOW_KNOWLEDGE_TAB = booleanPreferencesKey("show_knowledge_tab")
         val GRAPH_SETTINGS = stringPreferencesKey("graph_settings")
+        val POMODORO_FOCUS_MIN = intPreferencesKey("pomodoro_focus_min")
+        val POMODORO_BREAK_MIN = intPreferencesKey("pomodoro_break_min")
+        val POMODORO_ENHANCED = booleanPreferencesKey("pomodoro_enhanced")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
@@ -97,12 +119,22 @@ class SettingsStore(private val context: Context) {
             hapticEnabled = p[Keys.HAPTIC_ENABLED] ?: true,
             hapticStrength = (p[Keys.HAPTIC_STRENGTH] ?: 3).coerceIn(1, 5),
             hapticDuration = (p[Keys.HAPTIC_DURATION] ?: 3).coerceIn(1, 5),
+            streakRewardEnabled = p[Keys.STREAK_REWARD_ENABLED] ?: true,
             darkMode = when (p[Keys.DARK_MODE]) {
                 "on" -> true
                 "off" -> false
                 else -> null
             },
             uiStyle = UiStyle.fromId(p[Keys.UI_STYLE]),
+            customThemeEnabled = p[Keys.CUSTOM_THEME_ENABLED] ?: false,
+            customTheme = p[Keys.CUSTOM_THEME_JSON]?.let { raw ->
+                CustomThemeConfig.fromJson(raw).getOrNull()
+            },
+            savedCustomThemes = p[Keys.SAVED_CUSTOM_THEMES_JSON]?.let { raw ->
+                runCatching {
+                    JsonCodec.json.decodeFromString<List<CustomThemeConfig>>(raw).map { it.clamped() }
+                }.getOrNull()
+            }.orEmpty(),
             customParsePrompt = p[Keys.CUSTOM_PARSE_PROMPT] ?: "",
             customAnswerPrompt = p[Keys.CUSTOM_ANSWER_PROMPT] ?: "",
             reasoningEffort = ReasoningEffort.fromName(p[Keys.REASONING_EFFORT]),
@@ -110,7 +142,10 @@ class SettingsStore(private val context: Context) {
             showKnowledgeTab = p[Keys.SHOW_KNOWLEDGE_TAB] ?: false,
             graphSettings = p[Keys.GRAPH_SETTINGS]?.let { raw ->
                 runCatching { JsonCodec.json.decodeFromString<GraphSettings>(raw).clamped() }.getOrNull()
-            } ?: GraphSettings()
+            } ?: GraphSettings(),
+            pomodoroFocusMinutes = (p[Keys.POMODORO_FOCUS_MIN] ?: 25).coerceIn(5, 90),
+            pomodoroBreakMinutes = (p[Keys.POMODORO_BREAK_MIN] ?: 5).coerceIn(1, 30),
+            pomodoroEnhancedMode = p[Keys.POMODORO_ENHANCED] ?: false
         )
     }
 
@@ -125,6 +160,7 @@ class SettingsStore(private val context: Context) {
     suspend fun setHapticEnabled(v: Boolean) = context.dataStore.edit { it[Keys.HAPTIC_ENABLED] = v }
     suspend fun setHapticStrength(v: Int) = context.dataStore.edit { it[Keys.HAPTIC_STRENGTH] = v.coerceIn(1, 5) }
     suspend fun setHapticDuration(v: Int) = context.dataStore.edit { it[Keys.HAPTIC_DURATION] = v.coerceIn(1, 5) }
+    suspend fun setStreakRewardEnabled(v: Boolean) = context.dataStore.edit { it[Keys.STREAK_REWARD_ENABLED] = v }
     suspend fun setDarkMode(v: Boolean?) = context.dataStore.edit {
         it[Keys.DARK_MODE] = when (v) {
             true -> "on"
@@ -133,6 +169,44 @@ class SettingsStore(private val context: Context) {
         }
     }
     suspend fun setUiStyle(v: UiStyle) = context.dataStore.edit { it[Keys.UI_STYLE] = v.id }
+    suspend fun setCustomThemeEnabled(v: Boolean) = context.dataStore.edit { it[Keys.CUSTOM_THEME_ENABLED] = v }
+    suspend fun setCustomTheme(v: CustomThemeConfig?) = context.dataStore.edit {
+        if (v == null) it.remove(Keys.CUSTOM_THEME_JSON)
+        else it[Keys.CUSTOM_THEME_JSON] = JsonCodec.json.encodeToString(v.clamped())
+    }
+    suspend fun saveCustomThemePreset(v: CustomThemeConfig) = context.dataStore.edit { prefs ->
+        val clamped = v.clamped()
+        val current = prefs[Keys.SAVED_CUSTOM_THEMES_JSON]?.let { raw ->
+            runCatching { JsonCodec.json.decodeFromString<List<CustomThemeConfig>>(raw) }.getOrNull()
+        }.orEmpty()
+        val updated = (listOf(clamped) + current.filterNot { it.id == clamped.id }).take(24)
+        prefs[Keys.SAVED_CUSTOM_THEMES_JSON] = JsonCodec.json.encodeToString(updated)
+    }
+    suspend fun deleteCustomThemePreset(id: String) = context.dataStore.edit { prefs ->
+        val current = prefs[Keys.SAVED_CUSTOM_THEMES_JSON]?.let { raw ->
+            runCatching { JsonCodec.json.decodeFromString<List<CustomThemeConfig>>(raw) }.getOrNull()
+        }.orEmpty()
+        val updated = current.filterNot { it.id == id }
+        prefs[Keys.SAVED_CUSTOM_THEMES_JSON] = JsonCodec.json.encodeToString(updated)
+    }
+    suspend fun restoreThemeBundle(
+        uiStyle: UiStyle,
+        darkMode: Boolean?,
+        customThemeEnabled: Boolean,
+        customTheme: CustomThemeConfig?,
+        savedCustomThemes: List<CustomThemeConfig>
+    ) = context.dataStore.edit { prefs ->
+        prefs[Keys.UI_STYLE] = uiStyle.id
+        prefs[Keys.DARK_MODE] = when (darkMode) {
+            true -> "on"
+            false -> "off"
+            null -> "system"
+        }
+        prefs[Keys.CUSTOM_THEME_ENABLED] = customThemeEnabled
+        if (customTheme == null) prefs.remove(Keys.CUSTOM_THEME_JSON)
+        else prefs[Keys.CUSTOM_THEME_JSON] = JsonCodec.json.encodeToString(customTheme.clamped())
+        prefs[Keys.SAVED_CUSTOM_THEMES_JSON] = JsonCodec.json.encodeToString(savedCustomThemes.map { it.clamped() }.take(24))
+    }
     suspend fun setCustomParsePrompt(v: String) = context.dataStore.edit { it[Keys.CUSTOM_PARSE_PROMPT] = v.take(8000) }
     suspend fun setCustomAnswerPrompt(v: String) = context.dataStore.edit { it[Keys.CUSTOM_ANSWER_PROMPT] = v.take(8000) }
     suspend fun setReasoningEffort(v: ReasoningEffort) =
@@ -141,4 +215,10 @@ class SettingsStore(private val context: Context) {
         context.dataStore.edit { it[Keys.SHOW_KNOWLEDGE_TAB] = v }
     suspend fun setGraphSettings(v: GraphSettings) =
         context.dataStore.edit { it[Keys.GRAPH_SETTINGS] = JsonCodec.json.encodeToString(v.clamped()) }
+    suspend fun setPomodoroConfig(focusMin: Int, breakMin: Int, enhanced: Boolean) =
+        context.dataStore.edit {
+            it[Keys.POMODORO_FOCUS_MIN] = focusMin.coerceIn(5, 90)
+            it[Keys.POMODORO_BREAK_MIN] = breakMin.coerceIn(1, 30)
+            it[Keys.POMODORO_ENHANCED] = enhanced
+        }
 }

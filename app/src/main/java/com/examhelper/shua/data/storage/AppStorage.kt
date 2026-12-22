@@ -36,6 +36,9 @@ object AppStorage {
     private const val DIR_CAMERA = "camera"
     private const val DIR_SFX = "sfx"
     private const val DIR_QUESTION_IMAGES = "question_images"
+    private const val DIR_THEMES = "themes"
+    private const val DIR_THEME_BACKGROUNDS = "backgrounds"
+    private const val DIR_THEME_FONTS = "fonts"
 
     /** 导入任务中间产物的保留期：超过则视为废弃任务，启动时清理 */
     private val IMPORT_RETENTION_MS = TimeUnit.DAYS.toMillis(7)
@@ -70,11 +73,33 @@ object AppStorage {
     fun questionImagesDir(context: Context): File =
         ensureDir(File(context.filesDir, DIR_QUESTION_IMAGES))
 
+    /** 自定义主题背景图永久存储目录 */
+    fun themeBackgroundsDir(context: Context): File =
+        ensureDir(File(File(context.filesDir, DIR_THEMES), DIR_THEME_BACKGROUNDS))
+
+    /** 自定义主题字体文件永久存储目录 */
+    fun themeFontsDir(context: Context): File =
+        ensureDir(File(File(context.filesDir, DIR_THEMES), DIR_THEME_FONTS))
+
     // ---------- 具体文件 ----------
 
     /** 导入任务的 OCR 原文（断点续跑依据：已落盘即不再重复 OCR） */
     fun importRawFile(context: Context, jobId: String): File =
         File(importDir(context), "raw_$jobId.txt")
+
+    /** 导入任务 OCR 增量追加临时文件（避免每页重写全量 raw，完成后原子改名为 raw_*.txt） */
+    fun importRawPartFile(context: Context, jobId: String): File =
+        File(importDir(context), "raw_$jobId.part")
+
+    /** 导入任务可恢复元数据侧车 JSON（记录 sourceUri/暂存源/页段/参数，不升 Room 版本） */
+    fun importMetaFile(context: Context, jobId: String): File =
+        File(importDir(context), "meta_$jobId.json")
+
+    /** 批量/大 PDF 队列暂存源文件（防止进程回收后 SAF 读权限失效） */
+    fun importStagedSourceFile(context: Context, jobId: String, ext: String = "bin"): File {
+        val safeExt = ext.lowercase().filter { it.isLetterOrDigit() }.ifBlank { "bin" }.take(8)
+        return File(importDir(context), "src_${jobId}.$safeExt")
+    }
 
     /** 知识库建库或 AI 临时出题的文档提取文本缓存 */
     fun knowledgeSourceFile(context: Context, key: String): File =
@@ -159,10 +184,17 @@ object AppStorage {
     /** 删除导入任务的全部中间产物（任务结束或被用户丢弃时调用） */
     fun deleteImportArtifacts(context: Context, jobId: String) {
         runCatching { importRawFile(context, jobId).delete() }
+        runCatching { importRawPartFile(context, jobId).delete() }
         runCatching { importOcrProgressFile(context, jobId).delete() }
+        runCatching { importMetaFile(context, jobId).delete() }
         runCatching { importParsedFile(context, jobId).delete() }
         runCatching { importImageBatchDir(context, jobId).deleteRecursively() }
         runCatching { importQuestionImagesDir(context, jobId).deleteRecursively() }
+        runCatching {
+            importDir(context).listFiles()?.forEach { f ->
+                if (f.isFile && f.name.startsWith("src_${jobId}.")) f.delete()
+            }
+        }
     }
 
     // ---------- 内部 ----------

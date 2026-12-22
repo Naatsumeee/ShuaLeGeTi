@@ -31,9 +31,13 @@ internal class OrderedPageAccumulator(firstPage: Int, prefix: String) {
     private val text = StringBuilder(prefix)
 
     /** 返回本次连续推进到的最后一页；没有填上缺口时返回 null。 */
-    fun put(page: Int, pageText: String): Int? {
+    fun put(page: Int, pageText: String): Int? = putDelta(page, pageText)?.first
+
+    /** 返回 (连续推进到的最后一页, 本次新增的连续文本增量)，供 O(N) 追加落盘。 */
+    fun putDelta(page: Int, pageText: String): Pair<Int, String>? {
         pending[page] = pageText
         var flushed: Int? = null
+        val startLen = text.length
         while (pending.containsKey(nextPage)) {
             val current = pending.remove(nextPage).orEmpty()
             if (text.isNotEmpty() && text.last() != '\n') text.appendLine()
@@ -42,11 +46,16 @@ internal class OrderedPageAccumulator(firstPage: Int, prefix: String) {
             flushed = nextPage
             nextPage++
         }
-        return flushed
+        return flushed?.let { it to text.substring(startLen) }
     }
 
     fun snapshot(): String = text.toString()
 }
+
+data class PdfScanInfo(
+    val totalPages: Int,
+    val isLargeScan: Boolean
+)
 
 private data class RenderedPdfPage(val page: Int, val bitmap: Bitmap)
 private data class RecognizedPdfPage(val page: Int, val text: String)
@@ -71,18 +80,22 @@ class DocumentIngestor(
 
     /**
      * 每完成一页 OCR 就回调一次（页码从 1 起 + 当前累计文本）。
-     *
-     * 47 页扫描件在真机上要跑十几分钟，一旦进程被杀，早先的实现**整段作废**：
-     * OCR 结果只存在内存里的 StringBuilder，`raw_<jobId>.txt` 要等全部页跑完才写。
-     * 用户看到的就是「跑很久突然回到原点」。现在逐页落盘，续跑时跳过已完成的页。
+     * 优先使用 [onPageDelta] 以 O(N) 追加写盘。
      */
     var onPageDone: ((page: Int, partial: String) -> Unit)? = null
+
+    /** 每完成一页连续 OCR 回调增量文本（页码 + 本次新增片段），避免 O(N²) 全量重写。 */
+    var onPageDelta: ((page: Int, delta: String) -> Unit)? = null
 
     /** 续跑起点：此页码**之前**的页已经落盘，从 `page` 开始（1 起）。 */
     var resumeFrom: Int = 1
 
     /** 续跑时已经落盘的那部分文本 */
     var resumePrefix: String = ""
+
+    /** 逻辑页码范围（1 起，含首尾）；`pageEnd = null` 表示到最后一页。 */
+    var pageStart: Int = 1
+    var pageEnd: Int? = null
 
     /** 是否提取题目配图（PDF 高清渲染 + 版面裁切 / Word 媒体提取）；默认关闭 */
     var extractImages: Boolean = false
@@ -99,9 +112,9 @@ class DocumentIngestor(
         val metadata = IngestFormatResolver.fromMetadata(name, mime)
         when (metadata) {
             IngestFormatResolver.Format.DOCX -> extractDocx(uri)
+            IngestFormatResolver.Format.PPTX -> extractPptx(uri)
             IngestFormatResolver.Format.PDF -> ingestPdf(uri, onProgress)
-            IngestFormatResolver.Format.LEGACY_DOC ->
-                throw IllegalArgumentException("暂不支持旧版 .doc，请在 Word 中另存为 .docx 后导入")
+            IngestFormatResolver.Format.LEGACY_DOC -> extractDoc(uri)
             IngestFormatResolver.Format.MARKDOWN -> extractPlainText(uri, true, onProgress)
             IngestFormatResolver.Format.TEXT -> extractPlainText(uri, false, onProgress)
             IngestFormatResolver.Format.IMAGE -> ingestImage(uri, onProgress)
@@ -110,7 +123,9 @@ class DocumentIngestor(
                 val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: throw IllegalArgumentException("无法读取文件")
                 when (val detected = IngestFormatResolver.fromBytes(bytes)) {
-                    IngestFormatResolver.Format.DOCX -> DocxTextExtractor.extract(bytes)
+                    IngestFormatResolver.Format.DOCX -> extractDocxBytes(bytes)
+                    IngestFormatResolver.Format.PPTX -> extractPptxBytes(bytes)
+                    IngestFormatResolver.Format.LEGACY_DOC -> extractDocBytes(bytes)
                     IngestFormatResolver.Format.PDF -> {
                         // 已读出的字节不能直接交给 PdfRenderer；把 URI 重新走 PDF 路径。
                         ingestPdf(uri, onProgress)
@@ -205,6 +220,56 @@ class DocumentIngestor(
     /** 纯字节入口：只返回 `word/document.xml`，供 JVM 单测与本体复用。 */
     internal fun extractDocxDocumentXml(bytes: ByteArray): ByteArray? = DocxTextExtractor.readDocumentXml(bytes)
 
+    // ---------- pptx：zip + DrawingML 文本/备注/配图抽取 ----------
+
+    private fun extractPptx(uri: Uri): String {
+        val input = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalArgumentException("无法读取文件")
+        return try {
+            input.use { stream -> extractPptxBytes(stream.readBytes()) }
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalArgumentException("pptx 解析失败：${e.message ?: e.javaClass.simpleName}", e)
+        }
+    }
+
+    internal fun extractPptxBytes(bytes: ByteArray): String {
+        val dir = imageOutputDir
+        return if (extractImages && dir != null) {
+            PptxTextExtractor.extractWithImages(bytes) { ext, imgBytes ->
+                com.examhelper.shua.data.storage.QuestionImageStore.saveBytes(imgBytes, ext, dir)
+            }
+        } else {
+            PptxTextExtractor.extract(bytes)
+        }
+    }
+
+    // ---------- 旧版 .doc：纯 Kotlin OLE2/MS-DOC + 常见伪 .doc 兼容 ----------
+
+    private fun extractDoc(uri: Uri): String {
+        val input = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalArgumentException("无法读取文件")
+        return try {
+            input.use { stream -> extractDocBytes(stream.readBytes()) }
+        } catch (e: IllegalArgumentException) {
+            throw e
+        } catch (e: Exception) {
+            throw IllegalArgumentException(".doc 解析失败：${e.message ?: e.javaClass.simpleName}", e)
+        }
+    }
+
+    internal fun extractDocBytes(bytes: ByteArray): String {
+        val dir = imageOutputDir
+        return if (extractImages && dir != null) {
+            DocTextExtractor.extractWithImages(bytes) { ext, imgBytes ->
+                com.examhelper.shua.data.storage.QuestionImageStore.saveBytes(imgBytes, ext, dir)
+            }
+        } else {
+            DocTextExtractor.extract(bytes)
+        }
+    }
+
     // ---------- PDF：文字页直接抽文本，扫描页 OCR ----------
 
     private suspend fun ingestPdf(uri: Uri, onProgress: suspend (IngestProgress) -> Unit): String {
@@ -213,30 +278,39 @@ class DocumentIngestor(
 
         // 临时 PDF 必须保证删除：中途 OCR 抛异常时也要落到 finally，否则缓存会一直涨
         try {
+            val baseStart = maxOf(pageStart.coerceAtLeast(1), resumeFrom)
             // 第一遍：PDFBox 只用来抽「有文字层」的页，单次打开 PDF 同时拿到总页数与文字层。
-            val textLayer = runCatching { extractPdfTextLayer(file, resumeFrom) }
+            val textLayer = runCatching { extractPdfTextLayer(file, baseStart, pageEnd) }
                 .getOrElse {
                     file.delete()
                     throw IllegalArgumentException("无法打开 PDF：${it.message}", it)
                 }
             val total = textLayer.totalPages
             val textByPage = textLayer.textByPage
-            val startPage = resumeFrom.coerceIn(1, total + 1)
+            val sliceStart = pageStart.coerceIn(1, total.coerceAtLeast(1))
+            val sliceEnd = (pageEnd ?: total).coerceIn(sliceStart, total.coerceAtLeast(1))
+            val sliceTotal = (sliceEnd - sliceStart + 1).coerceAtLeast(1)
+            val startPage = maxOf(sliceStart, resumeFrom).coerceIn(sliceStart, sliceEnd + 1)
             val accumulator = OrderedPageAccumulator(startPage, resumePrefix)
             val pagesToOcr = mutableListOf<Int>()
             val digitalPagesNeedFigures = mutableListOf<Pair<Int, String>>()
+            val pendingDeltas = StringBuilder()
             var lastFlushed: Int? = null
 
             // 先把能用文字层读出的页放入有序缓冲。它们即使排在后段，也会等前面的
             // OCR 页补齐后才真正落盘，断点文件永远不会出现中间缺页。
-            for (i in startPage..total) {
+            for (i in startPage..sliceEnd) {
                 val pageText = textByPage[i].orEmpty().trim()
                 if (pageText.length >= 20 && !TextDecoder.looksGarbled(pageText)) {
                     if (extractImages && imageOutputDir != null) {
                         digitalPagesNeedFigures += i to pageText
                     } else {
-                        onProgress(IngestProgress("extract", i, total, "读取第 $i/$total 页"))
-                        accumulator.put(i, pageText)?.let { lastFlushed = it }
+                        val rel = (i - sliceStart + 1).coerceAtLeast(1)
+                        onProgress(IngestProgress("extract", rel, sliceTotal, "读取第 $i/$total 页"))
+                        accumulator.putDelta(i, pageText)?.let { (page, delta) ->
+                            lastFlushed = page
+                            pendingDeltas.append(delta)
+                        }
                     }
                 } else {
                     pagesToOcr += i
@@ -250,9 +324,13 @@ class DocumentIngestor(
                     val renderer = PdfRenderer(pfd)
                     try {
                         for ((pageIdx, pageText) in digitalPagesNeedFigures) {
-                            onProgress(IngestProgress("extract", pageIdx, total, "读取第 $pageIdx/$total 页（提取配图）"))
+                            val rel = (pageIdx - sliceStart + 1).coerceAtLeast(1)
+                            onProgress(IngestProgress("extract", rel, sliceTotal, "读取第 $pageIdx/$total 页（提取配图）"))
                             val enriched = extractDigitalPdfPageWithImages(renderer, pageIdx, pageText)
-                            accumulator.put(pageIdx, enriched)?.let { lastFlushed = it }
+                            accumulator.putDelta(pageIdx, enriched)?.let { (page, delta) ->
+                                lastFlushed = page
+                                pendingDeltas.append(delta)
+                            }
                         }
                     } finally {
                         renderer.close()
@@ -263,6 +341,9 @@ class DocumentIngestor(
             }
             fun persistContiguous() {
                 lastFlushed?.let { page ->
+                    val delta = pendingDeltas.toString()
+                    pendingDeltas.setLength(0)
+                    onPageDelta?.invoke(page, delta)
                     onPageDone?.invoke(page, accumulator.snapshot())
                     lastFlushed = null
                 }
@@ -273,7 +354,7 @@ class DocumentIngestor(
                 usedOcr = true
                 onProgress(
                     IngestProgress(
-                        "ocr", 0, total,
+                        "ocr", 0, sliceTotal,
                         if (ocrEngine.displayLanes > 1) {
                             "RapidOCR 已启动 ${ocrEngine.displayLanes} 路并行识别"
                         } else {
@@ -295,11 +376,12 @@ class DocumentIngestor(
                         ocrPdfPages(
                             renderer = renderer,
                             pages = pagesToOcr,
-                            startPage = startPage,
-                            total = total,
+                            startPage = sliceStart,
+                            total = sliceTotal,
                             accumulator = accumulator,
                             onProgress = onProgress,
-                            onFlushed = { page ->
+                            onFlushed = { page, delta ->
+                                onPageDelta?.invoke(page, delta)
                                 onPageDone?.invoke(page, accumulator.snapshot())
                             }
                         )
@@ -320,21 +402,26 @@ class DocumentIngestor(
 
     /**
      * 用 PDFBox 抽出各页文字层，返回 `页码(1 起) → 文本`。
-     *
-     * **整本只解析一次**：早先是在 1..total 的循环里对 EACH 页做
-     * `stripper.startPage/endPage + getText(doc)`，一次导入相当于把整份 PDF
-     * 走 total 遍。47 页扫描件上这就是「导入极慢」的主要来源。
+     * 使用临时文件内存模式防大 PDF OOM。
      */
-    private fun extractPdfTextLayer(file: java.io.File, resumeFrom: Int = 1): PdfTextLayer {
+    private fun extractPdfTextLayer(
+        file: java.io.File,
+        resumeFrom: Int = 1,
+        pageEnd: Int? = null
+    ): PdfTextLayer {
         val out = HashMap<Int, String>()
         var total = 0
-        com.tom_roush.pdfbox.pdmodel.PDDocument.load(file).use { doc ->
+        com.tom_roush.pdfbox.pdmodel.PDDocument.load(
+            file,
+            com.tom_roush.pdfbox.io.MemoryUsageSetting.setupTempFileOnly()
+        ).use { doc ->
             total = doc.numberOfPages
             val start = resumeFrom.coerceIn(1, total + 1)
-            if (start <= total) {
+            val end = (pageEnd ?: total).coerceIn(start - 1, total)
+            if (start <= end) {
                 val stripper = PDFTextStripper()
                 stripper.sortByPosition = true
-                for (i in start..total) {
+                for (i in start..end) {
                     stripper.startPage = i
                     stripper.endPage = i
                     out[i] = runCatching { stripper.getText(doc) }.getOrDefault("")
@@ -371,7 +458,7 @@ class DocumentIngestor(
         total: Int,
         accumulator: OrderedPageAccumulator,
         onProgress: suspend (IngestProgress) -> Unit,
-        onFlushed: (Int) -> Unit
+        onFlushed: (Int, String) -> Unit
     ) = coroutineScope {
         val lanes = ocrEngine.concurrency.coerceIn(1, pages.size.coerceAtLeast(1))
         val rendered = Channel<RenderedPdfPage>(Channel.RENDEZVOUS)
@@ -379,20 +466,21 @@ class DocumentIngestor(
 
         val writer = launch {
             for (result in recognized) {
-                accumulator.put(result.page, result.text)?.let { flushed ->
+                accumulator.putDelta(result.page, result.text)?.let { (flushed, delta) ->
+                    val rel = (flushed - startPage + 1).coerceAtLeast(1)
                     onProgress(
                         IngestProgress(
                             "ocr",
-                            (flushed - startPage + 1).coerceAtLeast(1),
+                            rel,
                             total,
                             if (ocrEngine.displayLanes > 1) {
-                                "RapidOCR 已完成 ${flushed - startPage + 1}/$total 页（${ocrEngine.displayLanes} 路）"
+                                "RapidOCR 已完成 $rel/$total 页（${ocrEngine.displayLanes} 路）"
                             } else {
-                                "OCR 第 $flushed/$total 页"
+                                "OCR 第 $rel/$total 页"
                             }
                         )
                     )
-                    onFlushed(flushed)
+                    onFlushed(flushed, delta)
                 }
             }
         }
@@ -659,5 +747,73 @@ class DocumentIngestor(
             android.graphics.BitmapFactory.decodeStream(it, null, opts)
         }
         }.getOrNull()
+
+    companion object {
+        const val LARGE_SCAN_THRESHOLD_PAGES = 120
+        private const val HALF_SPLIT_MAX_PAGES = 200
+        private const val MAX_SLICE_PAGES = 80
+
+        /**
+         * 大 PDF 逻辑切分规则：
+         * - 小于 200 页（如 121..199）：对半切分；
+         * - 200 页及以上：按 `ceil(total / 80.0)` 均分，保证每块不超过 80 页。
+         */
+        fun computePdfPageSlices(totalPages: Int): List<IntRange> {
+            if (totalPages <= 0) return emptyList()
+            if (totalPages <= LARGE_SCAN_THRESHOLD_PAGES) return listOf(1..totalPages)
+            val partCount = if (totalPages < HALF_SPLIT_MAX_PAGES) {
+                2
+            } else {
+                kotlin.math.ceil(totalPages / MAX_SLICE_PAGES.toDouble()).toInt().coerceAtLeast(2)
+            }
+            val base = totalPages / partCount
+            val remainder = totalPages % partCount
+            val result = ArrayList<IntRange>(partCount)
+            var cursor = 1
+            for (i in 0 until partCount) {
+                val len = base + if (i < remainder) 1 else 0
+                val end = (cursor + len - 1).coerceAtMost(totalPages)
+                result += cursor..end
+                cursor = end + 1
+            }
+            return result
+        }
+
+        /** 快速检测是否为 >120 页且抽样 5 页文字层均稀疏/为空的纯图片扫描件 PDF。 */
+        suspend fun inspectPdfForLargeScan(context: Context, uri: Uri): PdfScanInfo? =
+            withContext(Dispatchers.IO) {
+                runCatching {
+                    PDFBoxResourceLoader.init(context.applicationContext)
+                    val tmp = com.examhelper.shua.data.storage.AppStorage.newIngestPdf(context)
+                    try {
+                        context.contentResolver.openInputStream(uri)?.use { input ->
+                            tmp.outputStream().use { input.copyTo(it) }
+                        } ?: return@runCatching null
+                        com.tom_roush.pdfbox.pdmodel.PDDocument.load(
+                            tmp,
+                            com.tom_roush.pdfbox.io.MemoryUsageSetting.setupTempFileOnly()
+                        ).use { doc ->
+                            val total = doc.numberOfPages
+                            if (total <= LARGE_SCAN_THRESHOLD_PAGES) {
+                                return@use PdfScanInfo(totalPages = total, isLargeScan = false)
+                            }
+                            val stripper = PDFTextStripper().apply { sortByPosition = true }
+                            val samplePages = listOf(0.1, 0.3, 0.5, 0.7, 0.9)
+                                .map { (total * it).toInt().coerceIn(1, total) }
+                                .distinct()
+                            val hasTextLayer = samplePages.any { p ->
+                                stripper.startPage = p
+                                stripper.endPage = p
+                                val text = runCatching { stripper.getText(doc) }.getOrDefault("").trim()
+                                text.length >= 20 && !TextDecoder.looksGarbled(text)
+                            }
+                            PdfScanInfo(totalPages = total, isLargeScan = !hasTextLayer)
+                        }
+                    } finally {
+                        tmp.delete()
+                    }
+                }.getOrNull()
+            }
+    }
 }
 

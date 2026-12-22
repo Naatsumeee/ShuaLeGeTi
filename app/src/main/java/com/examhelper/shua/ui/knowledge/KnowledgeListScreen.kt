@@ -259,6 +259,10 @@ fun KnowledgeListScreen(
                 vm.startBuildFromDocument(uri, fileName, name, styleKey, customPrompt) { kbId ->
                     onOpenKb(kbId)
                 }
+            },
+            onImportKbk = {
+                showCreate = false
+                importKbkLauncher.launch(arrayOf("*/*"))
             }
         )
     }
@@ -466,7 +470,8 @@ internal fun CreateKnowledgeDialog(
     onDeletePreset: (Long) -> Unit,
     onDismiss: () -> Unit,
     onCreateFromBank: (QuestionBank, String, String, String?) -> Unit,
-    onCreateFromDoc: (Uri, String, String, String, String?) -> Unit
+    onCreateFromDoc: (Uri, String, String, String, String?) -> Unit,
+    onImportKbk: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val extra = shuaColors
@@ -591,6 +596,15 @@ internal fun CreateKnowledgeDialog(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
+                            }
+                            OutlinedButton(
+                                onClick = onImportKbk,
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Filled.FileOpen, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("导入 .kbk 知识库文件", maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }

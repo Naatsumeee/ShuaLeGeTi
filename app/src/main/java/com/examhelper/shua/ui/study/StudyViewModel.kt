@@ -77,6 +77,15 @@ data class StudyUiState(
     val answeredQuestionIds: Set<Long> = emptySet(),
     /** 当前轮次有序题目 ID 列表（供答题卡对照） */
     val queueQuestionIds: List<Long> = emptyList(),
+    /** 当前连对题数（仅计有参考答案或自评判分，答错归零或触发 10+ 护盾暂停） */
+    val correctStreak: Int = 0,
+    /** 当前题触发的连对里程碑（3 / 5 / 10 / 15...），切题立即清空 */
+    val streakMilestone: Int? = null,
+    /** 连对 ≥10 后答错一次，进入暂停待续态；下一题答对即恢复连对火花 */
+    val streakPaused: Boolean = false,
+    /** 连对 ≥10 且护盾已充能完毕，可抵御 1 次答错 */
+    val streakShieldReady: Boolean = false,
+    val streakRewardEnabled: Boolean = true,
     val toast: String? = null
 )
 
@@ -209,11 +218,15 @@ class StudyViewModel(
     /** 当前轮次内答过的题，由 roundId 对应的数据库记录恢复。 */
     private val roundAnswers: MutableMap<Long, Pair<String, Boolean?>> = mutableMapOf()
 
+    /** 当前轮次的连对状态（含 ≥10 题一次容错护盾） */
+    private var streakState: StreakState = StreakState()
+
     /** 新一轮开始：清掉本轮的作答记忆（题库/模式/筛选变化走这里） */
     private fun beginNewRound() {
         roundAnswers.clear()
         roundWrongIds.clear()
         mainRoundTotal = 0
+        streakState = StreakState()
     }
 
     init {
@@ -235,6 +248,10 @@ class StudyViewModel(
         viewModelScope.launch {
             appSettings = settingsStore.settings.first()
             reload()
+            settingsStore.settings.collect { latest ->
+                appSettings = latest
+                _state.value = _state.value.copy(streakRewardEnabled = latest.streakRewardEnabled)
+            }
         }
     }
 
@@ -269,6 +286,7 @@ class StudyViewModel(
             roundAnswers[questionId] = answer.userAnswer to answer.correct
             if (answer.correct == false) roundWrongIds.add(questionId)
         }
+        streakState = StreakState()
         val restoredAnswer = restoreStudyAnswer(q?.type, q?.let { dbAnswers[it.id] })
         _state.value = StudyUiState(
             loading = false,
@@ -289,6 +307,11 @@ class StudyViewModel(
             roundWrongOnly = roundWrongFilter != null,
             answeredQuestionIds = roundAnswers.keys.toSet(),
             queueQuestionIds = sessionQueue.map { it.id },
+            correctStreak = 0,
+            streakMilestone = null,
+            streakPaused = false,
+            streakShieldReady = false,
+            streakRewardEnabled = appSettings.streakRewardEnabled,
             filterSummary = filter?.takeIf { !it.isDefault }?.let { f ->
                 buildList {
                     if (f.chapters.isNotEmpty()) add("${f.chapters.size}章")
@@ -346,14 +369,24 @@ class StudyViewModel(
         )
         // 先更新内存，再立即落库；翻页会等待这条写入，避免刚答完就被 reload 覆盖。
         roundAnswers[q.id] = answerStr to correct
-        // 震动只给一记：选项点击和判对错不叠加，否则用户听到的就是「震两下」。
-        // 答对/答错用不同手感，但仍然只有一次触发。
-        Haptics.click()
+        val (nextStreakState, milestone) = advanceStreak(streakState, correct)
+        streakState = nextStreakState
+        val emitMilestone = if (appSettings.streakRewardEnabled && mode != StudyMode.RECITE) milestone else null
+        when {
+            emitMilestone != null -> Haptics.streak(emitMilestone)
+            correct == true -> Haptics.ok()
+            correct == false -> Haptics.ng()
+            else -> Haptics.click()
+        }
         // 记进「本轮错题」：完成页据此提供「刷本轮错题」入口
         if (correct == false) roundWrongIds.add(q.id)
         _state.value = _state.value.copy(
             answeredQuestionIds = roundAnswers.keys.toSet(),
-            roundWrongCount = roundWrongIds.size
+            roundWrongCount = roundWrongIds.size,
+            correctStreak = nextStreakState.streak,
+            streakMilestone = emitMilestone,
+            streakPaused = nextStreakState.paused,
+            streakShieldReady = nextStreakState.shieldReady
         )
         answerWriteJob = viewModelScope.launch {
             runCatching {
@@ -391,12 +424,22 @@ class StudyViewModel(
         _state.value = s.copy(answered = true, correct = correct, revealed = true)
         roundAnswers[q.id] = s.textInput.trim().take(2000) to correct
         if (!correct) roundWrongIds.add(q.id)
+        val (nextStreakState, milestone) = advanceStreak(streakState, correct)
+        streakState = nextStreakState
+        val emitMilestone = if (appSettings.streakRewardEnabled && mode != StudyMode.RECITE) milestone else null
         _state.value = _state.value.copy(
             answeredQuestionIds = roundAnswers.keys.toSet(),
-            roundWrongCount = roundWrongIds.size
+            roundWrongCount = roundWrongIds.size,
+            correctStreak = nextStreakState.streak,
+            streakMilestone = emitMilestone,
+            streakPaused = nextStreakState.paused,
+            streakShieldReady = nextStreakState.shieldReady
         )
-        // 震动只给一记（与选择题一致），选对选错不额外加震
-        Haptics.click()
+        when {
+            emitMilestone != null -> Haptics.streak(emitMilestone)
+            correct -> Haptics.ok()
+            else -> Haptics.ng()
+        }
         answerWriteJob = viewModelScope.launch {
             runCatching {
                 studyRepo.submitAnswer(
@@ -476,7 +519,8 @@ class StudyViewModel(
             countdown = null,
             roundWrongCount = roundWrongIds.size,
             answeredQuestionIds = roundAnswers.keys.toSet(),
-            queueQuestionIds = sessionQueue.map { it.id }
+            queueQuestionIds = sessionQueue.map { it.id },
+            streakMilestone = null
         )
         navChannel.trySend(PersistNavTask(curSession.roundId, target, finished))
         if (newQ != null) {
@@ -1093,7 +1137,10 @@ class StudyViewModel(
     fun clearAsk() {
         Haptics.click()
         val q = _state.value.session?.question
-        q?.let { askRevisions.invalidate(it.id) }
+        q?.let {
+            askRevisions.invalidate(it.id)
+            askBaseContexts.remove(it.id)
+        }
         _state.value = _state.value.copy(chat = emptyList(), askError = null)
         if (q != null) {
             viewModelScope.launch(NonCancellable) {
@@ -1102,6 +1149,9 @@ class StudyViewModel(
         }
     }
 
+    /** 冻结同一道题的首轮题目上下文，确保多轮追问前缀完全稳定 */
+    private val askBaseContexts = mutableMapOf<Long, String>()
+
     /** 当前题目 + 对话轮次 → 消息列表（流式：边收边通过 [onDelta] 上屏） */
     private suspend fun requestAsk(
         q: Question,
@@ -1109,38 +1159,9 @@ class StudyViewModel(
         onDelta: (String) -> Unit = {}
     ): String {
         val provider = resolveProvider()
-        val system = com.examhelper.shua.data.llm.Prompts.ASK_DEFAULT
-        val questionContext = buildString {
-            appendLine("【当前题目】")
-            appendLine("题型：${typeCn(q.type)}" + (q.subtype?.let { "（$it）" } ?: ""))
-            q.sharedStem?.takeIf { it.isNotBlank() }?.let { appendLine("共用题干：$it") }
-            appendLine("题干：${q.stem}")
-            val opts = com.examhelper.shua.data.model.JsonCodec.decodeOptions(q.optionsJson)
-            val sharedOpts = com.examhelper.shua.data.model.JsonCodec.decodeOptions(q.sharedOptionsJson)
-            if (sharedOpts.isNotEmpty()) {
-                appendLine("共用选项：" + sharedOpts.joinToString("；") { "${it.key}.${it.text}" })
-            }
-            if (opts.isNotEmpty()) {
-                appendLine("选项：" + opts.joinToString("；") { "${it.key}.${it.text}" })
-            }
-            q.answer?.takeIf { it.isNotBlank() }?.let { appendLine("参考答案：$it") }
-            q.aiAnswer?.takeIf { it.isNotBlank() && !q.answerVerified }?.let { appendLine("AI 给出但存疑的答案：$it") }
-            q.analysis?.takeIf { it.isNotBlank() }?.let { appendLine("现有解析：${it.take(1200)}") }
-            val picked = _state.value.selected.sorted().joinToString("")
-            if (_state.value.answered) {
-                appendLine("学生的作答：${picked.ifBlank { _state.value.textInput.take(120) }}")
-                _state.value.correct?.let { appendLine(if (it) "作答结果：正确" else "作答结果：错误") }
-            }
-        }
-        val messages = buildList {
-            add(com.examhelper.shua.data.llm.ChatMessage("system", system))
-            add(com.examhelper.shua.data.llm.ChatMessage("user", questionContext))
-            // 首轮把题目铺完，之后按真实轮次交替，模型才能"接着上一句"答
-            history.forEach { turn ->
-                val role = if (turn.isUser) "user" else "assistant"
-                add(com.examhelper.shua.data.llm.ChatMessage(role, turn.text))
-            }
-        }
+        val baseContext = askBaseContexts.getOrPut(q.id) { buildBaseAskContext(q) }
+        val statusDelta = buildAskStatusDelta(q, baseContext)
+        val messages = buildAskMessages(baseContext, history, statusDelta)
         return llmClient.chatStreamMessages(
             provider = provider,
             messages = messages,
@@ -1155,6 +1176,43 @@ class StudyViewModel(
             ),
             onDelta = onDelta
         ).content.trim()
+    }
+
+    private fun buildBaseAskContext(q: Question): String = buildString {
+        appendLine("【当前题目】")
+        appendLine("题型：${typeCn(q.type)}" + (q.subtype?.let { "（$it）" } ?: ""))
+        q.sharedStem?.takeIf { it.isNotBlank() }?.let { appendLine("共用题干：$it") }
+        appendLine("题干：${q.stem}")
+        val opts = com.examhelper.shua.data.model.JsonCodec.decodeOptions(q.optionsJson)
+        val sharedOpts = com.examhelper.shua.data.model.JsonCodec.decodeOptions(q.sharedOptionsJson)
+        if (sharedOpts.isNotEmpty()) {
+            appendLine("共用选项：" + sharedOpts.joinToString("；") { "${it.key}.${it.text}" })
+        }
+        if (opts.isNotEmpty()) {
+            appendLine("选项：" + opts.joinToString("；") { "${it.key}.${it.text}" })
+        }
+        q.answer?.takeIf { it.isNotBlank() }?.let { appendLine("参考答案：$it") }
+        q.aiAnswer?.takeIf { it.isNotBlank() && !q.answerVerified }?.let { appendLine("AI 给出但存疑的答案：$it") }
+        q.analysis?.takeIf { it.isNotBlank() }?.let { appendLine("现有解析：${it.take(1200)}") }
+        val picked = _state.value.selected.sorted().joinToString("")
+        if (_state.value.answered) {
+            appendLine("学生的作答：${picked.ifBlank { _state.value.textInput.take(120) }}")
+            _state.value.correct?.let { appendLine(if (it) "作答结果：正确" else "作答结果：错误") }
+        }
+    }
+
+    private fun buildAskStatusDelta(q: Question, baseContext: String): String? {
+        val parts = mutableListOf<String>()
+        val analysisLine = q.analysis?.takeIf { it.isNotBlank() }?.let { "现有解析：${it.take(1200)}" }
+        if (analysisLine != null && !baseContext.contains(analysisLine)) {
+            parts += analysisLine
+        }
+        if (_state.value.answered && !baseContext.contains("学生的作答：")) {
+            val picked = _state.value.selected.sorted().joinToString("")
+            parts += "学生的作答：${picked.ifBlank { _state.value.textInput.take(120) }}"
+            _state.value.correct?.let { parts += if (it) "作答结果：正确" else "作答结果：错误" }
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString("\n")
     }
 
     /** 主部模型优先；没配主部时退化为第一个启用中的模型 */
@@ -1175,5 +1233,73 @@ class StudyViewModel(
         com.examhelper.shua.data.db.QuestionType.FILL -> "填空题"
         com.examhelper.shua.data.db.QuestionType.SHORT_ANSWER -> "简答题"
         com.examhelper.shua.data.db.QuestionType.TERM -> "名词解释题"
+    }
+
+    companion object {
+        const val STREAK_GRACE_THRESHOLD = 10
+
+        internal data class StreakState(
+            val streak: Int = 0,
+            val pausedStreak: Int = 0,
+            val shieldCharge: Int = 0
+        ) {
+            val paused: Boolean get() = pausedStreak > 0
+            val shieldReady: Boolean get() = streak >= STREAK_GRACE_THRESHOLD && shieldCharge >= STREAK_GRACE_THRESHOLD
+        }
+
+        internal fun advanceStreak(current: StreakState, correct: Boolean?): Pair<StreakState, Int?> = when (correct) {
+            null -> current to null
+            true -> {
+                if (current.pausedStreak > 0) {
+                    val next = current.pausedStreak + 1
+                    StreakState(streak = next, pausedStreak = 0, shieldCharge = 1) to resolveStreakMilestone(next)
+                } else {
+                    val next = current.streak + 1
+                    val nextCharge = (current.shieldCharge + 1).coerceAtMost(STREAK_GRACE_THRESHOLD)
+                    StreakState(streak = next, pausedStreak = 0, shieldCharge = nextCharge) to resolveStreakMilestone(next)
+                }
+            }
+            false -> {
+                when {
+                    current.pausedStreak > 0 -> StreakState() to null
+                    current.streak >= STREAK_GRACE_THRESHOLD && current.shieldCharge >= STREAK_GRACE_THRESHOLD ->
+                        StreakState(streak = 0, pausedStreak = current.streak, shieldCharge = 0) to null
+                    else -> StreakState() to null
+                }
+            }
+        }
+
+        /** 连对里程碑：3 题、5 题及后续每逢 5 的倍数（10/15/...） */
+        internal fun resolveStreakMilestone(streak: Int): Int? = when {
+            streak == 3 -> 3
+            streak >= 5 && streak % 5 == 0 -> streak
+            else -> null
+        }
+
+        internal fun buildAskMessages(
+            baseContext: String,
+            history: List<ChatTurn>,
+            statusDelta: String? = null
+        ): List<com.examhelper.shua.data.llm.ChatMessage> = buildList {
+            add(com.examhelper.shua.data.llm.ChatMessage("system", com.examhelper.shua.data.llm.Prompts.ASK_DEFAULT))
+            if (history.isEmpty()) {
+                add(com.examhelper.shua.data.llm.ChatMessage("user", baseContext))
+                return@buildList
+            }
+            history.forEachIndexed { idx, turn ->
+                val role = if (turn.isUser) "user" else "assistant"
+                val baseText = if (idx == 0 && turn.isUser) {
+                    "$baseContext\n\n【学生提问】\n${turn.text}"
+                } else {
+                    turn.text
+                }
+                val finalText = if (idx == history.lastIndex && turn.isUser && !statusDelta.isNullOrBlank()) {
+                    "$baseText\n\n【最新作答状态】\n$statusDelta"
+                } else {
+                    baseText
+                }
+                add(com.examhelper.shua.data.llm.ChatMessage(role, finalText))
+            }
+        }
     }
 }

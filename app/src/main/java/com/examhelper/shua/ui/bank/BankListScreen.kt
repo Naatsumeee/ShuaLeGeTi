@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.MergeType
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.Icons
@@ -123,6 +124,7 @@ fun BankListScreen(
     onSearch: () -> Unit,
     onOpenKnowledge: () -> Unit = {},
     onOpenAiFolder: () -> Unit = {},
+    showKnowledgeButton: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     val vm: BankListViewModel = viewModel()
@@ -186,6 +188,21 @@ fun BankListScreen(
                 .padding(top = contentPadding.calculateTopPadding() + 4.dp)
         ) {
             CompactTopBar(title = "刷题") {
+                val pomodoroCtrl = remember { com.examhelper.shua.ShuaApp.instance.container.pomodoroController }
+                val pomodoroState by pomodoroCtrl.state.collectAsState()
+                val compactBar = com.examhelper.shua.ui.theme.isCompactWidth()
+                val iconGap = if (compactBar) 4.dp else 6.dp
+                com.examhelper.shua.ui.theme.GlassIconButton(
+                    icon = Icons.Filled.Timer,
+                    contentDescription = "番茄钟",
+                    tint = if (pomodoroState.phase.isActive) extra.terracottaDeep else MaterialTheme.colorScheme.onSurfaceVariant,
+                    containerColor = if (pomodoroState.phase.isActive) extra.terracottaSoft else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                    onClick = {
+                        Haptics.tap()
+                        pomodoroCtrl.openPanel()
+                    }
+                )
+                Spacer(Modifier.width(iconGap))
                 if (allBanks.isNotEmpty()) {
                     com.examhelper.shua.ui.theme.GlassIconButton(
                         icon = Icons.Filled.Edit,
@@ -198,20 +215,22 @@ fun BankListScreen(
                             if (!editMode) selected.clear()
                         }
                     )
-                    Spacer(Modifier.width(6.dp))
+                    Spacer(Modifier.width(iconGap))
                 }
-                com.examhelper.shua.ui.theme.GlassIconButton(
-                    icon = Icons.Filled.Hub,
-                    contentDescription = "知识库",
-                    onClick = onOpenKnowledge
-                )
-                Spacer(Modifier.width(6.dp))
+                if (showKnowledgeButton) {
+                    com.examhelper.shua.ui.theme.GlassIconButton(
+                        icon = Icons.Filled.Hub,
+                        contentDescription = "知识库",
+                        onClick = onOpenKnowledge
+                    )
+                    Spacer(Modifier.width(iconGap))
+                }
                 com.examhelper.shua.ui.theme.GlassIconButton(
                     icon = Icons.Filled.Search,
                     contentDescription = "搜索",
                     onClick = onSearch
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(iconGap))
                 // 问 AI：与刷题页同一套按钮与面板，只是没有「当前题目」上下文
                 com.examhelper.shua.ui.study.AskAiButton(
                     compact = true,
@@ -220,7 +239,7 @@ fun BankListScreen(
                         if (askOpen) askVm.close() else askVm.toggle()
                     }
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(iconGap))
                 // 导入入口放标题栏，紧挨搜索键右边 —— 原来右下角的悬浮按钮
                 // 会挡住列表最后一张卡片，而且不够显眼。
                 Box {
@@ -875,42 +894,16 @@ fun BankListScreen(
         )
     }
 
-    // 首页问 AI 面板：与刷题页同一个组件，样式与交互完全一致
+    // 首页问 AI 自由高度抽屉：与刷题页同一个组件，支持自由拖拽/全屏/收起与键盘防遮挡
     if (askOpen) {
-        val askSheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-        var closing by remember { mutableStateOf(false) }
-        ModalBottomSheet(
-            onDismissRequest = {
-                Haptics.tap()
-                askVm.close()
-            },
-            containerColor = MaterialTheme.colorScheme.surface,
-            contentWindowInsets = { WindowInsets.ime },
-            // 保留半展开锚点：内容较高时可在半屏/全屏/关闭三档间拖动，
-            // 松手由 Material3 按 velocity 自动选择最近锚点。
-            sheetState = askSheetState
-        ) {
-            com.examhelper.shua.ui.study.AskAiPanel(
-                state = askState.copy(
-                    hint = "想问什么就问什么：概念、考点、复习方法都可以"
-                ),
-                onAsk = askVm::ask,
-                onClear = askVm::clear,
-                onDismiss = {
-                    if (closing) return@AskAiPanel
-                    closing = true
-                    Haptics.tap()
-                    reorderScope.launch {
-                        try {
-                            runCatching { askSheetState.hide() }
-                        } finally {
-                            closing = false
-                            askVm.close()
-                        }
-                    }
-                }
-            )
-        }
+        com.examhelper.shua.ui.study.AskAiSheetHost(
+            state = askState.copy(
+                hint = "想问什么就问什么：概念、考点、复习方法都可以"
+            ),
+            onAsk = askVm::ask,
+            onClear = askVm::clear,
+            onDismiss = askVm::close
+        )
     }
 }
 }

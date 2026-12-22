@@ -310,8 +310,8 @@ class KnowledgeBuildWorker(
             }
         }
 
-        // ≤4 批直接全速并发；>4 批先跑 1 批预热前缀缓存再全速并发
-        val toRunParallel = if (pending.size <= 4) {
+        // 多批且开启并发时先跑第 1 批预热前缀缓存，再全速并发其余批次
+        val toRunParallel = if (pending.size <= 1 || concurrency <= 1) {
             pending
         } else {
             runCatching { processOne(pending.first()) }.onFailure {
@@ -410,7 +410,7 @@ class KnowledgeBuildWorker(
             }
         }
 
-        val toRunParallel = if (pending.size <= 4) {
+        val toRunParallel = if (pending.size <= 1 || concurrency <= 1) {
             pending
         } else {
             val first = pending.first()
@@ -502,7 +502,7 @@ class KnowledgeBuildWorker(
         throw lastErr ?: IllegalStateException("知识库提炼请求失败")
     }
 
-    private fun buildBankBatchPrompt(
+    internal fun buildBankBatchPrompt(
         kbName: String,
         chapter: String,
         items: List<Question>,
@@ -511,10 +511,10 @@ class KnowledgeBuildWorker(
     ): String {
         val sb = StringBuilder()
         sb.appendLine("知识库名称：$kbName")
-        sb.appendLine("当前章节：$chapter")
         sb.appendLine("节点规模控制：本批请高度合并同类考点，输出总节点数控制在 2~$nodeCap 个（宁精勿碎）。")
         sb.appendLine(styleInstruction)
         sb.appendLine()
+        sb.appendLine("当前章节：$chapter")
         sb.appendLine("请基于以下题目提炼本章节的结构化知识点：")
         items.forEach { q ->
             sb.appendLine("- 题目ID=${q.id} [${q.type.name}${q.subtype?.let { "/$it" } ?: ""}]")
@@ -530,7 +530,7 @@ class KnowledgeBuildWorker(
         return sb.toString()
     }
 
-    private fun buildDocChunkPrompt(
+    internal fun buildDocChunkPrompt(
         kbName: String,
         chunkIndex: Int,
         totalChunks: Int,
@@ -539,11 +539,12 @@ class KnowledgeBuildWorker(
         styleInstruction: String,
         nodeCap: Int
     ): String = buildString {
-        appendLine("知识库名称：$kbName（第 $chunkIndex/$totalChunks 段）")
-        if (!section.isNullOrBlank()) appendLine("所属章节上下文：$section")
+        appendLine("知识库名称：$kbName")
         appendLine("节点规模控制：本段请高度浓缩合并，输出总节点数控制在 2~$nodeCap 个（宁精勿碎）。")
         appendLine(styleInstruction)
         appendLine()
+        appendLine("当前分段：第 $chunkIndex/$totalChunks 段")
+        if (!section.isNullOrBlank()) appendLine("所属章节上下文：$section")
         appendLine("请把以下学习资料提炼为树状知识点并标出概念关联边：")
         appendLine(chunkText)
     }

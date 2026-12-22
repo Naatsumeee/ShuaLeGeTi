@@ -30,7 +30,7 @@ class DatabaseMigration23To24Test {
 
     @Test
     fun `migration 23 to 24 adds requestParamsJson on llm_providers`() = runBlocking {
-        assertEquals(24, APP_DATABASE_VERSION)
+        assertTrue(APP_DATABASE_VERSION >= 24)
         val context = RuntimeEnvironment.getApplication()
         val helper = object : SQLiteOpenHelper(context, dbName, null, 23) {
             override fun onCreate(db: SQLiteDatabase) {

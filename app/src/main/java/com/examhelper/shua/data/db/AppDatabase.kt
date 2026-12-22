@@ -23,7 +23,7 @@ class Converters {
     fun toStudyMode(value: String): StudyMode = StudyMode.valueOf(value)
 }
 
-const val APP_DATABASE_VERSION = 24
+const val APP_DATABASE_VERSION = 25
 
 @Database(
     entities = [
@@ -45,7 +45,8 @@ const val APP_DATABASE_VERSION = 24
         KnowledgeLink::class,
         KnowledgeStylePreset::class,
         AiPracticeSession::class,
-        AiPracticeQuestion::class
+        AiPracticeQuestion::class,
+        PomodoroSession::class
     ],
     version = APP_DATABASE_VERSION,
     exportSchema = false
@@ -63,6 +64,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun aiUsageDao(): AiUsageDao
     abstract fun knowledgeDao(): KnowledgeDao
     abstract fun aiPracticeDao(): AiPracticeDao
+    abstract fun pomodoroDao(): PomodoroDao
 
     companion object {
         /** v1 鈫?v2锛氶鍨嬪瓙绫诲瀷/鍏辩敤棰樺共/鍏辩敤閫夐」銆佷綔绛?runId/鐢ㄦ椂銆佹柀棰樿〃銆佸鍏ヤ换鍔¤〃銆佽繘搴︾瓫閫夋寚绾?*/
@@ -554,6 +556,24 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        internal val MIGRATION_24_25 = object : Migration(24, 25) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `pomodoro_sessions` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`dayKey` TEXT NOT NULL, " +
+                        "`startedAt` INTEGER NOT NULL, " +
+                        "`endedAt` INTEGER NOT NULL, " +
+                        "`focusMinutes` INTEGER NOT NULL, " +
+                        "`plannedMinutes` INTEGER NOT NULL, " +
+                        "`completed` INTEGER NOT NULL, " +
+                        "`enhancedMode` INTEGER NOT NULL)"
+                )
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pomodoro_sessions_dayKey` ON `pomodoro_sessions` (`dayKey`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_pomodoro_sessions_startedAt` ON `pomodoro_sessions` (`startedAt`)")
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -570,7 +590,7 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_9_10, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13,
                         MIGRATION_13_14, MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17,
                         MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21,
-                        MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24
+                        MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25
                     )
                     .fallbackToDestructiveMigration()
                     .build()

@@ -13,6 +13,7 @@ import com.examhelper.shua.data.db.KnowledgeBase
 import com.examhelper.shua.data.db.KnowledgeLink
 import com.examhelper.shua.data.db.KnowledgeNode
 import com.examhelper.shua.data.db.KnowledgeStylePreset
+import com.examhelper.shua.data.db.PomodoroSession
 import com.examhelper.shua.data.db.Question
 import com.examhelper.shua.data.db.QuestionBank
 import com.examhelper.shua.data.db.QuestionType
@@ -22,7 +23,12 @@ import com.examhelper.shua.data.db.WrongRecord
 import com.examhelper.shua.data.export.ShuaArchive
 import com.examhelper.shua.data.model.JsonCodec
 import com.examhelper.shua.data.model.JudgeOptions
+import com.examhelper.shua.data.settings.SettingsStore
+import com.examhelper.shua.data.storage.ThemeAssetStore
+import com.examhelper.shua.ui.theme.CustomThemeConfig
+import com.examhelper.shua.ui.theme.UiStyle
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.floatOrNull
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -49,14 +55,24 @@ import java.util.Locale
  */
 class LocalDataRepository(
     private val db: AppDatabase,
-    private val bankRepo: BankRepository = BankRepository(db)
+    private val bankRepo: BankRepository = BankRepository(db),
+    private val settingsStore: SettingsStore? = null
 ) {
+    @Serializable
+    private data class ShuaThemeBackup(
+        val uiStyle: String = UiStyle.WARM_PAPER.id,
+        val darkMode: Boolean? = null,
+        val customThemeEnabled: Boolean = false,
+        val customTheme: CustomThemeConfig? = null,
+        val savedCustomThemes: List<CustomThemeConfig> = emptyList()
+    )
     private val recordDao = db.recordDao()
     private val bankDao = db.bankDao()
     private val questionDao = db.questionDao()
     private val progressDao = db.progressDao()
     private val knowledgeDao = db.knowledgeDao()
     private val aiPracticeDao = db.aiPracticeDao()
+    private val pomodoroDao = db.pomodoroDao()
 
     data class ExportSummary(
         val fileName: String,
@@ -117,12 +133,15 @@ class LocalDataRepository(
                     }
                 map
             } else emptyMap()
+            val (themeJsonBytes, themeAssets) = buildThemeBackup(context)
             val bytes = ShuaArchive.build(
                 exportedAt = System.currentTimeMillis(),
                 banks = exported,
                 learningRecordsJson = recordJson.toByteArray(Charsets.UTF_8),
                 knowledgeJson = knowledgeJson?.toByteArray(Charsets.UTF_8),
-                images = images
+                images = images,
+                themeJson = themeJsonBytes,
+                themeAssets = themeAssets
             )
             val summary = ExportSummary(
                 fileName = ShuaArchive.suggestedFileName(dateStamp()),
@@ -185,13 +204,14 @@ class LocalDataRepository(
                 }
             }
             val now = System.currentTimeMillis()
-            db.withTransaction {
+            val summary = db.withTransaction {
                 recordDao.deleteAllAttempts()
                 recordDao.deleteAllWrong()
                 recordDao.clearAllFavorites()
                 recordDao.deleteAllKills()
                 recordDao.deleteAllDailyDurations()
                 recordDao.clearAllProgress()
+                pomodoroDao.deleteAll()
                 aiPracticeDao.deleteAllQuestions()
                 aiPracticeDao.deleteAllSessions()
                 knowledgeDao.deleteAllLinks()
@@ -396,6 +416,24 @@ class LocalDataRepository(
                     durationsToInsert.chunked(500).forEach { recordDao.insertDailyDurations(it) }
                 }
 
+                val pomodorosToInsert = archive.records["pomodoroSessions"]?.jsonArray.orEmpty().mapNotNull { el ->
+                    val obj = runCatching { el.jsonObject }.getOrNull() ?: return@mapNotNull null
+                    val dayKey = obj["dayKey"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                        ?: return@mapNotNull null
+                    PomodoroSession(
+                        dayKey = dayKey,
+                        startedAt = obj["startedAt"]?.jsonPrimitive?.longOrNull ?: now,
+                        endedAt = obj["endedAt"]?.jsonPrimitive?.longOrNull ?: now,
+                        focusMinutes = (obj["focusMinutes"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0),
+                        plannedMinutes = (obj["plannedMinutes"]?.jsonPrimitive?.intOrNull ?: 25).coerceAtLeast(1),
+                        completed = obj["completed"]?.jsonPrimitive?.booleanOrNull ?: true,
+                        enhancedMode = obj["enhancedMode"]?.jsonPrimitive?.booleanOrNull ?: false
+                    )
+                }
+                if (pomodorosToInsert.isNotEmpty()) {
+                    pomodorosToInsert.chunked(500).forEach { pomodoroDao.insertAll(it) }
+                }
+
                 archive.knowledge?.let { kObj ->
                     val (oldKbIdToNew, oldNodeIdToNew) = restoreKnowledgeBundle(kObj, oldBankIdToNew, oldQuestionIdToNew, now)
                     // 回填 AI 出题库的 aiKbId 与题目的 knowledgeNodeIdsJson 新 ID 映射
@@ -430,7 +468,70 @@ class LocalDataRepository(
                     questions = totalQuestions
                 )
             }
+            restoreThemeBackup(archive, context)
+            summary
         }
+
+    private suspend fun buildThemeBackup(context: Context?): Pair<ByteArray?, Map<String, ByteArray>> {
+        val store = settingsStore ?: return null to emptyMap()
+        val s = store.settings.first()
+        val backup = ShuaThemeBackup(
+            uiStyle = s.uiStyle.id,
+            darkMode = s.darkMode,
+            customThemeEnabled = s.customThemeEnabled,
+            customTheme = s.customTheme?.clamped(),
+            savedCustomThemes = s.savedCustomThemes.map { it.clamped() }
+        )
+        val jsonBytes = JsonCodec.json.encodeToString(backup).toByteArray(Charsets.UTF_8)
+        val assets = linkedMapOf<String, ByteArray>()
+        if (context != null) {
+            val allThemes = listOfNotNull(backup.customTheme) + backup.savedCustomThemes
+            allThemes.mapNotNull { it.backgroundImageFile }.distinct().forEach { name ->
+                ThemeAssetStore.resolveBackgroundFile(context, name)?.let { f ->
+                    assets["bg/$name"] = f.readBytes()
+                }
+            }
+            allThemes.mapNotNull { it.customFontFile }.distinct().forEach { name ->
+                ThemeAssetStore.resolveFontFile(context, name)?.let { f ->
+                    assets["font/$name"] = f.readBytes()
+                }
+            }
+        }
+        return jsonBytes to assets
+    }
+
+    private suspend fun restoreThemeBackup(archive: ShuaArchive.ValidatedArchive, context: Context?) {
+        val store = settingsStore ?: return
+        val raw = archive.themeJson ?: return
+        val backup = runCatching {
+            JsonCodec.json.decodeFromString<ShuaThemeBackup>(raw)
+        }.getOrNull() ?: return
+        if (context != null) {
+            archive.themeAssets.forEach { (relPath, data) ->
+                when {
+                    relPath.startsWith("bg/") -> {
+                        val name = relPath.removePrefix("bg/")
+                        if (ThemeAssetStore.isValidAssetName(name)) {
+                            ThemeAssetStore.saveRawBackgroundBytes(context, data, preferredName = name)
+                        }
+                    }
+                    relPath.startsWith("font/") -> {
+                        val name = relPath.removePrefix("font/")
+                        if (ThemeAssetStore.isValidAssetName(name) && ThemeAssetStore.hasValidFontHeader(data)) {
+                            ThemeAssetStore.saveRawFontBytes(context, data, preferredName = name)
+                        }
+                    }
+                }
+            }
+        }
+        store.restoreThemeBundle(
+            uiStyle = UiStyle.fromId(backup.uiStyle),
+            darkMode = backup.darkMode,
+            customThemeEnabled = backup.customThemeEnabled,
+            customTheme = backup.customTheme?.clamped(),
+            savedCustomThemes = backup.savedCustomThemes.map { it.clamped() }
+        )
+    }
 
     private suspend fun buildLearningRecordsJson(bankShaById: Map<Long, String> = emptyMap()): String {
         val banks = bankDao.observeAll().first()
@@ -440,6 +541,7 @@ class LocalDataRepository(
         val favorites = recordDao.allFavorites()
         val kills = recordDao.allKills()
         val durations = recordDao.allDailyDurations()
+        val pomodoros = pomodoroDao.allSessions()
         val questions = questionDao.getByIds(
             (attempts.map { it.questionId } + wrong.map { it.questionId } +
                 favorites.map { it.questionId } + kills.map { it.questionId }).distinct()
@@ -474,6 +576,11 @@ class LocalDataRepository(
             }) } })
             put("studyDurations", buildJsonArray { durations.forEach { d -> add(buildJsonObject {
                 put("dayKey", d.dayKey); put("durationMs", d.durationMs); put("updatedAt", d.updatedAt)
+            }) } })
+            put("pomodoroSessions", buildJsonArray { pomodoros.forEach { p -> add(buildJsonObject {
+                put("dayKey", p.dayKey); put("startedAt", p.startedAt); put("endedAt", p.endedAt)
+                put("focusMinutes", p.focusMinutes); put("plannedMinutes", p.plannedMinutes)
+                put("completed", p.completed); put("enhancedMode", p.enhancedMode)
             }) } })
         }
         return Json { prettyPrint = true }.encodeToString(JsonObject.serializer(), json)

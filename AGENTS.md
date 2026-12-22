@@ -1,6 +1,6 @@
 ﻿# AGENTS.md — 刷了个题 (ShuaGeLeTi) 项目记忆
 
-> 本文件是项目的完整上下文记忆，供任何模型/Agent 无缝接手开发。最后更新：2026-12-16（线上最新正式发布已更新为 **v1.7.1**：`versionCode 1181`、tag `v1.7.1` 固定在 PR #22 `8ab09b5`，`update.json` 已同步至 `main` 与 Gitee `master`；全量 **503 项单测**通过、Release arm64 APK `73,048,647 B / 69.66 MiB`、SHA-256 `FCF3631E500B538FFF5B562BCCB127259107906D73CA8854150ECBFA6B18B985`。在 `v1.7.0` 基础上新增编辑页题间/章末/空题库手动新增与「在此批量新增」（支持文件/扫描/粘贴文本或 JSON + 去分章复选框插入）、编辑弹窗删除题目与配图全屏预览及防误触移除、Kimi 系列模型 `temperature` 自动兼容与模型「自定义请求参数」（Room v24）、知识库 Markdown 配图/`.kbk` 导入导出/大纲编号与快速滚动条、以及关于页官网入口。）。
+> 本文件是项目的完整上下文记忆，供任何模型/Agent 无缝接手开发。最后更新：2026-12-22（**v1.8.0** 发布中，待合并打标后回填最终元数据）。
 >
 > **文档分工**（别把三份混在一起）：
 > - `AGENTS.md`（本文件，**入库**）—— 项目的长期公共记忆：架构、决策、踩过的坑、待办。所有 Agent 都该读。
@@ -26,13 +26,13 @@ Android 离线刷题应用「刷了个题」（包名 `com.examhelper.shua`）�
 | Android SDK | `C:\Users\xutia\AppData\Local\Android\Sdk`（platform 35 / build-tools 34 / NDK 27.0.12077973 / CMake 3.22.1） |
 | 构建 | `./gradlew assembleDebug`（依赖走阿里云镜像 + google/mavenCentral，见 settings.gradle.kts） |
 | 模拟器 | AVD `shua_test`（Pixel6/API35），启动脚本 `启动模拟器.bat`（幂等：已在跑则直接装根目录 APK；按设备 ABI 自动选包） |
-| 手机 | adb 设备 `e87a3fe4`（旧主力机）/ `b18b0725`（当前实测设备） |
+| 手机 | adb 设备 `e87a3fe4`（当前主力测试机，小米 2410DPN6CC / Android 17 API 37）/ `b18b0725`（旧版本兼容测试机） |
 | 凭据 | GitHub 账号 Naatsumeee（Windows 凭据管理器存 PAT，`git credential fill` 可取；gh CLI 已装。当前 PAT 只有 `repo/workflow/gist` scope，`gh pr edit` 可能因缺 `read:org` 失败，PR 操作改用 GitHub REST） |
 
 ## 技术栈与关键决策
 
 - Kotlin + Jetpack Compose（BOM 2024.12.01）+ Material3；MVVM（ViewModel 用 @JvmOverloads/SavedStateHandle 构造，无 DI 框架，`ShuaApp.instance.container` 手工容器）
-- **Room v24**（`data/db/`：Entities/Daos/AppDatabase，迁移 1→2→…→24 全部注册在 `AppDatabase.addMigrations`）。`fallbackToDestructiveMigration` **仍在**，新增字段必须写正式迁移，否则老用户升级即丢库。各版本加了什么：v2 `subtype`/`sharedStem`/`sharedOptionsJson`/`attempt_records.runId`/`durationMs`/`study_progress.filterJson`；v3 `sourcePage`；v4 `originalAnswer`；v5 `aiAnswer`/`answerVerified`/`deepSolved`；v6 三个 token 字段；v7 余额快照（已废弃）；v8 `import_jobs.streamTail`/`banks.pinned`/`banks.archived`；v9 `wrong_records.flagged`（重点标记，与「已掌握」互相独立）；**v10 是数据迁移**（`MIGRATION_9_10` 用 `HeadingClassifier.cleanChapter` 把库里已有的脏章节名就地洗掉，不重导）；**v11 也是数据迁移**（再洗一次 + `unifyChapterNames` 归一）；v12 新增 `balance_snapshots` 表；**v13** 给 `banks` 新增组/颜色/备注/排序/合并快照字段；**v14** 新增 `ai_usage_records` 统一 AI 调用账本（`callId`/`taskId`/模型/token/时间戳）；**v15** 给 `questions` 新增 `minimalSolved`；**v16** 给 `import_jobs` 新增 `targetBankId`，让「继续添加题目」在进程重开后仍能追加到原题库；**v17** 给 `study_progress` 新增 `roundId`、`questions` 新增 `askChatJson`、`import_jobs` 新增 `parseReportJson`、`attempt_records` 新增 `correctKnown`，用于当前轮次恢复、每题问 AI 持久化、解析审计和无参考答案统计隔离；**v18** 给 `llm_providers` 新增 OpenCode 请求头字段、`wrong_records` 新增 `rebrushFailed`、`study_progress` 新增 `lockedQuestionIdsJson`；**v19** 给 `questions` 新增 `notesJson`（时间戳笔记）；**v20** 新增 `study_daily_durations` 表（按日累计前台做题时长，随 `.shua` 导出/恢复）；**v21** 新增 `knowledge_bases`、`knowledge_nodes`、`knowledge_links`、`knowledge_style_presets`、`ai_practice_sessions`、`ai_practice_questions` 六张表（支撑知识库大纲/神经图谱与 AI 定制出题报告，均已接入 `.shua` 导出/恢复）；**v22** 给 `banks` 新增 `aiCategory`/`aiKbId`/`showOnHome`、给 `questions` 新增 `knowledgeNodeIdsJson`/`knowledgeTagsJson`、给 `ai_practice_sessions` 新增 `progressMessage`/`generatedCount`/`batchDone`/`batchTotal`（支撑「AI出题」两级文件夹、主页展示开关、实时出题进度及复用正常刷题 UI 自动回写节点掌握度）；**v23** 给 `questions` 新增 `imagesJson`（带图片题目全链路支撑，本地配图存 `filesDir/question_images/`，随 `.qbk` 与 `.shua` 完整导出/恢复）；**v24** 给 `llm_providers` 新增 `requestParamsJson`（支持自定义请求体参数与 `null` 剔除字段）
+- **Room v25**（`data/db/`：Entities/Daos/AppDatabase，迁移 1→2→…→25 全部注册在 `AppDatabase.addMigrations`）。`fallbackToDestructiveMigration` **仍在**，新增字段必须写正式迁移，否则老用户升级即丢库。各版本加了什么：v2 `subtype`/`sharedStem`/`sharedOptionsJson`/`attempt_records.runId`/`durationMs`/`study_progress.filterJson`；v3 `sourcePage`；v4 `originalAnswer`；v5 `aiAnswer`/`answerVerified`/`deepSolved`；v6 三个 token 字段；v7 余额快照（已废弃）；v8 `import_jobs.streamTail`/`banks.pinned`/`banks.archived`；v9 `wrong_records.flagged`（重点标记，与「已掌握」互相独立）；**v10 是数据迁移**（`MIGRATION_9_10` 用 `HeadingClassifier.cleanChapter` 把库里已有的脏章节名就地洗掉，不重导）；**v11 也是数据迁移**（再洗一次 + `unifyChapterNames` 归一）；v12 新增 `balance_snapshots` 表；**v13** 给 `banks` 新增组/颜色/备注/排序/合并快照字段；**v14** 新增 `ai_usage_records` 统一 AI 调用账本（`callId`/`taskId`/模型/token/时间戳）；**v15** 给 `questions` 新增 `minimalSolved`；**v16** 给 `import_jobs` 新增 `targetBankId`，让「继续添加题目」在进程重开后仍能追加到原题库；**v17** 给 `study_progress` 新增 `roundId`、`questions` 新增 `askChatJson`、`import_jobs` 新增 `parseReportJson`、`attempt_records` 新增 `correctKnown`，用于当前轮次恢复、每题问 AI 持久化、解析审计和无参考答案统计隔离；**v18** 给 `llm_providers` 新增 OpenCode 请求头字段、`wrong_records` 新增 `rebrushFailed`、`study_progress` 新增 `lockedQuestionIdsJson`；**v19** 给 `questions` 新增 `notesJson`（时间戳笔记）；**v20** 新增 `study_daily_durations` 表（按日累计前台做题时长，随 `.shua` 导出/恢复）；**v21** 新增 `knowledge_bases`、`knowledge_nodes`、`knowledge_links`、`knowledge_style_presets`、`ai_practice_sessions`、`ai_practice_questions` 六张表（支撑知识库大纲/神经图谱与 AI 定制出题报告，均已接入 `.shua` 导出/恢复）；**v22** 给 `banks` 新增 `aiCategory`/`aiKbId`/`showOnHome`、给 `questions` 新增 `knowledgeNodeIdsJson`/`knowledgeTagsJson`、给 `ai_practice_sessions` 新增 `progressMessage`/`generatedCount`/`batchDone`/`batchTotal`（支撑「AI出题」两级文件夹、主页展示开关、实时出题进度及复用正常刷题 UI 自动回写节点掌握度）；**v23** 给 `questions` 新增 `imagesJson`（带图片题目全链路支撑，本地配图存 `filesDir/question_images/`，随 `.qbk` 与 `.shua` 完整导出/恢复）；**v24** 给 `llm_providers` 新增 `requestParamsJson`（支持自定义请求体参数与 `null` 剔除字段）；**v25** 新增 `pomodoro_sessions` 表（番茄钟专注记录与统计，随 `.shua` 导出/恢复）
 - 双 OCR 引擎（`data/ocr/`）：**默认 RapidOCR**（PP-OCRv5 ONNX，v1.0.11 起）+ ML Kit 中文 bundled（备选，轻量）；多页 PDF 的 RapidOCR 可配 1-4 路并发，ML Kit 固定单路；OCR 后做**双栏阅读顺序重排**（`MlKitOcrEngine.rebuildReadingOrder`，扫描试卷是左右双栏）；RapidOCR 额外跑**版面分析**（见「版面分析」节）
 - RapidOCR 为**源码模块** `rapidocr-src/OcrLibrary`（Apache-2.0，已入库 ~93MB）：NDK r27 + `ANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON` + onnxruntime **1.20**（16KB 页对齐，Maven 的 AAR 抽取）+ opencv-mobile 3.4.15（`src/sdk/`）。**16KB 页对齐是硬要求**（用户手机是 16KB 设备），换依赖时必须验证 PT_LOAD p_align=16384
 - 后台任务 = WorkManager 前台服务（dataSync 类型）：`ImportPipelineWorker`（导入/解析，断点续传按"已落盘分块"）与 `GenerateWorker`（AI 生成，断点续传按"已答即跳过"）；进度写 Room 表（import_jobs/generate_jobs），UI 观察 Flow。导入分段现在先单独跑第一段 warm-up，再启动不超过配置并发数的固定 worker 池；完成一段立即补下一段，JSONL 由单一 writer 串行追加，状态只报“已完成 X/Y 段”
@@ -40,7 +40,7 @@ Android 离线刷题应用「刷了个题」（包名 `com.examhelper.shua`）�
 - 答案生成：`data/generate/AnswerGenerator.kt` 批量 12 题/请求 × 3 批并发；三省六部=主部高权重 0.6 + 一致率 0.4，分歧存 dissent；**与题库原答案冲突时**原答案存 `Question.originalAnswer` 做题页双展示
 - 解析：AI（`LlmQuestionParser`，分块交 `ChunkPlanner` 按题目边界切分 + 重叠窗口，页码标记 `[[PG:n]]` 贯穿到 `Question.sourcePage`）+ 离线正则兜底（`TextQuestionParser`）；`OptionNormalizer` 合并重复选项字母并重映射答案（OCR 重复 B 类问题的修复）。题号支持 1-4 位（`1000-9999`），共享 `QuestionNumberBadge` 强制单行；缺失答案和失败分块写入 `ImportJob.parseReportJson`，解析完成页可展开查看页码、章节、题号、摘要与失败原因
 - 判分：`StudyRepository.judgeAnswer`（伴生对象，字母优先+选项内容兜底+文本归一化）
-- UI 主题：**多风格 Token 化主题系统**（`ui/theme/UiStyle.kt` + `Theme.kt` + `Glass.kt` + `CompactTopBar.kt` + `LiquidDock.kt`），保留默认「暖纸赤陶 + 液态玻璃」（`PaperPalette` 日间 / `OlivePalette` 夜间）零回归，新增 **极简水墨 E-Ink**、**瑞士包豪斯**、**极简原生**、**复古书房**、**北欧极夜** 共 6 套日/夜双色主题。`ShuaExtraColors` + `themeSpec(style, dark)` 统一驱动配色、圆角、边框、阴影、`@Composable serifTitle` 字体（Serif/SansSerif）、系统栏图标亮暗，以及顶/底栏在「悬浮卡片/玻璃」与「透明通栏底边线/贴底全宽」间的结构切换；设置页「显示与反馈」提供 2×3 缩略色卡实时切换，存在本地 DataStore `ui_style`（暂不进 `.shua` 备份）。
+- UI 主题：**多风格 Token 化主题系统**（`ui/theme/UiStyle.kt` + `Theme.kt` + `CustomThemeConfig.kt` + `ThemeAssetStore.kt` + `ShuaThemeArchive.kt` + `Glass.kt` + `CompactTopBar.kt` + `LiquidDock.kt`），保留默认「暖纸赤陶 + 液态玻璃」（`PaperPalette` 日间 / `OlivePalette` 夜间）零回归，共 **8 套**日/夜双色预设（暖纸赤陶、极简水墨 E-Ink、瑞士包豪斯、极简原生、复古书房、北欧极夜、**樱雪透粉 `sakura_glass`**、**奶芙布丁 `cream_pudding`**）。`ShuaExtraColors` + `themeSpec(style, dark)` 统一驱动配色、圆角、边框、阴影、`@Composable serifTitle` 字体（Serif/SansSerif/自定义 `.ttf`/`.otf`）、背景壁纸（`ThemeWallpaperLayer`）、系统栏图标亮暗，以及顶/底栏结构切换；设置页收口为二级「外观与主题」工作台（`AppearanceScreen`），支持 Token JSON 编辑、多方案保存、`.shuatheme` 独立导出导入及随 `.shua` 备份全量迁移（`theme.json` + `theme_assets/`）。
   - **中文排印**（`ui/theme/ChineseTypography.kt` + `Latex.kt` + `Markdown.kt`）：正文样式统一附加 `LineBreak.Strategy.HighQuality` + `Strict` 禁则 + `WordBreak.Phrase` + `Hyphens.None`；纯文本注入零宽连字符 `\u2060` 保护避头尾标点、填空括号 `（  ）` 与数字+短单位/短编号（如 `1848年`、`37.5℃`、`A1型`），不触碰 LaTeX 源码；`LatexText` 多段落拆分并过滤空行，按段数与字号自适应段间距（`8–11dp` / `6–8dp`）。
   - **安全区硬规范**：每页根容器必须 `.safeTopPadding().safeBottomPadding()`（`Glass.kt` 里的 Modifier 扩展）。Android 15 edge-to-edge 下自绘 Surface 不会自动避让状态栏/手势条，漏写就会被安卓状态栏或导航条盖住。
   - **切题是跟手左右连续卡片**（`StudyScreen.kt` 的 `PeekSlot`/`PeekPage` + `Snapshot.withMutableSnapshot`）：拖动时当前卡跟手平移、左右邻卡露出边缘，松手按阈值/速度吸附到上一题或下一题。五条硬约定：
@@ -61,7 +61,7 @@ Android 离线刷题应用「刷了个题」（包名 `com.examhelper.shua`）�
 - 深度解题成功后**不再自动弹面板**（v1.0.7 起）：解析刚生成要先读，追问入口常驻在解析下方 `DeepSolveRow`。`applyDeepSolve` 返回的 `updated` 必须回写 `questions` 与 `session.question`，否则页面仍显示旧解析；回填前用 `stillHere = session?.question?.id == q.id` 守卫，避免请求途中切题被旧结果覆盖。
 - **流式逐字输出**（v1.0.8）：`LlmClient.chatStream(...)` 走 SSE（`data:`/`data: [DONE]`，解析在 `data/llm/SseParser.kt`），深度解题与问 AI 都边生成边刷新到 UI（`StudyUiState.deepStreaming` / `chat` 的最后一轮），流断了会自动重试一次；非流式 `chatWithMessages` 仍保留给批量生成等场景。
 - 深度解题失败会**带退避重试 3 次**（0 / 900 / 2200 ms），只对配置/鉴权/参数类错误立即放弃（`isRetryable`）；`max_tokens = 4096`（`DEEP_SOLVE_MAX_TOKENS`），`ChatResult.truncated`（finishReason=="length"）且正文为空时判失败重试，**绝不把半截解析写库**。
-- 问 AI 的 Sheet 只允许一个 IME inset 来源，内部不再叠加 `imePadding`；`rememberModalBottomSheetState` 必须在 `if (askOpen)` 条件块内随面板重建，禁止外层复用 + 冗余 `LaunchedEffect { show() }`，且 `onDismissRequest` 直接调用幂等 `closeAsk()`/`close()`（不能在已关闭回调里再调 `hide()` 导致 `MutatorMutex` / `askClosing` 死锁）；未配置模型且无历史对话时直接弹 Toast 提示而不开空面板。输入区用 `BringIntoViewRequester` 保证键盘弹出时可见；流式输出按约 80 字符节流 `scrollToItem`。
+- 问 AI 的 Sheet 现已托管到 `AppRoot` 的 `LocalRootOverlayHost`（`AskAiSheetHost`），避免页面内嵌套 IME inset 导致长回答后继续输入被输入法遮挡，并支持自由拖动调整高度（拉高全屏、拉低收起）。`rememberModalBottomSheetState` 必须在条件块内随面板重建，`onDismissRequest` 直接调用幂等 `closeAsk()`/`close()`；未配置模型且无历史对话时直接弹 Toast 提示而不开空面板。输入区用 `BringIntoViewRequester` 保证键盘弹出时可见；流式输出按约 80 字符节流 `scrollToItem`。
 
 ## A/B/C/D 批次（2026-11-18，DB v17，实验功能）
 
@@ -546,13 +546,21 @@ M0 环境/仓库 → M1 骨架+四模式 → M2 OCR 导入流水线 → M3 AI �
   - `Prompts.kt` 更新为全学科通用系统提示词，并在 `JSON_CONVERT` 补充 Agent 抽取配图与 `.qbk` ZIP 打包规范。
   - 重写精简版《快速上手.md》并配 6 张 2K 日/夜双版示意图（`docs/assets/guide-{workflow,deepseek-config,features}{,-dark}.png`）；官网 `E:\Projects\Naatsumeee.top` 文档中心同步纳入 `快速上手.md` 与 `README.md`，`assets/docs.js` 实现 `syncThemedImages()` 实时日/夜换图与内部 `.md` 链接拦截。
 
-## 待办池（按价值排序）
+### 16. v1.8.0 关键决策与踩坑记录（2026-12-22）
 
-1. Play 上架准备（正式签名已就绪：`release.jks` 证书 `CN=ShuaGeLeTi`，SHA-256 `43422064…`。**务必先备份 keystore 与密码**，丢失后无法再发更新）
-2. ML Kit 16KB 对齐版本跟进
-3. 云备份（暂缓）
-4. 性能：Room 分页加载超大题库
-5. **AI 链路的答案覆盖率还有 17% 的缺口**：281/336 里剩下的是 B 型题与答案表本身缺行，
-   不是绑定逻辑的问题；要靠提示词让模型直接把答案写进题（而不是依赖文末表回填）才能再往上走
-6. **历史题库的脏章节名**：`bank 5` 这类早期导入的题库里仍有 `第九章 群体遗传` 与
-   `第九章 群体遗传` 混杂、以及无章号条目，v11 迁移的清洗规则没覆盖到，需要单独处理
+- **番茄钟专注模式与 Room v25**：
+  - `MIGRATION_24_25` 新增 `pomodoro_sessions` 表，随 `.shua` 导出/恢复；`PomodoroEngine` / `PomodoroController` / `AppForegroundTracker` / `PomodoroService`（`specialUse`） / `PomodoroOverlayManager` 构成完整链路。
+  - 悬浮球与面板动画：收起/停靠动画末尾须用单 `ValueAnimator` 同步驱动遮罩与卡片，结束时置 `INVISIBLE` 后 `post` 移除窗口，并用 `isDockedHidden` 守卫防止图标闪烁；进入刷题页时平滑收进进度条下方 `20dp` 超紧凑倒计时条（`StudyPomodoroStrip`）；运行中隐藏时间配置入口并持久化悬浮球坐标。
+  - 通知栏与实况岛：API < 36 使用零轮询原生 `Chronometer`；API 36+（Android 16/17）恢复干净原生通知样式，仅每秒通过 `shortCriticalText` 更新 `MM:SS` 倒计时（自定义 `RemoteViews` XML 在 HyperOS/Android 17 上样式变丑已移除）。
+  - 增强模式监听切出应用时即时提示并拉回，辅以全屏拦截罩双保险；设置页权限返回时在 `ON_RESUME` 自动刷新；做题页运行中点击专注菜单不再显示权限引导。
+- **两款柔美新主题与深度自定义工作台**：
+  - 新增 `sakura_glass`（樱雪透粉）与 `cream_pudding`（奶芙布丁），共 8 套预设；`CustomThemeConfig` + `ThemeAssetStore` + `ShuaThemeArchive` 支持配色/材质/圆角/描边/自定义 `.ttf`/`.otf` 字体/背景壁纸/Token JSON 源码编辑、`.shuatheme` 导出导入与 `.shua` 全量迁移。
+- **KaTeX 原生数学字体与公式升级**：
+  - 内置 6 款 KaTeX v0.16.11 TTF 字体（`KatexFonts.kt`），升级 `Latex.kt` 支持 `\bar{x}`、`\cdot`、`\left\{...\right\}`、`\mathbb`、`\textbf`、`\mathbf` 与 8 类矢量重音；Kotlin 中 `'𝔼'`/`'𝔽'` 等增补平面字符必须使用 `String` 字面量而非 `Char` 字面量。
+- **`.doc`/`.pptx`、批量串行导入与大 PDF 切分**：
+  - 零依赖解析旧版 `.doc` 与 `.pptx`；导入页支持多文件批量串行队列（`observeBatch` 等待全队完成后统一进入预览确认）；>120 页纯图扫描 PDF 弹窗提示切分（<200 页对半，≥200 页每份 ≤80 页）。
+- **连对奖励、震动反馈、归档隔离与问 AI 修复**：
+  - 物理粒子双炮彩花 + `StreakState`（3/5/5n 触发，连对 ≥10 获得 1 次错题护盾「火苗待续」）；过渡落位短震动 160ms 防抖。
+  - 错题本与统计页通过双 `LEFT JOIN` 同时排除已归档题库及其归档题库组内子题库；开启底部「知识库」Tab 时自动隐藏主页顶栏重复知识库图标。
+  - `AskAiSheetHost` 上提至 `AppRoot` `LocalRootOverlayHost` 解决长回答后 IME 遮挡并支持拖动调高。
+  - **发包铁律**：必须先 `git commit` 再运行 `assembleRelease`，否则 `versionCode = 1000 + git rev-list --count HEAD` 不会递增。

@@ -15,6 +15,7 @@ object IngestFormatResolver {
 
     enum class Format {
         DOCX,
+        PPTX,
         PDF,
         LEGACY_DOC,
         MARKDOWN,
@@ -33,6 +34,7 @@ object IngestFormatResolver {
         val ext = name.substringAfterLast('.', "").lowercase()
         when (ext) {
             "docx" -> return Format.DOCX
+            "pptx" -> return Format.PPTX
             "pdf" -> return Format.PDF
             "doc" -> return Format.LEGACY_DOC
             in markdownExtensions -> return Format.MARKDOWN
@@ -43,6 +45,7 @@ object IngestFormatResolver {
         val m = mime.orEmpty().lowercase().substringBefore(';').trim()
         return when {
             m.contains("openxmlformats-officedocument.wordprocessingml") -> Format.DOCX
+            m.contains("openxmlformats-officedocument.presentationml") -> Format.PPTX
             m == "application/pdf" -> Format.PDF
             m == "application/msword" -> Format.LEGACY_DOC
             m.contains("markdown") -> Format.MARKDOWN
@@ -60,9 +63,10 @@ object IngestFormatResolver {
     fun fromMagic(prefix: ByteArray): Format? {
         if (prefix.isEmpty()) return Format.UNSUPPORTED
         if (prefix.startsWithAscii("%PDF-")) return Format.PDF
-        if (prefix.startsWithAscii("{\\rtf")) return Format.UNSUPPORTED
+        if (prefix.startsWithAscii("{\\rtf")) return Format.LEGACY_DOC
+        if (DocTextExtractor.isOle2(prefix)) return Format.LEGACY_DOC
         if (prefix.startsWithAscii("PK\u0003\u0004")) {
-            // ZIP 可能是 docx，也可能是 xlsx/epub；由调用方读取全文后再确认。
+            // ZIP 可能是 docx / pptx，也可能是 xlsx/epub；由调用方读取全文后再确认。
             return Format.ZIP_UNSUPPORTED
         }
         if (isImage(prefix)) return Format.IMAGE
@@ -73,9 +77,13 @@ object IngestFormatResolver {
     fun fromBytes(bytes: ByteArray): Format {
         if (bytes.isEmpty()) return Format.TEXT
         if (bytes.startsWithAscii("PK\u0003\u0004")) {
-            return if (DocxTextExtractor.readDocumentXml(bytes) != null) Format.DOCX
-            else Format.ZIP_UNSUPPORTED
+            return when {
+                DocxTextExtractor.readDocumentXml(bytes) != null -> Format.DOCX
+                PptxTextExtractor.isPptx(bytes) -> Format.PPTX
+                else -> Format.ZIP_UNSUPPORTED
+            }
         }
+        if (DocTextExtractor.isOle2(bytes) || bytes.startsWithAscii("{\\rtf")) return Format.LEGACY_DOC
         if (bytes.startsWithAscii("%PDF-")) return Format.PDF
         if (isImage(bytes)) return Format.IMAGE
         if (!looksLikeText(bytes)) return Format.UNSUPPORTED
@@ -130,7 +138,7 @@ object IngestFormatResolver {
 
     fun unsupportedMessage(displayName: String?): String {
         val name = displayName?.takeIf { it.isNotBlank() } ?: "该文件"
-        return "暂不支持「$name」的格式。请导入 PDF、docx、Markdown（.md）、纯文本（.txt）或图片。"
+        return "暂不支持「$name」的格式。请导入 PDF、docx、doc、pptx、Markdown（.md）、纯文本（.txt）或图片。"
     }
 
     private fun isImage(b: ByteArray): Boolean {

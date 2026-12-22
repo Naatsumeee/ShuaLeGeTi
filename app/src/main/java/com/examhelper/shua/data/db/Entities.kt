@@ -474,3 +474,19 @@ data class AiPracticeQuestion(
     val durationMs: Long = 0L,
     val answeredAt: Long? = null
 )
+
+/** 番茄钟专注记录（随 .shua 导出/恢复） */
+@Entity(
+    tableName = "pomodoro_sessions",
+    indices = [Index("dayKey"), Index("startedAt")]
+)
+data class PomodoroSession(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val dayKey: String,
+    val startedAt: Long,
+    val endedAt: Long,
+    val focusMinutes: Int,
+    val plannedMinutes: Int,
+    val completed: Boolean = true,
+    val enhancedMode: Boolean = false
+)

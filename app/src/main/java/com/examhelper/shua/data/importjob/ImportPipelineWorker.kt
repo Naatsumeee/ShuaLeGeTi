@@ -69,6 +69,10 @@ class ImportPipelineWorker(
         const val KEY_REUSE_CACHED_OCR = "reuseCachedOcr"
         const val KEY_IMAGE_BATCH_DIR = "imageBatchDir"
         const val KEY_EXTRACT_IMAGES = "extractImages"
+        const val KEY_PAGE_START = "pageStart"
+        const val KEY_PAGE_END = "pageEnd"
+        const val KEY_STAGED_SOURCE_PATH = "stagedSourcePath"
+        const val IMPORT_QUEUE_NAME = "shua_import_queue"
         const val CHANNEL_ID = "import_pipeline"
         const val INSERT_JOB_PREFIX = "insert_"
 
@@ -90,6 +94,36 @@ class ImportPipelineWorker(
                 requestedMode to null
             }
 
+        @kotlinx.serialization.Serializable
+        data class JobMeta(
+            val sourceUri: String? = null,
+            val stagedSourcePath: String? = null,
+            val parseMode: String = "ai",
+            val providerId: Long? = null,
+            val concurrency: Int = 4,
+            val ocrEngine: String = "rapidocr",
+            val ocrConcurrency: Int = 1,
+            val ocrFingerprint: String? = null,
+            val reuseCachedOcr: Boolean = false,
+            val imageBatchDir: String? = null,
+            val extractImages: Boolean = false,
+            val pageStart: Int = 1,
+            val pageEnd: Int? = null
+        )
+
+        fun saveMeta(context: Context, jobId: String, meta: JobMeta) {
+            runCatching {
+                val file = com.examhelper.shua.data.storage.AppStorage.importMetaFile(context, jobId)
+                file.writeText(JsonCodec.json.encodeToString(JobMeta.serializer(), meta), Charsets.UTF_8)
+            }
+        }
+
+        fun loadMeta(context: Context, jobId: String): JobMeta? = runCatching {
+            val file = com.examhelper.shua.data.storage.AppStorage.importMetaFile(context, jobId)
+            if (!file.exists()) return null
+            JsonCodec.json.decodeFromString(JobMeta.serializer(), file.readText(Charsets.UTF_8))
+        }.getOrNull()
+
         fun enqueue(
             context: Context,
             jobId: String,
@@ -104,9 +138,32 @@ class ImportPipelineWorker(
             ocrFingerprint: String? = null,
             reuseCachedOcr: Boolean = false,
             imageBatchDir: String? = null,
-            extractImages: Boolean = false
+            extractImages: Boolean = false,
+            pageStart: Int = 1,
+            pageEnd: Int? = null,
+            stagedSourcePath: String? = null
         ): UUID {
+            saveMeta(
+                context,
+                jobId,
+                JobMeta(
+                    sourceUri = uri?.toString(),
+                    stagedSourcePath = stagedSourcePath,
+                    parseMode = parseMode,
+                    providerId = providerId,
+                    concurrency = concurrency,
+                    ocrEngine = ocrEngine,
+                    ocrConcurrency = ocrConcurrency.coerceIn(1, 4),
+                    ocrFingerprint = ocrFingerprint,
+                    reuseCachedOcr = reuseCachedOcr,
+                    imageBatchDir = imageBatchDir,
+                    extractImages = extractImages,
+                    pageStart = pageStart.coerceAtLeast(1),
+                    pageEnd = pageEnd
+                )
+            )
             val request = OneTimeWorkRequestBuilder<ImportPipelineWorker>()
+                .addTag(jobId)
                 .setInputData(
                     workDataOf(
                         KEY_JOB_ID to jobId,
@@ -121,32 +178,28 @@ class ImportPipelineWorker(
                         KEY_OCR_FINGERPRINT to (ocrFingerprint ?: ""),
                         KEY_REUSE_CACHED_OCR to reuseCachedOcr,
                         KEY_IMAGE_BATCH_DIR to (imageBatchDir ?: ""),
-                        KEY_EXTRACT_IMAGES to extractImages
+                        KEY_EXTRACT_IMAGES to extractImages,
+                        KEY_PAGE_START to pageStart.coerceAtLeast(1),
+                        KEY_PAGE_END to (pageEnd ?: -1),
+                        KEY_STAGED_SOURCE_PATH to (stagedSourcePath ?: "")
                     )
                 )
                 .setConstraints(Constraints.NONE)
-                // 必须 expedited：普通排队的 WorkRequest 由 JobScheduler 择机调度，
-                // 用户点完「开始解析」立刻回桌面时任务往往还没被拉起，
-                // 等它真正启动时应用已在后台 → startForeground 被系统拒绝
-                // （ForegroundServiceStartNotAllowedException）→ 没有前台服务保护，
-                // 进程一被冻住 OCR 就停在那里。expedited 会在应用仍处于前台时立即启动。
                 .setExpedited(OutOfQuotaPolicy.RUN_AS_NON_EXPEDITED_WORK_REQUEST)
                 .build()
+            // 单队列串行调度：防止批量多文件/大 PDF 切片并发抢占 RapidOCR 原生栈与通知栏
             WorkManager.getInstance(context)
-                .enqueueUniqueWork(jobId, ExistingWorkPolicy.KEEP, request)
+                .enqueueUniqueWork(IMPORT_QUEUE_NAME, ExistingWorkPolicy.APPEND_OR_REPLACE, request)
             return request.id
         }
 
         fun cancel(context: Context, jobId: String) {
-            WorkManager.getInstance(context).cancelUniqueWork(jobId)
+            WorkManager.getInstance(context).cancelAllWorkByTag(jobId)
         }
 
         /**
          * 进程被杀 / 系统清理后自愈：把库里还停在 INGEST、PARSE 的任务重新排上。
-         *
-         * WorkManager 的队列会随进程一起没，但已解析的分块是落盘的，
-         * 重新入队后 worker 会发现 raw/parsed 已存在，直接从断点续跑。
-         * 只在确认 WorkManager 里已无该任务的活跃实例时才补，避免重复跑。
+         * Stage 1 有 raw_*.part + meta_*.json/sourceUri 时也能从 donePages + 1 真正续跑。
          */
         fun reviveStale(context: Context) {
             val app = context.applicationContext
@@ -156,14 +209,15 @@ class ImportPipelineWorker(
                 val jobs = kotlinx.coroutines.runBlocking { dao.activeJobs() }
                 for (job in jobs) {
                     val alive = runCatching {
-                        wm.getWorkInfosForUniqueWork(job.id).get().any { !it.state.isFinished }
+                        wm.getWorkInfosByTag(job.id).get().any { !it.state.isFinished }
                     }.getOrDefault(true) // 查不到就当作还活着，宁可不补也别重复跑
                     if (alive) continue
-                    // 阶段 1 还没落盘且拿不到原始 URI 的没法续（权限与来源都已失效），
-                    // 标成失败让用户重新选文件，而不是让界面永远转圈。
-                    val raw = com.examhelper.shua.data.storage.AppStorage
-                        .importRawFile(app, job.id)
-                    if (!raw.exists()) {
+                    val raw = com.examhelper.shua.data.storage.AppStorage.importRawFile(app, job.id)
+                    val meta = loadMeta(app, job.id)
+                    val hasSource = meta?.stagedSourcePath?.let { File(it).exists() } == true ||
+                        !meta?.sourceUri.isNullOrBlank() ||
+                        meta?.imageBatchDir?.let { File(it).isDirectory } == true
+                    if (!raw.exists() && !hasSource) {
                         kotlinx.coroutines.runBlocking {
                             dao.upsert(
                                 job.copy(
@@ -176,9 +230,23 @@ class ImportPipelineWorker(
                         continue
                     }
                     enqueue(
-                        context = app, jobId = job.id, uri = null,
-                        bankName = job.bankName, sourceName = job.sourceName,
-                        parseMode = "ai", providerId = null, concurrency = 4
+                        context = app,
+                        jobId = job.id,
+                        uri = meta?.sourceUri?.let { Uri.parse(it) },
+                        bankName = job.bankName,
+                        sourceName = job.sourceName,
+                        parseMode = meta?.parseMode ?: "ai",
+                        providerId = meta?.providerId,
+                        concurrency = meta?.concurrency ?: 4,
+                        ocrEngine = meta?.ocrEngine ?: "rapidocr",
+                        ocrConcurrency = meta?.ocrConcurrency ?: 1,
+                        ocrFingerprint = meta?.ocrFingerprint,
+                        reuseCachedOcr = meta?.reuseCachedOcr ?: false,
+                        imageBatchDir = meta?.imageBatchDir,
+                        extractImages = meta?.extractImages ?: job.extractImages,
+                        pageStart = meta?.pageStart ?: 1,
+                        pageEnd = meta?.pageEnd,
+                        stagedSourcePath = meta?.stagedSourcePath
                     )
                 }
             }
@@ -219,6 +287,14 @@ class ImportPipelineWorker(
         val ocrFingerprint = inputData.getString(KEY_OCR_FINGERPRINT).orEmpty()
         val reuseCachedOcr = inputData.getBoolean(KEY_REUSE_CACHED_OCR, false)
         val extractImages = inputData.getBoolean(KEY_EXTRACT_IMAGES, false)
+        val pageStart = inputData.getInt(KEY_PAGE_START, 1).coerceAtLeast(1)
+        val rawPageEnd = inputData.getInt(KEY_PAGE_END, -1)
+        val pageEnd = if (rawPageEnd > 0) rawPageEnd else null
+        val isSliced = pageStart > 1 || pageEnd != null
+        val cacheFingerprint = if (isSliced && ocrFingerprint.isNotBlank()) {
+            "${ocrFingerprint}_p${pageStart}-${pageEnd ?: "end"}"
+        } else ocrFingerprint
+        val stagedSourcePath = inputData.getString(KEY_STAGED_SOURCE_PATH)?.takeIf { it.isNotBlank() }
         var streamTailScope: CoroutineScope? = null
 
         try {
@@ -232,17 +308,20 @@ class ImportPipelineWorker(
 
             // ---------- 阶段 1：提取文本 ----------
             val raw = rawFile(jobId)
+            val rawPart = com.examhelper.shua.data.storage.AppStorage.importRawPartFile(applicationContext, jobId)
             if (!raw.exists()) {
                 val imageBatchDir = inputData.getString(KEY_IMAGE_BATCH_DIR)?.takeIf { it.isNotBlank() }
+                val stagedFile = stagedSourcePath?.let { File(it) }?.takeIf { it.exists() }
                 val uriStr = inputData.getString(KEY_URI)
-                if (imageBatchDir == null && uriStr == null) {
+                val sourceUri = if (stagedFile != null) Uri.fromFile(stagedFile) else uriStr?.let { Uri.parse(it) }
+                if (imageBatchDir == null && sourceUri == null) {
                     return fail(jobId, "缺少文件来源")
                 }
                 updateJob(jobId) {
                     it.copy(stage = "INGEST", message = "正在识别文件内容", totalUnits = 0, doneUnits = 0)
                 }
-                val cachedText = if (!extractImages && reuseCachedOcr && ocrFingerprint.isNotBlank()) {
-                    OcrCache.read(applicationContext, ocrFingerprint, ocrEngine)
+                val cachedText = if (!extractImages && reuseCachedOcr && cacheFingerprint.isNotBlank()) {
+                    OcrCache.read(applicationContext, cacheFingerprint, ocrEngine)
                 } else {
                     null
                 }
@@ -254,8 +333,6 @@ class ImportPipelineWorker(
                     }
                     cachedText
                 } else {
-                    // 只有显式选了 mlkit 才走 ML Kit；缺省（含旧版本遗留任务）一律 RapidOCR，
-                    // 与设置页的默认值保持一致。
                     val ocr = if (ocrEngine == "mlkit") {
                         com.examhelper.shua.data.ocr.MlKitOcrEngine()
                     } else {
@@ -271,10 +348,12 @@ class ImportPipelineWorker(
                             .markStarted(applicationContext)
                     }
                     try {
-                        // 逐页落盘：47 页扫描件要跑十几分钟，进程被杀时不该整段作废。
-                        // 续跑依据是 raw 文件里的「已完成页数」侧车文件（见 ocrProgressFile）。
+                        // 增量追加写盘至 raw_*.part，仅完成后原子改名为 raw_*.txt；
+                        // 修复旧版第 1 页就写 raw.txt 导致 !raw.exists() 断点续传成死代码的 Bug。
                         val ingestor = DocumentIngestor(applicationContext, ocr).apply {
                             this.extractImages = extractImages
+                            this.pageStart = pageStart
+                            this.pageEnd = pageEnd
                             this.imageOutputDir = if (extractImages) {
                                 com.examhelper.shua.data.storage.AppStorage.importQuestionImagesDir(applicationContext, jobId)
                             } else {
@@ -286,21 +365,19 @@ class ImportPipelineWorker(
                         val donePages = runCatching {
                             progressFile.readText().trim().toInt()
                         }.getOrDefault(0)
-                        if (donePages > 0 && raw.exists()) {
-                            // 已落盘的页直接用，从下一页继续
+                        if (donePages >= pageStart && rawPart.exists()) {
                             ingestor.resumeFrom = donePages + 1
-                            ingestor.resumePrefix = raw.readText()
+                            ingestor.resumePrefix = rawPart.readText(Charsets.UTF_8)
+                        } else if (rawPart.exists()) {
+                            rawPart.delete()
                         }
-                        ingestor.onPageDone = { page, partial ->
+                        ingestor.onPageDelta = { page, delta ->
                             runCatching {
-                                raw.writeText(partial)
+                                if (delta.isNotEmpty()) rawPart.appendText(delta, Charsets.UTF_8)
                                 progressFile.writeText(page.toString())
                             }
                         }
                         val ingestProgress: suspend (com.examhelper.shua.data.ingest.IngestProgress) -> Unit = { p ->
-                            // OCR / 逐页读取阶段也要把进度写回数据库：
-                            // 早先只更新前台通知，用户切回应用内看到的进度条一直停在 0
-                            // （stage=INGEST 时 totalUnits 恒为 0），这就是「界面内看不到导入进度」的根因。
                             runCatching {
                                 updateJob(jobId) {
                                     it.copy(
@@ -322,10 +399,10 @@ class ImportPipelineWorker(
                                 .orEmpty()
                             ingestor.ingestImageBatch(files, ingestProgress)
                         } else {
-                            ingestor.ingest(Uri.parse(uriStr!!), ingestProgress)
+                            ingestor.ingest(sourceUri!!, ingestProgress)
                         }
-                        if (ingestor.usedOcr && ocrFingerprint.isNotBlank()) {
-                            OcrCache.write(applicationContext, ocrFingerprint, ocrEngine, freshText)
+                        if (ingestor.usedOcr && cacheFingerprint.isNotBlank()) {
+                            OcrCache.write(applicationContext, cacheFingerprint, ocrEngine, freshText)
                         }
                         ocrSucceeded = true
                         freshText
@@ -338,11 +415,15 @@ class ImportPipelineWorker(
                     }
                 }
                 if (text.length > MAX_RAW_TEXT_CHARS) {
-                    // 500 万字符约 10MB 中文文本，已远超合理题库规模；继续解析只会
-                    // 长时间占内存且几乎没有成功收益。明确报错比“永远转圈”好。
                     return fail(jobId, "文本过长（${text.length} 字符），请拆分后再导入")
                 }
-                raw.writeText(text)
+                rawPart.writeText(text, Charsets.UTF_8)
+                if (raw.exists()) raw.delete()
+                if (!rawPart.renameTo(raw)) {
+                    raw.writeText(text, Charsets.UTF_8)
+                    rawPart.delete()
+                }
+                stagedFile?.delete()
             }
 
             // ---------- 阶段 2：解析 ----------

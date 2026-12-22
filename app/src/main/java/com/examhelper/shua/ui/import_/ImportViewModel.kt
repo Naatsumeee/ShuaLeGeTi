@@ -76,6 +76,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val selectedPreviewIndices: Set<Int> = emptySet(),
         val sourceName: String = "",
         val pendingUri: Uri? = null,
+        val pendingQueue: List<PendingQueueItem> = emptyList(),
+        val largePdfPrompt: LargePdfPrompt? = null,
         val pendingImageBatchDir: String? = null,
         val pendingDraftJobId: String? = null,
         val imagePages: List<PendingImagePage> = emptyList(),
@@ -100,11 +102,34 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val ocrChoiceResolved: Boolean = false,
         val reuseCachedOcr: Boolean = false,
         val extractImages: Boolean = false,
+        /** 当前批次队列总任务数（>1 时展示队列提示） */
+        val queuedCount: Int = 0,
+        /** 当前批次全部 job ID（保持原始队列顺序） */
+        val batchJobIds: List<String> = emptyList(),
+        /** 当前批次全部任务实时状态（供 RUNNING / PREVIEW 展示） */
+        val batchJobs: List<ImportJob> = emptyList(),
         /** 分析过程日志（最新在下） */
         val log: List<String> = emptyList()
     ) {
         val isInsertMode: Boolean get() = targetBankId != null && insertAt != null
     }
+
+    data class PendingQueueItem(
+        val id: String = UUID.randomUUID().toString().take(8),
+        val uri: Uri,
+        val displayName: String,
+        val pageStart: Int = 1,
+        val pageEnd: Int? = null,
+        val bankName: String = displayName.substringBeforeLast('.')
+    )
+
+    data class LargePdfPrompt(
+        val uri: Uri,
+        val displayName: String,
+        val totalPages: Int,
+        val slices: List<IntRange>,
+        val replaceSingle: Boolean
+    )
 
     private val _state = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = _state
@@ -116,6 +141,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     private val settings = container.settings
     private var ocrCacheCheckVersion = 0
     private var thumbRefreshJob: Job? = null
+    private var observeJobHandle: Job? = null
 
     /** 活跃任务（题库页 banner 用） */
     val activeJobs = jobDao.observeAll()
@@ -186,6 +212,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         _state.value = _state.value.copy(
             stage = Stage.CHOOSING_PARSE,
             pendingUri = uri,
+            pendingQueue = emptyList(),
+            largePdfPrompt = null,
             pendingImageBatchDir = null,
             pendingDraftJobId = null,
             exportNotice = null,
@@ -200,6 +228,137 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             }
         )
         refreshOcrCache(uri, _state.value.ocrEngine)
+        checkLargeScannedPdf(uri, name, replaceSingle = true)
+    }
+
+    /** 批量选择多个文件：按队列顺序串行导入 */
+    fun filesPicked(items: List<Pair<Uri, String>>) {
+        if (items.isEmpty()) return
+        if (items.size == 1) {
+            filePicked(items.first().first, items.first().second)
+            return
+        }
+        val queue = items.map { (uri, name) ->
+            PendingQueueItem(
+                uri = uri,
+                displayName = name,
+                bankName = name.substringBeforeLast('.')
+            )
+        }
+        _state.value = _state.value.copy(
+            stage = Stage.CHOOSING_PARSE,
+            pendingUri = null,
+            pendingQueue = queue,
+            largePdfPrompt = null,
+            pendingImageBatchDir = null,
+            pendingDraftJobId = null,
+            exportNotice = null,
+            sourceName = "批量导入（${queue.size} 个文件）",
+            ocrFingerprint = null,
+            cachedOcrAt = null,
+            checkingOcrCache = false,
+            ocrChoiceResolved = true,
+            reuseCachedOcr = false
+        )
+        val firstPdf = queue.firstOrNull { it.displayName.lowercase().endsWith(".pdf") }
+        if (firstPdf != null) {
+            checkLargeScannedPdf(firstPdf.uri, firstPdf.displayName, replaceSingle = false)
+        }
+    }
+
+    fun removeQueueItem(id: String) {
+        val next = _state.value.pendingQueue.filterNot { it.id == id }
+        if (next.isEmpty()) {
+            _state.value = _state.value.copy(
+                stage = Stage.IDLE,
+                pendingQueue = emptyList(),
+                sourceName = "",
+                largePdfPrompt = null
+            )
+        } else {
+            _state.value = _state.value.copy(
+                pendingQueue = next,
+                sourceName = "批量导入（${next.size} 个文件）"
+            )
+        }
+    }
+
+    private fun checkLargeScannedPdf(uri: Uri, displayName: String, replaceSingle: Boolean) {
+        if (!displayName.lowercase().endsWith(".pdf")) return
+        viewModelScope.launch {
+            val info = com.examhelper.shua.data.ingest.DocumentIngestor
+                .inspectPdfForLargeScan(getApplication(), uri) ?: return@launch
+            if (!info.isLargeScan) return@launch
+            val slices = com.examhelper.shua.data.ingest.DocumentIngestor.computePdfPageSlices(info.totalPages)
+            if (slices.size <= 1) return@launch
+            val s = _state.value
+            val stillRelevant = if (replaceSingle) s.pendingUri == uri else s.pendingQueue.any { it.uri == uri }
+            if (!stillRelevant) return@launch
+            _state.value = s.copy(
+                largePdfPrompt = LargePdfPrompt(
+                    uri = uri,
+                    displayName = displayName,
+                    totalPages = info.totalPages,
+                    slices = slices,
+                    replaceSingle = replaceSingle
+                )
+            )
+        }
+    }
+
+    /** 处理 >120 页纯扫描 PDF 三选一弹窗："whole" / "split" / "cancel" */
+    fun resolveLargePdf(choice: String) {
+        val prompt = _state.value.largePdfPrompt ?: return
+        when (choice) {
+            "whole" -> _state.value = _state.value.copy(largePdfPrompt = null)
+            "split" -> {
+                val baseName = _state.value.bankName.ifBlank { prompt.displayName.substringBeforeLast('.') }
+                val sliceItems = prompt.slices.map { range ->
+                    PendingQueueItem(
+                        uri = prompt.uri,
+                        displayName = "${prompt.displayName} · 第${range.first}-${range.last}页",
+                        pageStart = range.first,
+                        pageEnd = range.last,
+                        bankName = baseName
+                    )
+                }
+                val newQueue = if (prompt.replaceSingle) {
+                    sliceItems
+                } else {
+                    _state.value.pendingQueue.flatMap { item ->
+                        if (item.uri == prompt.uri) sliceItems else listOf(item)
+                    }
+                }
+                _state.value = _state.value.copy(
+                    largePdfPrompt = null,
+                    pendingUri = null,
+                    pendingQueue = newQueue,
+                    sourceName = "已拆分（${newQueue.size} 块按序导入）",
+                    checkingOcrCache = false,
+                    ocrChoiceResolved = true,
+                    reuseCachedOcr = false
+                )
+            }
+            "cancel" -> {
+                if (prompt.replaceSingle) {
+                    _state.value = _state.value.copy(
+                        largePdfPrompt = null,
+                        pendingUri = null,
+                        sourceName = "",
+                        stage = Stage.IDLE,
+                        checkingOcrCache = false
+                    )
+                } else {
+                    val remaining = _state.value.pendingQueue.filterNot { it.uri == prompt.uri }
+                    _state.value = _state.value.copy(
+                        largePdfPrompt = null,
+                        pendingQueue = remaining,
+                        sourceName = if (remaining.isEmpty()) "" else "批量导入（${remaining.size} 个文件）",
+                        stage = if (remaining.isEmpty()) Stage.IDLE else Stage.CHOOSING_PARSE
+                    )
+                }
+            }
+        }
     }
 
     fun openCameraCapture() {
@@ -716,27 +875,19 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         _state.value = _state.value.copy(extractImages = enabled)
     }
 
-    /** 启动后台流水线 */
+    /** 启动后台流水线（支持单文件、多文件批量队列、大 PDF 逻辑切片队列） */
     fun startPipeline(parseMode: String, ocrEngine: String = _state.value.ocrEngine) {
-        val uri = _state.value.pendingUri
-        val batchDir = _state.value.pendingImageBatchDir
-        val pendingRaw = _state.value.pendingRawText
-        if (uri == null && batchDir == null && pendingRaw == null) return
         val current = _state.value
-        if (current.checkingOcrCache ||
-            (current.cachedOcrAt != null && !current.ocrChoiceResolved)
+        val queue = current.pendingQueue
+        val uri = current.pendingUri
+        val batchDir = current.pendingImageBatchDir
+        val pendingRaw = current.pendingRawText
+        if (queue.isEmpty() && uri == null && batchDir == null && pendingRaw == null) return
+        if (queue.isEmpty() && (current.checkingOcrCache ||
+                (current.cachedOcrAt != null && !current.ocrChoiceResolved))
         ) return
-        val baseId = UUID.randomUUID().toString().take(18)
-        val jobId = _state.value.pendingDraftJobId ?: if (current.isInsertMode) {
-            "${ImportPipelineWorker.INSERT_JOB_PREFIX}${baseId.take(14)}"
-        } else baseId
         val s = _state.value
         viewModelScope.launch {
-            if (pendingRaw != null) {
-                withContext(Dispatchers.IO) {
-                    AppStorage.importRawFile(getApplication(), jobId).writeText(pendingRaw)
-                }
-            }
             val provider = withContext(Dispatchers.IO) {
                 providerDao.getPrimary() ?: providerDao.observeAll().first().firstOrNull { it.enabled }
             }
@@ -744,7 +895,114 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 requestedMode = parseMode,
                 hasProvider = provider != null
             )
-            // 预写任务行，抢占唯一工作名
+            val ocrConcurrency = if (ocrEngine == com.examhelper.shua.data.settings.OcrEngine.RAPID_OCR) {
+                s.rapidOcrConcurrency
+            } else 1
+
+            // 多文件 / 大 PDF 切片队列分支：串行压入 IMPORT_QUEUE_NAME
+            if (queue.isNotEmpty()) {
+                val allSameUri = queue.map { it.uri }.distinct().size == 1 && queue.any { it.pageEnd != null }
+                val sharedTargetBankId = s.targetBankId ?: if (allSameUri) {
+                    withContext(Dispatchers.IO) {
+                        val baseName = s.bankName.ifBlank { queue.first().bankName.ifBlank { "导入题库" } }
+                        container.database.bankDao().insert(
+                            com.examhelper.shua.data.db.QuestionBank(
+                                name = baseName,
+                                sourceFileName = queue.first().displayName.substringBefore(" · 第")
+                            )
+                        )
+                    }
+                } else null
+                var firstJobId: String? = null
+                val batchIds = mutableListOf<String>()
+                queue.forEach { item ->
+                    val jid = UUID.randomUUID().toString().take(18)
+                    if (firstJobId == null) firstJobId = jid
+                    batchIds += jid
+                    val stagedPath = withContext(Dispatchers.IO) {
+                        val ext = item.displayName.substringBefore(" · 第").substringAfterLast('.', "bin")
+                        val target = AppStorage.importStagedSourceFile(getApplication(), jid, ext)
+                        runCatching {
+                            getApplication<Application>().contentResolver.openInputStream(item.uri)?.use { input ->
+                                target.outputStream().use { input.copyTo(it) }
+                            }
+                            if (target.exists() && target.length() > 0) target.absolutePath else null
+                        }.getOrNull()
+                    }
+                    val labelName = item.bankName.ifBlank { s.bankName.ifBlank { "导入题库" } }
+                    jobDao.upsert(
+                        ImportJob(
+                            id = jid,
+                            bankName = labelName,
+                            sourceName = item.displayName,
+                            targetBankId = sharedTargetBankId,
+                            stage = "INGEST",
+                            message = fallbackNotice ?: "排队等待处理…",
+                            extractImages = s.extractImages
+                        )
+                    )
+                    ImportPipelineWorker.enqueue(
+                        context = getApplication(),
+                        jobId = jid,
+                        uri = item.uri,
+                        bankName = labelName,
+                        sourceName = item.displayName,
+                        parseMode = effectiveParseMode,
+                        providerId = provider?.id,
+                        concurrency = s.concurrency,
+                        ocrEngine = ocrEngine,
+                        ocrConcurrency = ocrConcurrency,
+                        imageBatchDir = null,
+                        extractImages = s.extractImages,
+                        pageStart = item.pageStart,
+                        pageEnd = item.pageEnd,
+                        stagedSourcePath = stagedPath
+                    )
+                }
+                val startJid = firstJobId ?: return@launch
+                _state.value = _state.value.copy(
+                    stage = Stage.RUNNING,
+                    jobId = startJid,
+                    queuedCount = batchIds.size,
+                    batchJobIds = batchIds,
+                    batchJobs = emptyList(),
+                    targetBankId = sharedTargetBankId ?: s.targetBankId,
+                    pendingQueue = emptyList(),
+                    pendingUri = null,
+                    largePdfPrompt = null,
+                    pendingImageBatchDir = null,
+                    pendingDraftJobId = null,
+                    pendingRawText = null,
+                    pastedText = "",
+                    imagePages = emptyList(),
+                    notice = fallbackNotice ?: "已将 ${batchIds.size} 个任务加入串行导入队列",
+                    providerModel = provider?.model ?: _state.value.providerModel
+                )
+                observeBatch(batchIds)
+                return@launch
+            }
+
+            // 单文件 / 图片批 / 粘贴文本流程
+            val baseId = UUID.randomUUID().toString().take(18)
+            val jobId = s.pendingDraftJobId ?: if (current.isInsertMode) {
+                "${ImportPipelineWorker.INSERT_JOB_PREFIX}${baseId.take(14)}"
+            } else baseId
+            if (pendingRaw != null) {
+                withContext(Dispatchers.IO) {
+                    AppStorage.importRawFile(getApplication(), jobId).writeText(pendingRaw)
+                }
+            }
+            val stagedPath = if (uri != null && s.sourceName.lowercase().endsWith(".pdf")) {
+                withContext(Dispatchers.IO) {
+                    val target = AppStorage.importStagedSourceFile(getApplication(), jobId, "pdf")
+                    runCatching {
+                        getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
+                            target.outputStream().use { input.copyTo(it) }
+                        }
+                        if (target.exists() && target.length() > 0) target.absolutePath else null
+                    }.getOrNull()
+                }
+            } else null
             jobDao.upsert(
                 ImportJob(
                     id = jobId, bankName = s.bankName.ifBlank { "导入题库" },
@@ -763,26 +1021,26 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 providerId = provider?.id,
                 concurrency = s.concurrency,
                 ocrEngine = ocrEngine,
-                ocrConcurrency = if (ocrEngine == com.examhelper.shua.data.settings.OcrEngine.RAPID_OCR) {
-                    s.rapidOcrConcurrency
-                } else 1,
+                ocrConcurrency = ocrConcurrency,
                 ocrFingerprint = s.ocrFingerprint,
                 reuseCachedOcr = s.reuseCachedOcr && s.cachedOcrAt != null,
                 imageBatchDir = batchDir,
-                extractImages = s.extractImages
+                extractImages = s.extractImages,
+                stagedSourcePath = stagedPath
             )
             _state.value = _state.value.copy(
                 stage = Stage.RUNNING,
                 jobId = jobId,
+                queuedCount = 1,
                 pendingUri = null,
+                pendingQueue = emptyList(),
+                largePdfPrompt = null,
                 pendingImageBatchDir = null,
                 pendingDraftJobId = null,
                 pendingRawText = null,
                 pastedText = "",
                 imagePages = emptyList(),
                 notice = fallbackNotice ?: _state.value.notice,
-                // 必须把实际解析用的模型写回 state：成本展示按它挑价目挡位，
-                // 漏了这一步 providerModel 永远是 null → 界面恒定显示「未知模型不计价」。
                 providerModel = provider?.model ?: _state.value.providerModel
             )
             observeJob(jobId)
@@ -826,13 +1084,71 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    private fun observeBatch(jobIds: List<String>) {
+        if (jobIds.size <= 1) {
+            jobIds.firstOrNull()?.let(::observeJob)
+            return
+        }
+        observeJobHandle?.cancel()
+        observeJobHandle = viewModelScope.launch {
+            val idSet = jobIds.toSet()
+            var lastMessage: String? = null
+            var loadedFinalPreview = false
+            jobDao.observeAll().collect { all ->
+                val byId = all.filter { it.id in idSet }.associateBy { it.id }
+                val ordered = jobIds.mapNotNull(byId::get)
+                if (ordered.isEmpty()) return@collect
+
+                val anyActive = ordered.any { it.stage == "INGEST" || it.stage == "PARSE" }
+                val currentActive = ordered.firstOrNull { it.stage == "INGEST" || it.stage == "PARSE" }
+                    ?: ordered.last()
+                val newLog = if (currentActive.message != null && currentActive.message != lastMessage) {
+                    lastMessage = currentActive.message
+                    val ts = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.getDefault())
+                        .format(java.util.Date(currentActive.updatedAt))
+                    _state.value.log + "$ts  [${currentActive.sourceName}] ${currentActive.message}"
+                } else _state.value.log
+
+                if (anyActive) {
+                    loadedFinalPreview = false
+                    _state.value = _state.value.copy(
+                        jobId = currentActive.id,
+                        job = currentActive,
+                        batchJobs = ordered,
+                        log = newLog,
+                        stage = Stage.RUNNING
+                    )
+                } else {
+                    val doneJobs = ordered.filter { it.stage == "DONE" }
+                    val mergedPreview = if (!loadedFinalPreview) {
+                        loadedFinalPreview = true
+                        doneJobs.flatMap { readPreview(it) }
+                    } else {
+                        _state.value.preview
+                    }
+                    val allCanceled = ordered.all { it.stage == "CANCELED" }
+                    _state.value = _state.value.copy(
+                        job = doneJobs.lastOrNull() ?: ordered.last(),
+                        batchJobs = ordered,
+                        preview = mergedPreview,
+                        log = newLog,
+                        stage = if (allCanceled && mergedPreview.isEmpty()) Stage.IDLE else Stage.PREVIEW
+                    )
+                }
+            }
+        }
+    }
+
     private fun observeJob(jobId: String) {
-        viewModelScope.launch {
+        observeJobHandle?.cancel()
+        observeJobHandle = viewModelScope.launch {
             var lastMessage: String? = null
             jobDao.observe(jobId).collect { job ->
                 if (job == null) return@collect
                 val prevSize = _state.value.preview.size
-                val needRefresh = job.parsedCount != prevSize || job.stage == "DONE"
+                val isTerminal = job.stage == "DONE" || job.stage == "FAILED" || job.stage == "CANCELED"
+                // 运行期跳过全量 JSONL 解码（大 PDF 数千题时会严重拖慢主线程），仅终态读取
+                val needRefresh = isTerminal && (job.parsedCount != prevSize || job.stage == "DONE")
                 val rawPreview = if (needRefresh) readPreview(job) else _state.value.preview
                 val preview = if (_state.value.isInsertMode && needRefresh) {
                     stripChaptersForBatchInsert(rawPreview)
@@ -887,11 +1203,18 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
      * 并通过 [onCanceled] 让导航退回上一页。
      */
     fun cancelJob(onCanceled: (() -> Unit)? = null) {
-        val jid = _state.value.jobId ?: return
-        ImportPipelineWorker.cancel(getApplication(), jid)
+        val batchIds = _state.value.batchJobIds
+        val jid = _state.value.jobId
+        val targetIds = if (batchIds.size > 1) batchIds else listOfNotNull(jid)
+        if (targetIds.isEmpty()) return
+        targetIds.forEach { ImportPipelineWorker.cancel(getApplication(), it) }
         viewModelScope.launch {
-            jobDao.getById(jid)?.let {
-                jobDao.upsert(it.copy(stage = "CANCELED", message = "已取消（进度已保存，可继续）"))
+            targetIds.forEach { id ->
+                jobDao.getById(id)?.let {
+                    if (it.stage == "INGEST" || it.stage == "PARSE") {
+                        jobDao.upsert(it.copy(stage = "CANCELED", message = "已取消（进度已保存，可继续）"))
+                    }
+                }
             }
             _state.value = UiState(
                 providersReady = _state.value.providersReady,
@@ -903,20 +1226,31 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
-    /** 取消后继续 / 失败段重跑 */
+    /** 取消后继续 / 失败段重跑（从 meta_*.json 恢复原始参数与页段） */
     fun resumeJob() {
         val jid = _state.value.jobId ?: return
         val s = _state.value
         val job = _state.value.job
         viewModelScope.launch {
+            val meta = ImportPipelineWorker.loadMeta(getApplication(), jid)
             ImportPipelineWorker.enqueue(
                 context = getApplication(),
-                jobId = jid, uri = null,
+                jobId = jid,
+                uri = meta?.sourceUri?.let { Uri.parse(it) },
                 bankName = job?.bankName ?: s.bankName,
                 sourceName = job?.sourceName ?: "",
-                parseMode = "ai",
-                providerId = null,
-                concurrency = s.concurrency
+                parseMode = meta?.parseMode ?: "ai",
+                providerId = meta?.providerId,
+                concurrency = meta?.concurrency ?: s.concurrency,
+                ocrEngine = meta?.ocrEngine ?: s.ocrEngine,
+                ocrConcurrency = meta?.ocrConcurrency ?: 1,
+                ocrFingerprint = meta?.ocrFingerprint,
+                reuseCachedOcr = meta?.reuseCachedOcr ?: false,
+                imageBatchDir = meta?.imageBatchDir,
+                extractImages = meta?.extractImages ?: s.extractImages,
+                pageStart = meta?.pageStart ?: 1,
+                pageEnd = meta?.pageEnd,
+                stagedSourcePath = meta?.stagedSourcePath
             )
         }
     }
@@ -924,8 +1258,65 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     fun save(onDone: () -> Unit) {
         val s = _state.value
         val job = s.job
-        if (!s.isInsertMode && job == null) return
         if (s.stage == Stage.SAVING) return
+
+        // 批量队列模式：所有已完成文件统一按队列顺序落库
+        if (s.batchJobIds.size > 1 && s.batchJobs.isNotEmpty()) {
+            val doneJobs = s.batchJobs.filter { it.stage == "DONE" }
+            if (doneJobs.isEmpty()) {
+                _state.value = s.copy(error = "没有可导入的已完成文件")
+                return
+            }
+            viewModelScope.launch {
+                _state.value = s.copy(stage = Stage.SAVING, error = null)
+                runCatching {
+                    for (bJob in doneJobs) {
+                        val lines = readPreview(bJob)
+                        if (lines.isEmpty()) continue
+                        val parsed = lines.map { line ->
+                            val pq = line.toParsedQuestion()
+                            val (opts, ans) = OptionNormalizer.normalize(pq.options, pq.answer)
+                            val (sopts, _) = OptionNormalizer.normalize(pq.sharedOptions, null)
+                            pq.options.clear()
+                            pq.options.addAll(opts)
+                            pq.answer = ans
+                            pq.sharedOptions.clear()
+                            pq.sharedOptions.addAll(sopts)
+                            pq
+                        }
+                        val allImages = parsed.flatMap { it.images }.distinct()
+                        if (allImages.isNotEmpty()) {
+                            com.examhelper.shua.data.storage.QuestionImageStore.promoteStagedImages(
+                                getApplication(),
+                                AppStorage.importQuestionImagesDir(getApplication(), bJob.id),
+                                allImages
+                            )
+                        }
+                        val targetId = bJob.targetBankId ?: s.targetBankId
+                        if (targetId != null) {
+                            bankRepo.appendQuestions(targetId, parsed)
+                        } else {
+                            bankRepo.createBank(
+                                bJob.bankName.ifBlank { "导入题库" },
+                                bJob.sourceName.ifBlank { null },
+                                parsed
+                            )
+                        }
+                    }
+                }.onSuccess {
+                    s.batchJobs.forEach { bJob ->
+                        cleanupJobFiles(bJob)
+                        jobDao.delete(bJob.id)
+                    }
+                    onDone()
+                }.onFailure {
+                    _state.value = _state.value.copy(stage = Stage.PREVIEW, error = "批量导入失败：${it.message}")
+                }
+            }
+            return
+        }
+
+        if (!s.isInsertMode && job == null) return
         val targetPreview = if (s.isInsertMode) {
             s.preview.filterIndexed { idx, _ -> idx in s.selectedPreviewIndices }
         } else s.preview

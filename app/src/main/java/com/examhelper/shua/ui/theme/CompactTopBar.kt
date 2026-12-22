@@ -90,14 +90,14 @@ fun CompactTopBar(
         }
         return
     }
-    val barShape = RoundedCornerShape(if (extra.style == UiStyle.WARM_PAPER) 16.dp else extra.cardRadius)
-    val barBorder = if (extra.style == UiStyle.WARM_PAPER) extra.creamLine else extra.creamLineStrong
+    val barShape = RoundedCornerShape(if (extra.style == UiStyle.WARM_PAPER && !extra.isCustom) 16.dp else extra.cardRadius)
+    val barBorder = if (extra.style == UiStyle.WARM_PAPER && !extra.isCustom) extra.creamLine else extra.creamLineStrong
     Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(
             Modifier
                 .fillMaxWidth()
                 .shadow(
-                    elevation = if (extra.style == UiStyle.WARM_PAPER) 3.dp else 2.dp,
+                    elevation = if (extra.flatSurface) 0.dp else if (extra.style == UiStyle.WARM_PAPER && !extra.isCustom) 3.dp else 2.dp,
                     shape = barShape,
                     clip = false,
                     ambientColor = extra.shadowAmbient,

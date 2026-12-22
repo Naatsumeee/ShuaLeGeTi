@@ -74,7 +74,7 @@ fun GlassSurface(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val extra = shuaColors
-    val resolvedShape = if (extra.style == UiStyle.WARM_PAPER) shape else RoundedCornerShape(extra.cardRadius)
+    val resolvedShape = if (extra.style == UiStyle.WARM_PAPER && !extra.isCustom) shape else RoundedCornerShape(extra.cardRadius)
     var base = if (!extra.useGlass) {
         val resolvedElevation = if (extra.flatSurface) 0.dp else minOf(elevation, 4.dp)
         modifier
@@ -93,7 +93,8 @@ fun GlassSurface(
             .background(MaterialTheme.colorScheme.surface)
             .border(extra.borderWidth, extra.creamLineStrong, resolvedShape)
     } else {
-        val fill = extra.glassFill.copy(alpha = (extra.glassFill.alpha * fillAlpha).coerceIn(0.35f, 1f))
+        val baseFillAlpha = if (extra.isCustom) extra.glassAlpha else extra.glassFill.alpha
+        val fill = extra.glassFill.copy(alpha = (baseFillAlpha * fillAlpha).coerceIn(0.35f, 1f))
         modifier
             .shadow(
                 elevation = elevation,
@@ -140,9 +141,16 @@ fun PaperCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val extra = shuaColors
-    val resolvedShape = if (extra.style == UiStyle.WARM_PAPER) shape else RoundedCornerShape(extra.cardRadius)
+    val resolvedShape = if (extra.style == UiStyle.WARM_PAPER && !extra.isCustom) shape else RoundedCornerShape(extra.cardRadius)
     val resolvedElevation = if (extra.flatSurface) 0.dp else elevation
     val resolvedBorder = if (borderColor == extra.creamLine && extra.flatSurface) extra.creamLineStrong else borderColor
+    val resolvedContainer = if (
+        extra.backgroundImageFile != null && extra.useGlass && container == MaterialTheme.colorScheme.surface
+    ) {
+        container.copy(alpha = extra.glassAlpha.coerceIn(0.68f, 1f))
+    } else {
+        container
+    }
     var base = modifier
         .then(
             if (resolvedElevation > 0.dp) {
@@ -156,7 +164,7 @@ fun PaperCard(
             } else Modifier
         )
         .clip(resolvedShape)
-        .background(container)
+        .background(resolvedContainer)
         .border(extra.borderWidth, resolvedBorder, resolvedShape)
     if (onClick != null) base = base.clickable(onClick = onClick)
     Column(modifier = base) {

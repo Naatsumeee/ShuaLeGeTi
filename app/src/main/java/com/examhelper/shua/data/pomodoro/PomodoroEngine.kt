@@ -1,0 +1,115 @@
+package com.examhelper.shua.data.pomodoro
+
+import com.examhelper.shua.data.db.PomodoroSession
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+enum class PomodoroPhase {
+    IDLE,
+    FOCUS_RUNNING,
+    FOCUS_PAUSED,
+    BREAK_RUNNING,
+    BREAK_PAUSED,
+    FINISHED_FOCUS,
+    FINISHED_BREAK;
+
+    val isRunning: Boolean get() = this == FOCUS_RUNNING || this == BREAK_RUNNING
+    val isPaused: Boolean get() = this == FOCUS_PAUSED || this == BREAK_PAUSED
+    val isActive: Boolean get() = isRunning || isPaused
+    val isFocus: Boolean get() = this == FOCUS_RUNNING || this == FOCUS_PAUSED || this == FINISHED_FOCUS
+    val isBreak: Boolean get() = this == BREAK_RUNNING || this == BREAK_PAUSED || this == FINISHED_BREAK
+    val isFinished: Boolean get() = this == FINISHED_FOCUS || this == FINISHED_BREAK
+}
+
+data class PomodoroStatsSummary(
+    val todayCount: Int = 0,
+    val todayMinutes: Int = 0,
+    val totalCount: Int = 0,
+    val totalMinutes: Int = 0
+)
+
+data class PomodoroDockAnchor(
+    val leftPx: Float,
+    val topPx: Float,
+    val widthPx: Float,
+    val heightPx: Float
+)
+
+data class PomodoroState(
+    val phase: PomodoroPhase = PomodoroPhase.IDLE,
+    val focusMinutes: Int = 25,
+    val breakMinutes: Int = 5,
+    val enhancedMode: Boolean = false,
+    val totalDurationMs: Long = 25 * 60_000L,
+    val remainingMs: Long = 25 * 60_000L,
+    val endEpochMs: Long = 0L,
+    val stats: PomodoroStatsSummary = PomodoroStatsSummary(),
+    val finishedQuote: String = "",
+    val showInAppPanel: Boolean = false,
+    val accentColorArgb: Int = 0xFFD97757.toInt(),
+    val dockedInStudy: Boolean = false,
+    val dockAnchor: PomodoroDockAnchor? = null,
+    val orbCenterXFrac: Float = 0.92f,
+    val overlayRefreshTick: Int = 0
+)
+
+object PomodoroEngine {
+    private val QUOTES = listOf(
+        "稳扎稳打的每一分钟，都在替未来的自己铺路。",
+        "刚刚这段专注，已经让你比昨天更靠近目标。",
+        "不急不躁，把眼前的一题一道慢慢拿下。",
+        "休息一下，让大脑把刚才的知识点好好沉淀。",
+        "高质量的 25 分钟，胜过分心的两小时。",
+        "节奏保持得很棒，继续按自己的步伐前进。",
+        "每一次按时收心，都是自律的实打实得分。",
+        "抬头松口气，喝口水，下一轮状态会更好。",
+        "积跬步以至千里，今天的专注已为你记账。",
+        "做得漂亮，这一轮专注圆满收官。"
+    )
+
+    fun formatCountdown(remainingMs: Long): String {
+        val totalSec = ((remainingMs.coerceAtLeast(0L) + 999L) / 1000L)
+        val min = totalSec / 60L
+        val sec = totalSec % 60L
+        return "%02d:%02d".format(min, sec)
+    }
+
+    fun progressRemaining(remainingMs: Long, totalMs: Long): Float {
+        if (totalMs <= 0L) return 0f
+        return (remainingMs.toFloat() / totalMs.toFloat()).coerceIn(0f, 1f)
+    }
+
+    fun todayDayKey(nowMs: Long = System.currentTimeMillis()): String =
+        SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(nowMs))
+
+    fun aggregateStats(
+        sessions: List<PomodoroSession>,
+        todayKey: String = todayDayKey()
+    ): PomodoroStatsSummary {
+        var todayCount = 0
+        var todayMin = 0
+        var totalCount = 0
+        var totalMin = 0
+        for (s in sessions) {
+            if (!s.completed) continue
+            totalCount += 1
+            totalMin += s.focusMinutes.coerceAtLeast(0)
+            if (s.dayKey == todayKey) {
+                todayCount += 1
+                todayMin += s.focusMinutes.coerceAtLeast(0)
+            }
+        }
+        return PomodoroStatsSummary(
+            todayCount = todayCount,
+            todayMinutes = todayMin,
+            totalCount = totalCount,
+            totalMinutes = totalMin
+        )
+    }
+
+    fun pickEncouragingQuote(seed: Long = System.currentTimeMillis()): String {
+        val idx = ((seed % QUOTES.size) + QUOTES.size) % QUOTES.size
+        return QUOTES[idx.toInt()]
+    }
+}
