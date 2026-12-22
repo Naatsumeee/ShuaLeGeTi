@@ -1,20 +1,20 @@
 ﻿{
     "schema":  1,
-    "versionName":  "1.7.1",
-    "versionCode":  1181,
-    "publishedAt":  1797435941,
+    "versionName":  "1.8.0",
+    "versionCode":  1197,
+    "publishedAt":  1797952578,
     "notes":  [
-                  "新增：编辑页题间/章末及空题库「在此新增题目」与「在此批量新增」（支持文本/JSON 粘贴及复选框选定插入）",
-                  "新增：编辑弹窗支持删除题目、配图点击全屏预览及移除前二次确认防误触",
-                  "新增：模型配置新增「自定义请求参数」JSON 配置与一键恢复默认",
-                  "新增：知识库支持 Markdown 配图、.kbk 图文包导出/导入，大纲页支持层级编号与快速滚动条",
-                  "新增：设置页「关于」新增官网入口（https://www.naatsumeee.top）",
-                  "优化：自动兼容 Kimi 系列模型 temperature 限制并优化神经图谱手势与标签密度"
+                  "新增：番茄钟专注模式（圆形悬浮球、刷题页紧凑倒计时条、增强模式防切出、通知栏与 Android 16/17 实况岛倒计时及统计迁移）",
+                  "新增：「樱雪透粉」「奶芙布丁」两款新主题与二级「外观与主题」自定义工作台（配色/材质/字体/壁纸/Token JSON/.shuatheme 导出与 .shua 迁移）",
+                  "新增：内置 KaTeX 数学字体并升级 LaTeX 引擎（完整支持 \\bar、\\cdot、\\mathbb 与 8 类矢量重音）",
+                  "新增：刷题连对 3/5/5n 物理粒子彩花与「手感火热」火苗反馈（连对 10+ 支持 1 次错题护盾待续），并补齐页面过渡克制震动",
+                  "新增：.doc / .pptx 格式导入、多文件批量串行队列导入、\u003e120 页超大扫描 PDF 自动切分，以及新建知识库页直接导入 .kbk",
+                  "优化与修复：AI 提示词缓存降本、底部开启知识库 Tab 自动隐藏顶栏重复图标、归档题库/组隔离、问 AI 长内容键盘遮挡与拖动调高、.json/.qbk 按钮截断"
               ],
     "downloads":  [
-                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.7.1/Shualegeti-arm64-v8a-1.7.1.apk",
-                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.7.1/Shualegeti-arm64-v8a-1.7.1.apk"
+                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.8.0/Shualegeti-arm64-v8a-1.8.0.apk",
+                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.8.0/Shualegeti-arm64-v8a-1.8.0.apk"
                   ],
-    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.7.1",
-    "sha256":  "FCF3631E500B538FFF5B562BCCB127259107906D73CA8854150ECBFA6B18B985"
+    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.8.0",
+    "sha256":  "BA8C81B30FE654EAF82BFA9F63D65B62FAAC48F311F0C8E85850E8088BEBE1D7"
 }
