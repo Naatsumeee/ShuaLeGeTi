@@ -77,10 +77,14 @@ data class StudyUiState(
     val answeredQuestionIds: Set<Long> = emptySet(),
     /** 当前轮次有序题目 ID 列表（供答题卡对照） */
     val queueQuestionIds: List<Long> = emptyList(),
-    /** 当前连对题数（仅计有参考答案或自评判分，答错归零） */
+    /** 当前连对题数（仅计有参考答案或自评判分，答错归零或触发 10+ 护盾暂停） */
     val correctStreak: Int = 0,
     /** 当前题触发的连对里程碑（3 / 5 / 10 / 15...），切题立即清空 */
     val streakMilestone: Int? = null,
+    /** 连对 ≥10 后答错一次，进入暂停待续态；下一题答对即恢复连对火花 */
+    val streakPaused: Boolean = false,
+    /** 连对 ≥10 且护盾已充能完毕，可抵御 1 次答错 */
+    val streakShieldReady: Boolean = false,
     val streakRewardEnabled: Boolean = true,
     val toast: String? = null
 )
@@ -214,11 +218,15 @@ class StudyViewModel(
     /** 当前轮次内答过的题，由 roundId 对应的数据库记录恢复。 */
     private val roundAnswers: MutableMap<Long, Pair<String, Boolean?>> = mutableMapOf()
 
+    /** 当前轮次的连对状态（含 ≥10 题一次容错护盾） */
+    private var streakState: StreakState = StreakState()
+
     /** 新一轮开始：清掉本轮的作答记忆（题库/模式/筛选变化走这里） */
     private fun beginNewRound() {
         roundAnswers.clear()
         roundWrongIds.clear()
         mainRoundTotal = 0
+        streakState = StreakState()
     }
 
     init {
@@ -278,6 +286,7 @@ class StudyViewModel(
             roundAnswers[questionId] = answer.userAnswer to answer.correct
             if (answer.correct == false) roundWrongIds.add(questionId)
         }
+        streakState = StreakState()
         val restoredAnswer = restoreStudyAnswer(q?.type, q?.let { dbAnswers[it.id] })
         _state.value = StudyUiState(
             loading = false,
@@ -300,6 +309,8 @@ class StudyViewModel(
             queueQuestionIds = sessionQueue.map { it.id },
             correctStreak = 0,
             streakMilestone = null,
+            streakPaused = false,
+            streakShieldReady = false,
             streakRewardEnabled = appSettings.streakRewardEnabled,
             filterSummary = filter?.takeIf { !it.isDefault }?.let { f ->
                 buildList {
@@ -358,7 +369,8 @@ class StudyViewModel(
         )
         // 先更新内存，再立即落库；翻页会等待这条写入，避免刚答完就被 reload 覆盖。
         roundAnswers[q.id] = answerStr to correct
-        val (nextStreak, milestone) = updateStreak(s.correctStreak, correct)
+        val (nextStreakState, milestone) = advanceStreak(streakState, correct)
+        streakState = nextStreakState
         val emitMilestone = if (appSettings.streakRewardEnabled && mode != StudyMode.RECITE) milestone else null
         when {
             emitMilestone != null -> Haptics.streak(emitMilestone)
@@ -371,8 +383,10 @@ class StudyViewModel(
         _state.value = _state.value.copy(
             answeredQuestionIds = roundAnswers.keys.toSet(),
             roundWrongCount = roundWrongIds.size,
-            correctStreak = nextStreak,
-            streakMilestone = emitMilestone
+            correctStreak = nextStreakState.streak,
+            streakMilestone = emitMilestone,
+            streakPaused = nextStreakState.paused,
+            streakShieldReady = nextStreakState.shieldReady
         )
         answerWriteJob = viewModelScope.launch {
             runCatching {
@@ -410,13 +424,16 @@ class StudyViewModel(
         _state.value = s.copy(answered = true, correct = correct, revealed = true)
         roundAnswers[q.id] = s.textInput.trim().take(2000) to correct
         if (!correct) roundWrongIds.add(q.id)
-        val (nextStreak, milestone) = updateStreak(s.correctStreak, correct)
+        val (nextStreakState, milestone) = advanceStreak(streakState, correct)
+        streakState = nextStreakState
         val emitMilestone = if (appSettings.streakRewardEnabled && mode != StudyMode.RECITE) milestone else null
         _state.value = _state.value.copy(
             answeredQuestionIds = roundAnswers.keys.toSet(),
             roundWrongCount = roundWrongIds.size,
-            correctStreak = nextStreak,
-            streakMilestone = emitMilestone
+            correctStreak = nextStreakState.streak,
+            streakMilestone = emitMilestone,
+            streakPaused = nextStreakState.paused,
+            streakShieldReady = nextStreakState.shieldReady
         )
         when {
             emitMilestone != null -> Haptics.streak(emitMilestone)
@@ -1218,16 +1235,40 @@ class StudyViewModel(
         com.examhelper.shua.data.db.QuestionType.TERM -> "名词解释题"
     }
 
-    private fun updateStreak(current: Int, correct: Boolean?): Pair<Int, Int?> = when (correct) {
-        true -> {
-            val next = current + 1
-            next to resolveStreakMilestone(next)
-        }
-        false -> 0 to null
-        null -> current to null
-    }
-
     companion object {
+        const val STREAK_GRACE_THRESHOLD = 10
+
+        internal data class StreakState(
+            val streak: Int = 0,
+            val pausedStreak: Int = 0,
+            val shieldCharge: Int = 0
+        ) {
+            val paused: Boolean get() = pausedStreak > 0
+            val shieldReady: Boolean get() = streak >= STREAK_GRACE_THRESHOLD && shieldCharge >= STREAK_GRACE_THRESHOLD
+        }
+
+        internal fun advanceStreak(current: StreakState, correct: Boolean?): Pair<StreakState, Int?> = when (correct) {
+            null -> current to null
+            true -> {
+                if (current.pausedStreak > 0) {
+                    val next = current.pausedStreak + 1
+                    StreakState(streak = next, pausedStreak = 0, shieldCharge = 1) to resolveStreakMilestone(next)
+                } else {
+                    val next = current.streak + 1
+                    val nextCharge = (current.shieldCharge + 1).coerceAtMost(STREAK_GRACE_THRESHOLD)
+                    StreakState(streak = next, pausedStreak = 0, shieldCharge = nextCharge) to resolveStreakMilestone(next)
+                }
+            }
+            false -> {
+                when {
+                    current.pausedStreak > 0 -> StreakState() to null
+                    current.streak >= STREAK_GRACE_THRESHOLD && current.shieldCharge >= STREAK_GRACE_THRESHOLD ->
+                        StreakState(streak = 0, pausedStreak = current.streak, shieldCharge = 0) to null
+                    else -> StreakState() to null
+                }
+            }
+        }
+
         /** 连对里程碑：3 题、5 题及后续每逢 5 的倍数（10/15/...） */
         internal fun resolveStreakMilestone(streak: Int): Int? = when {
             streak == 3 -> 3

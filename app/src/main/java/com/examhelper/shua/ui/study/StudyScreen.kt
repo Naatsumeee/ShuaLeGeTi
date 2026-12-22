@@ -326,7 +326,10 @@ fun StudyScreen(
                         )
                         if (state.streakRewardEnabled && state.correctStreak >= 3) {
                             Spacer(Modifier.width(8.dp))
-                            StreakHotPill(streak = state.correctStreak)
+                            StreakHotPill(streak = state.correctStreak, shieldReady = state.streakShieldReady)
+                        } else if (state.streakRewardEnabled && state.streakPaused) {
+                            Spacer(Modifier.width(8.dp))
+                            StreakPausedPill()
                         }
                         state.filterSummary?.let {
                             Spacer(Modifier.width(8.dp))
@@ -930,7 +933,7 @@ private fun ProgressThin(
 }
 
 @Composable
-private fun StreakHotPill(streak: Int) {
+private fun StreakHotPill(streak: Int, shieldReady: Boolean = false) {
     val bg = androidx.compose.ui.graphics.Brush.horizontalGradient(
         listOf(Color(0xFFFF7A3C), Color(0xFFE0523B))
     )
@@ -938,6 +941,10 @@ private fun StreakHotPill(streak: Int) {
         Modifier
             .clip(CircleShape)
             .background(bg)
+            .then(
+                if (shieldReady) Modifier.border(1.dp, Color(0xFFFFD873), CircleShape)
+                else Modifier
+            )
             .padding(horizontal = 8.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -951,51 +958,245 @@ private fun StreakHotPill(streak: Int) {
     }
 }
 
-/** 仅在左右边缘飘落柔和轻彩花（不遮挡题干与解析） */
+@Composable
+private fun StreakPausedPill() {
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(Color(0xFFFF8F5C).copy(alpha = 0.16f))
+            .border(0.75.dp, Color(0xFFFF8F5C).copy(alpha = 0.55f), CircleShape)
+            .padding(horizontal = 8.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            "火苗待续",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            color = Color(0xFFC95A2B),
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+private data class ConfettiPiece(
+    val leftSide: Boolean,
+    val startYFrac: Float,
+    val vxFrac: Float,
+    val vyFrac: Float,
+    val gravityFrac: Float,
+    val drag: Float,
+    val flutterFreq: Float,
+    val flutterAmpFrac: Float,
+    val flutterPhase: Float,
+    val rot0Deg: Float,
+    val rotSpeedDeg: Float,
+    val flipFreq: Float,
+    val flipPhase: Float,
+    val widthDp: Float,
+    val heightDp: Float,
+    val shape: Int, // 0=ribbon, 1=diamond foil, 2=circle dot
+    val color: Color,
+    val delayFrac: Float
+)
+
+private data class SparkParticle(
+    val leftSide: Boolean,
+    val startYFrac: Float,
+    val vxFrac: Float,
+    val vyFrac: Float,
+    val gravityFrac: Float,
+    val radiusDp: Float,
+    val color: Color,
+    val phase: Float,
+    val delayFrac: Float
+)
+
+/** 仅在左右边缘喷射飘落的拟真物理彩花与粒子微光（不遮挡中间题干与解析） */
 @Composable
 private fun EdgeConfettiOverlay(milestone: Int, modifier: Modifier = Modifier) {
-    val count = if (milestone >= 5) 24 else 14
+    val confettiCount = if (milestone >= 5) 48 else 28
+    val sparkCount = if (milestone >= 5) 24 else 14
     val progress = remember(milestone) { Animatable(0f) }
     LaunchedEffect(milestone) {
         progress.snapTo(0f)
-        progress.animateTo(1f, tween(durationMillis = 1500, easing = androidx.compose.animation.core.LinearEasing))
-    }
-    val particles = remember(milestone, count) {
-        val rng = java.util.Random(milestone * 31L + 7L)
-        val palette = listOf(
-            Color(0xFFFF8F5C), Color(0xFFF6C453), Color(0xFF7BC8A4),
-            Color(0xFF6DA9E4), Color(0xFFE88CB5)
+        progress.animateTo(
+            1f,
+            tween(durationMillis = 1850, easing = androidx.compose.animation.core.LinearEasing)
         )
-        List(count) { i ->
+    }
+    val (pieces, sparks) = remember(milestone, confettiCount, sparkCount) {
+        val rng = java.util.Random(milestone * 97L + 13L)
+        val palette = listOf(
+            Color(0xFFFF6B6B),
+            Color(0xFFFFB84D),
+            Color(0xFFFFD86B),
+            Color(0xFF5CCB9D),
+            Color(0xFF5FA8F5),
+            Color(0xFFEC7CB5),
+            Color(0xFFFF9A62),
+            Color(0xFFB388EB)
+        )
+        val generatedPieces = List(confettiCount) { i ->
             val leftSide = (i % 2 == 0)
-            Triple(
-                leftSide,
-                floatArrayOf(
-                    0.02f + rng.nextFloat() * 0.16f, // edge x fraction
-                    rng.nextFloat() * 0.18f,         // start y fraction
-                    0.35f + rng.nextFloat() * 0.55f, // fall speed
-                    (rng.nextFloat() - 0.5f) * 0.08f,// sway amp
-                    rng.nextFloat() * 360f           // init phase
-                ),
-                palette[i % palette.size]
+            val shape = when {
+                i % 5 == 0 -> 1 // diamond foil
+                i % 7 == 0 -> 2 // circle dot
+                else -> 0       // ribbon
+            }
+            val w = when (shape) {
+                0 -> 7.5f + rng.nextFloat() * 4.5f
+                1 -> 6.0f + rng.nextFloat() * 3.0f
+                else -> 4.0f + rng.nextFloat() * 2.2f
+            }
+            val h = when (shape) {
+                0 -> 3.0f + rng.nextFloat() * 2.2f
+                1 -> w
+                else -> w
+            }
+            ConfettiPiece(
+                leftSide = leftSide,
+                startYFrac = 0.26f + rng.nextFloat() * 0.20f,
+                vxFrac = 0.08f + rng.nextFloat() * 0.22f,
+                vyFrac = -(0.22f + rng.nextFloat() * 0.34f),
+                gravityFrac = 0.72f + rng.nextFloat() * 0.42f,
+                drag = 2.6f + rng.nextFloat() * 1.4f,
+                flutterFreq = 6.5f + rng.nextFloat() * 5.0f,
+                flutterAmpFrac = 0.012f + rng.nextFloat() * 0.020f,
+                flutterPhase = rng.nextFloat() * (Math.PI * 2).toFloat(),
+                rot0Deg = rng.nextFloat() * 360f,
+                rotSpeedDeg = (rng.nextFloat() - 0.5f) * 760f,
+                flipFreq = 7.5f + rng.nextFloat() * 8.0f,
+                flipPhase = rng.nextFloat() * (Math.PI * 2).toFloat(),
+                widthDp = w,
+                heightDp = h,
+                shape = shape,
+                color = palette[rng.nextInt(palette.size)],
+                delayFrac = rng.nextFloat() * 0.14f
             )
         }
+        val sparkPalette = listOf(Color(0xFFFFE699), Color(0xFFFFC163), Color(0xFFFFFFFF), Color(0xFFFF9EC4))
+        val generatedSparks = List(sparkCount) { i ->
+            SparkParticle(
+                leftSide = (i % 2 == 0),
+                startYFrac = 0.24f + rng.nextFloat() * 0.24f,
+                vxFrac = 0.06f + rng.nextFloat() * 0.20f,
+                vyFrac = -(0.16f + rng.nextFloat() * 0.28f),
+                gravityFrac = 0.34f + rng.nextFloat() * 0.26f,
+                radiusDp = 1.6f + rng.nextFloat() * 2.0f,
+                color = sparkPalette[rng.nextInt(sparkPalette.size)],
+                phase = rng.nextFloat() * (Math.PI * 2).toFloat(),
+                delayFrac = rng.nextFloat() * 0.16f
+            )
+        }
+        generatedPieces to generatedSparks
     }
+    val diamondPath = remember { androidx.compose.ui.graphics.Path() }
+
     androidx.compose.foundation.Canvas(modifier = modifier) {
-        val t = progress.value
-        val alpha = if (t < 0.72f) 0.90f else (1f - t) / 0.28f * 0.90f
-        if (alpha <= 0.01f) return@Canvas
-        particles.forEach { (leftSide, p, col) ->
-            val baseX = if (leftSide) p[0] else 1f - p[0]
-            val x = (baseX + kotlin.math.sin((t * 6f + p[4]).toDouble()).toFloat() * p[3]) * size.width
-            val y = (p[1] + t * p[2]) * size.height
-            val w = 7.dp.toPx()
-            val h = 4.dp.toPx()
-            drawRoundRect(
-                color = col.copy(alpha = alpha),
-                topLeft = androidx.compose.ui.geometry.Offset(x - w / 2f, y - h / 2f),
-                size = androidx.compose.ui.geometry.Size(w, h),
-                cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+        val tGlobal = progress.value
+        val wPx = size.width
+        val hPx = size.height
+        if (wPx <= 0f || hPx <= 0f) return@Canvas
+        val density = this.density
+
+        // 彩纸物理喷射与 3D 翻滚
+        pieces.forEach { p ->
+            val localT = ((tGlobal - p.delayFrac) / (1f - p.delayFrac)).coerceIn(0f, 1f)
+            if (localT <= 0f) return@forEach
+            val fadeAlpha = if (localT < 0.65f) 1f else ((1f - localT) / 0.35f).coerceIn(0f, 1f)
+            val edgeProgress = (1f - kotlin.math.exp((-p.drag * localT).toDouble()).toFloat()) / p.drag
+            val flutter = kotlin.math.sin((p.flutterFreq * localT + p.flutterPhase).toDouble()).toFloat() * p.flutterAmpFrac
+            val inwardFrac = (p.vxFrac * edgeProgress + flutter).coerceIn(0.005f, 0.24f)
+            val x = if (p.leftSide) inwardFrac * wPx else wPx * (1f - inwardFrac)
+            val y = (p.startYFrac + p.vyFrac * localT + 0.5f * p.gravityFrac * localT * localT) * hPx
+            if (y < -24f || y > hPx + 24f) return@forEach
+
+            val flip = kotlin.math.cos((p.flipFreq * localT + p.flipPhase).toDouble()).toFloat()
+            val flipAbs = kotlin.math.abs(flip).coerceAtLeast(0.18f)
+            val shadedColor = if (flip >= 0f) {
+                p.color.copy(alpha = fadeAlpha * 0.94f)
+            } else {
+                // 背面微调亮度模拟纸面反光
+                androidx.compose.ui.graphics.lerp(p.color, Color.White, 0.22f).copy(alpha = fadeAlpha * 0.88f)
+            }
+            val rotDeg = p.rot0Deg + p.rotSpeedDeg * localT
+            val pw = p.widthDp * density
+            val ph = p.heightDp * density
+
+            drawContext.canvas.save()
+            drawContext.canvas.translate(x, y)
+            drawContext.canvas.rotate(rotDeg)
+            when (p.shape) {
+                0 -> {
+                    val drawnH = ph * flipAbs
+                    drawRoundRect(
+                        color = shadedColor,
+                        topLeft = androidx.compose.ui.geometry.Offset(-pw / 2f, -drawnH / 2f),
+                        size = androidx.compose.ui.geometry.Size(pw, drawnH),
+                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(1.2f * density, 1.2f * density)
+                    )
+                }
+                1 -> {
+                    val rx = pw * 0.5f
+                    val ry = ph * 0.5f * flipAbs
+                    diamondPath.reset()
+                    diamondPath.moveTo(0f, -ry)
+                    diamondPath.lineTo(rx, 0f)
+                    diamondPath.lineTo(0f, ry)
+                    diamondPath.lineTo(-rx, 0f)
+                    diamondPath.close()
+                    drawPath(diamondPath, color = shadedColor)
+                }
+                else -> {
+                    drawCircle(
+                        color = shadedColor,
+                        radius = pw * 0.45f
+                    )
+                }
+            }
+            drawContext.canvas.restore()
+        }
+
+        // 微粒火花与星芒闪烁
+        sparks.forEach { sp ->
+            val localT = ((tGlobal - sp.delayFrac) / (1f - sp.delayFrac)).coerceIn(0f, 1f)
+            if (localT <= 0f) return@forEach
+            val twinkle = 0.45f + 0.55f * kotlin.math.abs(
+                kotlin.math.sin((localT * 14f + sp.phase).toDouble()).toFloat()
+            )
+            val fadeAlpha = (1f - localT).coerceIn(0f, 1f) * twinkle
+            if (fadeAlpha <= 0.03f) return@forEach
+
+            val edgeProgress = (1f - kotlin.math.exp((-2.8 * localT).toDouble()).toFloat()) / 2.8f
+            val inwardFrac = (sp.vxFrac * edgeProgress).coerceIn(0.01f, 0.25f)
+            val x = if (sp.leftSide) inwardFrac * wPx else wPx * (1f - inwardFrac)
+            val y = (sp.startYFrac + sp.vyFrac * localT + 0.5f * sp.gravityFrac * localT * localT) * hPx
+            val r = sp.radiusDp * density
+
+            drawCircle(
+                color = sp.color.copy(alpha = fadeAlpha * 0.35f),
+                radius = r * 2.4f,
+                center = androidx.compose.ui.geometry.Offset(x, y)
+            )
+            drawCircle(
+                color = sp.color.copy(alpha = fadeAlpha),
+                radius = r,
+                center = androidx.compose.ui.geometry.Offset(x, y)
+            )
+            // 十字微星芒
+            val ray = r * 2.2f
+            val stroke = 0.9f * density
+            drawLine(
+                color = Color.White.copy(alpha = fadeAlpha * 0.85f),
+                start = androidx.compose.ui.geometry.Offset(x - ray, y),
+                end = androidx.compose.ui.geometry.Offset(x + ray, y),
+                strokeWidth = stroke
+            )
+            drawLine(
+                color = Color.White.copy(alpha = fadeAlpha * 0.85f),
+                start = androidx.compose.ui.geometry.Offset(x, y - ray),
+                end = androidx.compose.ui.geometry.Offset(x, y + ray),
+                strokeWidth = stroke
             )
         }
     }
