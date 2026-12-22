@@ -1093,7 +1093,10 @@ class StudyViewModel(
     fun clearAsk() {
         Haptics.click()
         val q = _state.value.session?.question
-        q?.let { askRevisions.invalidate(it.id) }
+        q?.let {
+            askRevisions.invalidate(it.id)
+            askBaseContexts.remove(it.id)
+        }
         _state.value = _state.value.copy(chat = emptyList(), askError = null)
         if (q != null) {
             viewModelScope.launch(NonCancellable) {
@@ -1102,6 +1105,9 @@ class StudyViewModel(
         }
     }
 
+    /** 冻结同一道题的首轮题目上下文，确保多轮追问前缀完全稳定 */
+    private val askBaseContexts = mutableMapOf<Long, String>()
+
     /** 当前题目 + 对话轮次 → 消息列表（流式：边收边通过 [onDelta] 上屏） */
     private suspend fun requestAsk(
         q: Question,
@@ -1109,38 +1115,9 @@ class StudyViewModel(
         onDelta: (String) -> Unit = {}
     ): String {
         val provider = resolveProvider()
-        val system = com.examhelper.shua.data.llm.Prompts.ASK_DEFAULT
-        val questionContext = buildString {
-            appendLine("【当前题目】")
-            appendLine("题型：${typeCn(q.type)}" + (q.subtype?.let { "（$it）" } ?: ""))
-            q.sharedStem?.takeIf { it.isNotBlank() }?.let { appendLine("共用题干：$it") }
-            appendLine("题干：${q.stem}")
-            val opts = com.examhelper.shua.data.model.JsonCodec.decodeOptions(q.optionsJson)
-            val sharedOpts = com.examhelper.shua.data.model.JsonCodec.decodeOptions(q.sharedOptionsJson)
-            if (sharedOpts.isNotEmpty()) {
-                appendLine("共用选项：" + sharedOpts.joinToString("；") { "${it.key}.${it.text}" })
-            }
-            if (opts.isNotEmpty()) {
-                appendLine("选项：" + opts.joinToString("；") { "${it.key}.${it.text}" })
-            }
-            q.answer?.takeIf { it.isNotBlank() }?.let { appendLine("参考答案：$it") }
-            q.aiAnswer?.takeIf { it.isNotBlank() && !q.answerVerified }?.let { appendLine("AI 给出但存疑的答案：$it") }
-            q.analysis?.takeIf { it.isNotBlank() }?.let { appendLine("现有解析：${it.take(1200)}") }
-            val picked = _state.value.selected.sorted().joinToString("")
-            if (_state.value.answered) {
-                appendLine("学生的作答：${picked.ifBlank { _state.value.textInput.take(120) }}")
-                _state.value.correct?.let { appendLine(if (it) "作答结果：正确" else "作答结果：错误") }
-            }
-        }
-        val messages = buildList {
-            add(com.examhelper.shua.data.llm.ChatMessage("system", system))
-            add(com.examhelper.shua.data.llm.ChatMessage("user", questionContext))
-            // 首轮把题目铺完，之后按真实轮次交替，模型才能"接着上一句"答
-            history.forEach { turn ->
-                val role = if (turn.isUser) "user" else "assistant"
-                add(com.examhelper.shua.data.llm.ChatMessage(role, turn.text))
-            }
-        }
+        val baseContext = askBaseContexts.getOrPut(q.id) { buildBaseAskContext(q) }
+        val statusDelta = buildAskStatusDelta(q, baseContext)
+        val messages = buildAskMessages(baseContext, history, statusDelta)
         return llmClient.chatStreamMessages(
             provider = provider,
             messages = messages,
@@ -1155,6 +1132,43 @@ class StudyViewModel(
             ),
             onDelta = onDelta
         ).content.trim()
+    }
+
+    private fun buildBaseAskContext(q: Question): String = buildString {
+        appendLine("【当前题目】")
+        appendLine("题型：${typeCn(q.type)}" + (q.subtype?.let { "（$it）" } ?: ""))
+        q.sharedStem?.takeIf { it.isNotBlank() }?.let { appendLine("共用题干：$it") }
+        appendLine("题干：${q.stem}")
+        val opts = com.examhelper.shua.data.model.JsonCodec.decodeOptions(q.optionsJson)
+        val sharedOpts = com.examhelper.shua.data.model.JsonCodec.decodeOptions(q.sharedOptionsJson)
+        if (sharedOpts.isNotEmpty()) {
+            appendLine("共用选项：" + sharedOpts.joinToString("；") { "${it.key}.${it.text}" })
+        }
+        if (opts.isNotEmpty()) {
+            appendLine("选项：" + opts.joinToString("；") { "${it.key}.${it.text}" })
+        }
+        q.answer?.takeIf { it.isNotBlank() }?.let { appendLine("参考答案：$it") }
+        q.aiAnswer?.takeIf { it.isNotBlank() && !q.answerVerified }?.let { appendLine("AI 给出但存疑的答案：$it") }
+        q.analysis?.takeIf { it.isNotBlank() }?.let { appendLine("现有解析：${it.take(1200)}") }
+        val picked = _state.value.selected.sorted().joinToString("")
+        if (_state.value.answered) {
+            appendLine("学生的作答：${picked.ifBlank { _state.value.textInput.take(120) }}")
+            _state.value.correct?.let { appendLine(if (it) "作答结果：正确" else "作答结果：错误") }
+        }
+    }
+
+    private fun buildAskStatusDelta(q: Question, baseContext: String): String? {
+        val parts = mutableListOf<String>()
+        val analysisLine = q.analysis?.takeIf { it.isNotBlank() }?.let { "现有解析：${it.take(1200)}" }
+        if (analysisLine != null && !baseContext.contains(analysisLine)) {
+            parts += analysisLine
+        }
+        if (_state.value.answered && !baseContext.contains("学生的作答：")) {
+            val picked = _state.value.selected.sorted().joinToString("")
+            parts += "学生的作答：${picked.ifBlank { _state.value.textInput.take(120) }}"
+            _state.value.correct?.let { parts += if (it) "作答结果：正确" else "作答结果：错误" }
+        }
+        return parts.takeIf { it.isNotEmpty() }?.joinToString("\n")
     }
 
     /** 主部模型优先；没配主部时退化为第一个启用中的模型 */
@@ -1175,5 +1189,33 @@ class StudyViewModel(
         com.examhelper.shua.data.db.QuestionType.FILL -> "填空题"
         com.examhelper.shua.data.db.QuestionType.SHORT_ANSWER -> "简答题"
         com.examhelper.shua.data.db.QuestionType.TERM -> "名词解释题"
+    }
+
+    companion object {
+        internal fun buildAskMessages(
+            baseContext: String,
+            history: List<ChatTurn>,
+            statusDelta: String? = null
+        ): List<com.examhelper.shua.data.llm.ChatMessage> = buildList {
+            add(com.examhelper.shua.data.llm.ChatMessage("system", com.examhelper.shua.data.llm.Prompts.ASK_DEFAULT))
+            if (history.isEmpty()) {
+                add(com.examhelper.shua.data.llm.ChatMessage("user", baseContext))
+                return@buildList
+            }
+            history.forEachIndexed { idx, turn ->
+                val role = if (turn.isUser) "user" else "assistant"
+                val baseText = if (idx == 0 && turn.isUser) {
+                    "$baseContext\n\n【学生提问】\n${turn.text}"
+                } else {
+                    turn.text
+                }
+                val finalText = if (idx == history.lastIndex && turn.isUser && !statusDelta.isNullOrBlank()) {
+                    "$baseText\n\n【最新作答状态】\n$statusDelta"
+                } else {
+                    baseText
+                }
+                add(com.examhelper.shua.data.llm.ChatMessage(role, finalText))
+            }
+        }
     }
 }

@@ -160,19 +160,34 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
                 refreshBankNames()
             }
         }
+        viewModelScope.launch {
+            bankDao.observeAll().collect { allBanks ->
+                val activeIds = allBanks.filter { !it.archived }.map { it.id }.toSet()
+                if (_selectedBank.value != null && _selectedBank.value !in activeIds) {
+                    _selectedBank.value = null
+                }
+                refreshBankNames(allBanks)
+            }
+        }
     }
 
-    private suspend fun refreshBankNames() {
+    private suspend fun refreshBankNames(banks: List<com.examhelper.shua.data.db.QuestionBank>? = null) {
         val ids = buildSet {
             _lists.value.wrong.forEach { add(it.second?.bankId ?: return@forEach) }
             _lists.value.mastered.forEach { add(it.second?.bankId ?: return@forEach) }
             _lists.value.favorites.forEach { add(it.second?.bankId ?: return@forEach) }
             _lists.value.kills.forEach { add(it.second?.bankId ?: return@forEach) }
+            _lists.value.flagged.forEach { add(it.second?.bankId ?: return@forEach) }
         }.filter { it > 0 }
-        if (ids.isEmpty()) return
-        val names = bankDao.observeAll().first().associate { it.id to it.name }
+        if (ids.isEmpty()) {
+            _lists.value = _lists.value.copy(bankNames = emptyMap())
+            return
+        }
+        val names = (banks ?: bankDao.observeAll().first())
+            .filter { !it.archived }
+            .associate { it.id to it.name }
         // 合并题库后，旧题库 id 已搬走；错题记录里的 bankId 已随合并更新。
-        // 题库组是聚合视图，不直接拥有错题，不在筛选器里显示空组。
+        // 题库组是聚合视图，不直接拥有错题，不在筛选器里显示空组；已归档题库不展示。
         _lists.value = _lists.value.copy(bankNames = names.filterKeys { it in ids })
     }
 

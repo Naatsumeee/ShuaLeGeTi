@@ -89,7 +89,8 @@ class AnswerGenerator(
      */
     private val reasoningEffort: com.examhelper.shua.data.llm.ReasoningEffort? =
         com.examhelper.shua.data.llm.ReasoningEffort.LOW,
-    private val usageTaskId: String = "generate:${java.util.UUID.randomUUID()}"
+    private val usageTaskId: String = "generate:${java.util.UUID.randomUUID()}",
+    private val secondarySystemPrompt: String = Prompts.ANSWER_SECONDARY
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
@@ -106,11 +107,15 @@ class AnswerGenerator(
     data class BatchResponseDto(val results: List<AnswerDto> = emptyList())
 
     /** 一次请求批量作答；返回按输入顺序的裁决（失败题为 null）+ 本次 token 用量 */
-    suspend fun askBatch(provider: LlmProvider, questions: List<Question>): BatchOutcome {
+    suspend fun askBatch(
+        provider: LlmProvider,
+        questions: List<Question>,
+        promptOverride: String? = null
+    ): BatchOutcome {
         if (questions.isEmpty()) return BatchOutcome(emptyList(), com.examhelper.shua.data.llm.ChatUsage())
         val result = client.chatWithUsage(
             provider = provider,
-            systemPrompt = systemPrompt,
+            systemPrompt = promptOverride ?: systemPrompt,
             userPrompt = buildBatchPrompt(questions),
             jsonMode = true,
             temperature = 0.1,
@@ -164,7 +169,7 @@ class AnswerGenerator(
                 async {
                     withTimeoutOrNull(SECONDARY_TIMEOUT_MS) {
                         try {
-                            askBatch(provider, questions)
+                            askBatch(provider, questions, secondarySystemPrompt)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {

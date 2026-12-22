@@ -123,17 +123,12 @@ class LlmQuestionParser(
     ): List<QuestionDto> {
         // 有 onDelta 就走流式：导入页要把「模型正在写什么」实时显示出来。
         // 流式与非流式返回同一个 ChatResult，解析逻辑完全一致。
-        val effectiveChunk = if (QuestionImageTokens.containsToken(chunk)) {
-            "$chunk\n\n【附加说明】文本中的 [[IMG:文件名]] 代表题目配图，请勿改写文件名，保留在对应题干或写入该题的 \"images\": [\"文件名\"] 字段。"
-        } else {
-            chunk
-        }
         val result = try {
             if (onDelta != null) {
                 llmClient.chatStream(
                     provider = provider,
                     systemPrompt = systemPrompt,
-                    userPrompt = effectiveChunk,
+                    userPrompt = chunk,
                     jsonMode = true,
                     temperature = 0.1,
                     maxTokens = PARSE_MAX_TOKENS,
@@ -148,7 +143,7 @@ class LlmQuestionParser(
                 llmClient.chatWithUsage(
                     provider = provider,
                     systemPrompt = systemPrompt,
-                    userPrompt = effectiveChunk,
+                    userPrompt = chunk,
                     jsonMode = true,
                     temperature = 0.1,
                     maxTokens = PARSE_MAX_TOKENS,

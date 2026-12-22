@@ -154,12 +154,14 @@ class GenerateWorker(
             val others = if (sanSheng) providers.filter { it.id != primary.id } else emptyList()
 
             val customPrompt = container.settings.settings.first().customAnswerPrompt
-            // 补全解析 / 生成答案的思考强度：读设置页（默认 Low）。
-            // 不用官方默认的 high —— 一批 12 题只有 3000 输出预算，high 会把预算吃掉。
-            val answerEffort = container.settings.settings.first().reasoningEffort
-            // 极简解析模式用独立提示词（用户自定义提示词优先）
             val scope = inputData.getString(KEY_SCOPE)
                 ?: if (forceAll) GenerateScope.ALL else GenerateScope.MISSING
+            // 极简解析模式强关思考，避免 30 字输出被思考预算吞掉；其余模式读设置页（默认 Low）
+            val answerEffort = if (scope == GenerateScope.MINIMAL) {
+                com.examhelper.shua.data.llm.ReasoningEffort.NONE
+            } else {
+                container.settings.settings.first().reasoningEffort
+            }
             val defaultPrompt =
                 if (scope == GenerateScope.MINIMAL) com.examhelper.shua.data.llm.Prompts.ANSWER_MINIMAL
                 else com.examhelper.shua.data.llm.Prompts.ANSWER_DEFAULT
@@ -235,85 +237,108 @@ class GenerateWorker(
             var ok = 0
             var fail = 0
 
-            coroutineScope {
-                val semaphore = Semaphore(concurrency)
-                val completed = Channel<Triple<List<Question>, List<AggregatedVerdict>?, com.examhelper.shua.data.llm.ChatUsage?>>(Channel.UNLIMITED)
-                val jobs = batches.map { batch ->
-                    launch {
-                        semaphore.withPermit {
-                            val outcome = if (isStopped) {
-                                null
-                            } else {
-                                withTimeoutOrNull(AnswerGenerator.PRIMARY_TIMEOUT_MS + 20_000L) {
-                                    try {
-                                        generator.aggregateBatch(batch, primary, others)
-                                    } catch (e: CancellationException) {
-                                        throw e
-                                    } catch (_: Exception) {
-                                        null
-                                    }
-                                }
-                            }
-                            completed.send(Triple(batch, outcome?.first, outcome?.second))
+            suspend fun runBatch(batch: List<Question>): Triple<List<Question>, List<AggregatedVerdict>?, com.examhelper.shua.data.llm.ChatUsage?> {
+                val outcome = if (isStopped) {
+                    null
+                } else {
+                    withTimeoutOrNull(AnswerGenerator.PRIMARY_TIMEOUT_MS + 20_000L) {
+                        try {
+                            generator.aggregateBatch(batch, primary, others)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            null
                         }
                     }
                 }
-                repeat(batches.size) {
-                    val (batch, verdicts, batchUsage) = completed.receive()
-                    val current = dao.get(bankId)
-                    if (isStopped || current?.stage == "CANCELED") {
-                        throw CancellationException("用户已停止生成")
-                    }
-                    batchUsage?.let { usage.add(it) }
-                    if (verdicts != null) {
-                        batch.forEachIndexed { i, q ->
-                            val v = verdicts.getOrNull(i)
-                            if (v != null && v.answer != null) {
-                                // 题库/OCR 已有参考答案 → 以原答案为准（AI 只作旁证），
-                                // 避免「选项识别不清时 AI 编一个」；一致则标记已核对。
-                                val bankAnswer = q.answer?.takeIf { it.isNotBlank() }
-                                val match = bankAnswer != null &&
-                                    AnswerGenerator.answersMatch(bankAnswer, if (q.type == com.examhelper.shua.data.db.QuestionType.JUDGE) com.examhelper.shua.data.model.JudgeOptions.letterFor(v.answer) ?: v.answer else v.answer, q.type)
-                                bankRepo.updateQuestion(
-                                    q.copy(
-                                        answer = bankAnswer ?: (if (q.type == com.examhelper.shua.data.db.QuestionType.JUDGE) com.examhelper.shua.data.model.JudgeOptions.letterFor(v.answer) ?: v.answer else v.answer),
-                                        aiAnswer = if (q.type == com.examhelper.shua.data.db.QuestionType.JUDGE) com.examhelper.shua.data.model.JudgeOptions.letterFor(v.answer) ?: v.answer else v.answer,
-                                        answerVerified = match,
-                                        analysis = v.analysis ?: q.analysis,
-                                        aiGenerated = true,
-                                        confidence = v.confidence,
-                                        agreement = v.agreement,
-                                        originalAnswer = if (bankAnswer != null && !match) bankAnswer else null,
-                                        dissentJson = v.dissents.takeIf { it.isNotEmpty() }
-                                            ?.let(JsonCodec::encodeDissent)
-                                    )
+                return Triple(batch, outcome?.first, outcome?.second)
+            }
+
+            suspend fun handleBatchResult(
+                batch: List<Question>,
+                verdicts: List<AggregatedVerdict>?,
+                batchUsage: com.examhelper.shua.data.llm.ChatUsage?
+            ) {
+                val current = dao.get(bankId)
+                if (isStopped || current?.stage == "CANCELED") {
+                    throw CancellationException("用户已停止生成")
+                }
+                batchUsage?.let { usage.add(it) }
+                if (verdicts != null) {
+                    batch.forEachIndexed { i, q ->
+                        val v = verdicts.getOrNull(i)
+                        if (v != null && v.answer != null) {
+                            // 题库/OCR 已有参考答案 → 以原答案为准（AI 只作旁证），
+                            // 避免「选项识别不清时 AI 编一个」；一致则标记已核对。
+                            val bankAnswer = q.answer?.takeIf { it.isNotBlank() }
+                            val match = bankAnswer != null &&
+                                AnswerGenerator.answersMatch(bankAnswer, if (q.type == com.examhelper.shua.data.db.QuestionType.JUDGE) com.examhelper.shua.data.model.JudgeOptions.letterFor(v.answer) ?: v.answer else v.answer, q.type)
+                            bankRepo.updateQuestion(
+                                q.copy(
+                                    answer = bankAnswer ?: (if (q.type == com.examhelper.shua.data.db.QuestionType.JUDGE) com.examhelper.shua.data.model.JudgeOptions.letterFor(v.answer) ?: v.answer else v.answer),
+                                    aiAnswer = if (q.type == com.examhelper.shua.data.db.QuestionType.JUDGE) com.examhelper.shua.data.model.JudgeOptions.letterFor(v.answer) ?: v.answer else v.answer,
+                                    answerVerified = match,
+                                    analysis = v.analysis ?: q.analysis,
+                                    aiGenerated = true,
+                                    confidence = v.confidence,
+                                    agreement = v.agreement,
+                                    originalAnswer = if (bankAnswer != null && !match) bankAnswer else null,
+                                    dissentJson = v.dissents.takeIf { it.isNotEmpty() }
+                                        ?.let(JsonCodec::encodeDissent)
                                 )
-                                ok++
-                            } else {
-                                fail++
-                            }
-                            done++
+                            )
+                            ok++
+                        } else {
+                            fail++
                         }
-                    } else {
-                        batch.forEach { fail++; done++ }
+                        done++
                     }
-                    dao.upsert(
-                        (dao.get(bankId) ?: GenerateJob(bankId = bankId)).copy(
-                            stage = "RUNNING",
-                            done = done, ok = ok, fail = fail,
-                            cacheHitTokens = baseHit + usage.hit,
-                            cacheMissTokens = baseMiss + usage.miss,
-                            outputTokens = baseOut + usage.out,
-                            message = "已完成 $done/${targets.size} 题（${batches.size} 批并发）" +
-                                (Cost.hitRateOrNull(usage.hit, usage.miss)?.let { " · 命中 $it%" } ?: ""),
-                            updatedAt = System.currentTimeMillis()
-                        )
-                    )
-                    runCatching {
-                        setForeground(foregroundInfo("AI 生成 $done/${targets.size}", done, targets.size))
-                    }
+                } else {
+                    batch.forEach { fail++; done++ }
                 }
-                jobs.forEach { it.join() }
+                dao.upsert(
+                    (dao.get(bankId) ?: GenerateJob(bankId = bankId)).copy(
+                        stage = "RUNNING",
+                        done = done, ok = ok, fail = fail,
+                        cacheHitTokens = baseHit + usage.hit,
+                        cacheMissTokens = baseMiss + usage.miss,
+                        outputTokens = baseOut + usage.out,
+                        message = "已完成 $done/${targets.size} 题（${batches.size} 批并发）" +
+                            (Cost.hitRateOrNull(usage.hit, usage.miss)?.let { " · 命中 $it%" } ?: ""),
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+                runCatching {
+                    setForeground(foregroundInfo("AI 生成 $done/${targets.size}", done, targets.size))
+                }
+            }
+
+            // 多批并发前先 solo 第 0 批预热前缀缓存，避免首批并发全部落空
+            val parallelBatches = if (batches.size > 1 && concurrency > 1) {
+                val (b0, v0, u0) = runBatch(batches.first())
+                handleBatchResult(b0, v0, u0)
+                batches.drop(1)
+            } else {
+                batches
+            }
+
+            if (parallelBatches.isNotEmpty()) {
+                coroutineScope {
+                    val semaphore = Semaphore(concurrency)
+                    val completed = Channel<Triple<List<Question>, List<AggregatedVerdict>?, com.examhelper.shua.data.llm.ChatUsage?>>(Channel.UNLIMITED)
+                    val jobs = parallelBatches.map { batch ->
+                        launch {
+                            semaphore.withPermit {
+                                completed.send(runBatch(batch))
+                            }
+                        }
+                    }
+                    repeat(parallelBatches.size) {
+                        val (batch, verdicts, batchUsage) = completed.receive()
+                        handleBatchResult(batch, verdicts, batchUsage)
+                    }
+                    jobs.forEach { it.join() }
+                }
             }
 
             if (isStopped || dao.get(bankId)?.stage == "CANCELED") {

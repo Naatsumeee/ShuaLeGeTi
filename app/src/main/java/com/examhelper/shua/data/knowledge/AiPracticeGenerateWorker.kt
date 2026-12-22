@@ -229,7 +229,7 @@ class AiPracticeGenerateWorker(
                     val chunks = ChunkPlanner.plan(extracted, 4200, overlapLines = 4).take(4)
                     val styleInst = KnowledgeStyles.buildStyleInstruction(config.styleKey, config.customStylePrompt)
                     chunks.forEachIndexed { idx, ch ->
-                        val p = "知识库名称：$docTitle（第 ${idx + 1}/${chunks.size} 段）\n$styleInst\n\n${ch.text}"
+                        val p = "知识库名称：$docTitle\n$styleInst\n\n当前分段：第 ${idx + 1}/${chunks.size} 段\n${ch.text}"
                         val res = container.llmClient.chatWithUsage(
                             provider = provider,
                             systemPrompt = Prompts.KNOWLEDGE_BUILD_DEFAULT,
@@ -313,86 +313,94 @@ class AiPracticeGenerateWorker(
             }
 
             val mutex = Mutex()
-            val sem = Semaphore(min(MAX_CONCURRENCY, batches.coerceAtLeast(1)))
             val seenStemKeys = HashSet<String>()
             var insertedTotal = 0
             var completedBatches = 0
             var failedBatches = 0
             var firstError: Throwable? = null
+            val nodeGroups = if (workingNodes.size > 10) workingNodes.chunked(8) else listOf(workingNodes)
 
-            coroutineScope {
-                batchCounts.mapIndexed { b, need ->
-                    async(Dispatchers.IO) {
-                        sem.withPermit {
-                            if (dao.getSession(sessionId)?.status == "CANCELED") return@withPermit
-                            val snapshotStems = mutex.withLock { seenStemKeys.take(24).toList() }
-                            val userPrompt = if (workingNodes.isNotEmpty()) {
-                                val sliceStart = (b * 8) % workingNodes.size
-                                val pickedNodes = (0 until min(10, workingNodes.size)).map {
-                                    workingNodes[(sliceStart + it) % workingNodes.size]
-                                }
-                                buildKbPracticePrompt(pickedNodes, need, types, diff, snapshotStems, config.practiceStylePrompt)
-                            } else {
-                                val chunk = docChunks.getOrNull(b % docChunks.size.coerceAtLeast(1))?.text
-                                    ?: tempDocText.orEmpty().take(3600)
-                                buildDocPracticePrompt(chunk, need, types, diff, snapshotStems, config.practiceStylePrompt)
+            suspend fun runBatch(b: Int, need: Int) {
+                if (dao.getSession(sessionId)?.status == "CANCELED") return
+                val snapshotStems = mutex.withLock { seenStemKeys.take(24).toList() }
+                val userPrompt = if (workingNodes.isNotEmpty()) {
+                    val pickedNodes = nodeGroups[b % nodeGroups.size]
+                    buildKbPracticePrompt(pickedNodes, need, types, diff, snapshotStems, config.practiceStylePrompt)
+                } else {
+                    val chunk = docChunks.getOrNull(b % docChunks.size.coerceAtLeast(1))?.text
+                        ?: tempDocText.orEmpty().take(3600)
+                    buildDocPracticePrompt(chunk, need, types, diff, snapshotStems, config.practiceStylePrompt)
+                }
+
+                try {
+                    val batchDrafts = callWithRetry(provider, userPrompt, allowedIds, fallbackTag, taskId)
+                    mutex.withLock {
+                        if (dao.getSession(sessionId)?.status == "CANCELED") return@withLock
+                        val roomLeft = (totalWanted - insertedTotal).coerceAtLeast(0)
+                        val fresh = batchDrafts.filter { d ->
+                            val key = d.stem.trim().take(36)
+                            key.isNotEmpty() && seenStemKeys.add(key)
+                        }.take(roomLeft)
+
+                        if (fresh.isNotEmpty()) {
+                            val startOrder = questionDao.nextOrder(bankId)
+                            val ts = System.currentTimeMillis()
+                            val entities = fresh.mapIndexed { idx, d ->
+                                Question(
+                                    bankId = bankId,
+                                    orderInBank = startOrder + idx,
+                                    chapter = d.knowledgeTags.firstOrNull() ?: categoryName,
+                                    type = d.type,
+                                    subtype = d.subtype,
+                                    stem = d.stem,
+                                    optionsJson = if (d.options.isEmpty()) null else JsonCodec.encodeOptions(d.options),
+                                    answer = d.answer,
+                                    analysis = d.analysis,
+                                    aiGenerated = true,
+                                    deepSolved = d.analysis.isNotBlank(),
+                                    createdAt = ts,
+                                    knowledgeNodeIdsJson = if (d.knowledgeNodeIds.isEmpty()) null else JsonCodec.encodeIdList(d.knowledgeNodeIds),
+                                    knowledgeTagsJson = JsonCodec.encodeStringList(d.knowledgeTags)
+                                )
                             }
-
-                            try {
-                                val batchDrafts = callWithRetry(provider, userPrompt, allowedIds, fallbackTag, taskId)
-                                mutex.withLock {
-                                    if (dao.getSession(sessionId)?.status == "CANCELED") return@withLock
-                                    val roomLeft = (totalWanted - insertedTotal).coerceAtLeast(0)
-                                    val fresh = batchDrafts.filter { d ->
-                                        val key = d.stem.trim().take(36)
-                                        key.isNotEmpty() && seenStemKeys.add(key)
-                                    }.take(roomLeft)
-
-                                    if (fresh.isNotEmpty()) {
-                                        val startOrder = questionDao.nextOrder(bankId)
-                                        val ts = System.currentTimeMillis()
-                                        val entities = fresh.mapIndexed { idx, d ->
-                                            Question(
-                                                bankId = bankId,
-                                                orderInBank = startOrder + idx,
-                                                chapter = d.knowledgeTags.firstOrNull() ?: categoryName,
-                                                type = d.type,
-                                                subtype = d.subtype,
-                                                stem = d.stem,
-                                                optionsJson = if (d.options.isEmpty()) null else JsonCodec.encodeOptions(d.options),
-                                                answer = d.answer,
-                                                analysis = d.analysis,
-                                                aiGenerated = true,
-                                                deepSolved = d.analysis.isNotBlank(),
-                                                createdAt = ts,
-                                                knowledgeNodeIdsJson = if (d.knowledgeNodeIds.isEmpty()) null else JsonCodec.encodeIdList(d.knowledgeNodeIds),
-                                                knowledgeTagsJson = JsonCodec.encodeStringList(d.knowledgeTags)
-                                            )
-                                        }
-                                        questionDao.insertAll(entities)
-                                        insertedTotal += entities.size
-                                        bankDao.getById(bankId)?.let { bEntity ->
-                                            bankDao.update(bEntity.copy(questionCount = insertedTotal, updatedAt = ts))
-                                        }
-                                    }
-                                    completedBatches++
-                                    val msg = "已完成 $completedBatches/$batches 批 · 已生成 $insertedTotal/$totalWanted 题"
-                                    updateProgress(msg, insertedTotal, completedBatches, batches)
-                                    runCatching { setForeground(foregroundInfo(msg, completedBatches, batches)) }
-                                }
-                            } catch (ce: CancellationException) {
-                                throw ce
-                            } catch (e: Exception) {
-                                mutex.withLock {
-                                    failedBatches++
-                                    if (firstError == null) firstError = e
-                                    val msg = "第 ${b + 1} 批异常（已生成 $insertedTotal/$totalWanted 题）"
-                                    updateProgress(msg, insertedTotal, completedBatches, batches)
-                                }
+                            questionDao.insertAll(entities)
+                            insertedTotal += entities.size
+                            bankDao.getById(bankId)?.let { bEntity ->
+                                bankDao.update(bEntity.copy(questionCount = insertedTotal, updatedAt = ts))
                             }
                         }
+                        completedBatches++
+                        val msg = "已完成 $completedBatches/$batches 批 · 已生成 $insertedTotal/$totalWanted 题"
+                        updateProgress(msg, insertedTotal, completedBatches, batches)
+                        runCatching { setForeground(foregroundInfo(msg, completedBatches, batches)) }
                     }
-                }.awaitAll()
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    mutex.withLock {
+                        failedBatches++
+                        if (firstError == null) firstError = e
+                        val msg = "第 ${b + 1} 批异常（已生成 $insertedTotal/$totalWanted 题）"
+                        updateProgress(msg, insertedTotal, completedBatches, batches)
+                    }
+                }
+            }
+
+            if (batchCounts.isNotEmpty()) {
+                // 多批先 solo 跑第 1 批预热前缀缓存，再并发剩余批次
+                runBatch(0, batchCounts.first())
+                if (batchCounts.size > 1) {
+                    val sem = Semaphore(min(MAX_CONCURRENCY, (batchCounts.size - 1).coerceAtLeast(1)))
+                    coroutineScope {
+                        batchCounts.drop(1).mapIndexed { idx, need ->
+                            async(Dispatchers.IO) {
+                                sem.withPermit {
+                                    runBatch(idx + 1, need)
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                }
             }
 
             // 若中途已被取消，保留已生成题目或清理空题库
@@ -491,7 +499,7 @@ class AiPracticeGenerateWorker(
         throw lastErr ?: IllegalStateException("AI 出题失败")
     }
 
-    private fun buildKbPracticePrompt(
+    internal fun buildKbPracticePrompt(
         nodes: List<KnowledgeNode>,
         count: Int,
         types: List<QuestionType>,
@@ -500,12 +508,8 @@ class AiPracticeGenerateWorker(
         practiceStylePrompt: String? = null
     ): String = buildString {
         append(formatPracticeStyleDirective(practiceStylePrompt))
-        appendLine("出题数量：精确 $count 道")
         appendLine("允许题型：${types.joinToString(", ") { it.name }}")
         appendLine("目标难度：${difficulty.label}（${difficulty.desc}）")
-        if (avoidStems.isNotEmpty()) {
-            appendLine("请避免与以下已出题干重复：${avoidStems.joinToString(" | ")}")
-        }
         appendLine()
         appendLine("请围绕以下知识库节点命制题目，并在每题的 knowledgeNodeIds 中填入对应的数字 ID：")
         nodes.forEach { n ->
@@ -514,9 +518,13 @@ class AiPracticeGenerateWorker(
             appendLine("内容：${n.contentMarkdown.take(500)}")
             appendLine()
         }
+        appendLine("出题数量：精确 $count 道")
+        if (avoidStems.isNotEmpty()) {
+            appendLine("请避免与以下已出题干重复：${avoidStems.joinToString(" | ")}")
+        }
     }
 
-    private fun buildDocPracticePrompt(
+    internal fun buildDocPracticePrompt(
         docChunk: String,
         count: Int,
         types: List<QuestionType>,
@@ -525,15 +533,16 @@ class AiPracticeGenerateWorker(
         practiceStylePrompt: String? = null
     ): String = buildString {
         append(formatPracticeStyleDirective(practiceStylePrompt))
-        appendLine("出题数量：精确 $count 道")
         appendLine("允许题型：${types.joinToString(", ") { it.name }}")
         appendLine("目标难度：${difficulty.label}（${difficulty.desc}）")
-        if (avoidStems.isNotEmpty()) {
-            appendLine("请避免与以下已出题干重复：${avoidStems.joinToString(" | ")}")
-        }
         appendLine()
         appendLine("请基于以下参考文档内容出题（knowledgeNodeIds 填 []，knowledgeTags 务必写明每题考查的核心知识点名称）：")
         appendLine(docChunk)
+        appendLine()
+        appendLine("出题数量：精确 $count 道")
+        if (avoidStems.isNotEmpty()) {
+            appendLine("请避免与以下已出题干重复：${avoidStems.joinToString(" | ")}")
+        }
     }
 
     private suspend fun selectProvider(): LlmProvider? {

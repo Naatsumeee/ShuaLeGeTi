@@ -16,6 +16,7 @@ import androidx.work.workDataOf
 import com.examhelper.shua.R
 import com.examhelper.shua.ShuaApp
 import com.examhelper.shua.data.db.Question
+import com.examhelper.shua.data.generate.AnswerGenerator
 import com.examhelper.shua.data.llm.AiUsageCategory
 import com.examhelper.shua.data.llm.AiUsageContext
 import com.examhelper.shua.data.llm.ChatMessage
@@ -75,6 +76,17 @@ class PdfAnalysisWorker(
         fun cancel(context: Context, source: String, bankId: Long) {
             WorkManager.getInstance(context).cancelUniqueWork(uniqueName(source, bankId))
         }
+
+        internal fun buildQuestionPrompt(question: Question): String = buildString {
+            appendLine("题型：${question.type.name}")
+            question.sharedStem?.takeIf { it.isNotBlank() }?.let { appendLine("共用题干：$it") }
+            question.stem.takeIf { it.isNotBlank() }?.let { appendLine("题干：$it") }
+            JsonCodec.decodeOptions(question.optionsJson)
+                .ifEmpty { JsonCodec.decodeOptions(question.sharedOptionsJson) }
+                .takeIf { it.isNotEmpty() }
+                ?.let { opts -> appendLine("选项：" + opts.joinToString("；") { "${it.key}.${it.text}" }) }
+            question.answer?.takeIf { it.isNotBlank() }?.let { appendLine("题库参考答案：$it") }
+        }
     }
 
     private val container by lazy { ShuaApp.instance.container }
@@ -108,65 +120,106 @@ class PdfAnalysisWorker(
         var done = 0
         var failed = 0
 
-        for (question in plan.targets) {
-            if (isStopped) return Result.failure()
-            val startedMessage = "${levelLabel(level)}：正在生成 ${done + 1}/${plan.targets.size}"
-            setProgress(
-                workDataOf(
-                    KEY_LEVEL to level.name,
-                    KEY_TOTAL to plan.targets.size,
-                    KEY_DONE to done,
-                    KEY_FAILED to failed,
-                    KEY_MESSAGE to startedMessage
-                )
+        if (level == AnalysisLevel.MINIMAL) {
+            val generator = AnswerGenerator(
+                client = container.llmClient,
+                systemPrompt = Prompts.ANSWER_MINIMAL,
+                reasoningEffort = ReasoningEffort.NONE,
+                usageTaskId = "pdf-minimal:${System.currentTimeMillis()}"
             )
-            runCatching { setForeground(foregroundInfo(startedMessage, done, plan.targets.size)) }
-            runCatching {
-                val result = container.llmClient.chatWithMessages(
-                    provider = provider,
-                    messages = listOf(
-                        ChatMessage(
-                            "system",
-                            if (level == AnalysisLevel.DEEP) Prompts.DEEP_SOLVE_DEFAULT
-                            else Prompts.MINIMAL_SOLVE_DEFAULT
-                        ),
-                        ChatMessage("user", buildPrompt(question))
-                    ),
-                    maxTokens = if (level == AnalysisLevel.DEEP) DEEP_MAX_TOKENS else MINIMAL_MAX_TOKENS,
-                    reasoningEffort = if (level == AnalysisLevel.DEEP) reasoning else ReasoningEffort.NONE,
-                    usageContext = AiUsageContext(
-                        if (level == AnalysisLevel.DEEP) AiUsageCategory.DEEP_SOLVE
-                        else AiUsageCategory.MINIMAL_SOLVE,
-                        "pdf-${level.name.lowercase()}:${question.id}:${System.currentTimeMillis()}"
+            for (batch in plan.targets.chunked(AnswerGenerator.BATCH_SIZE)) {
+                if (isStopped) return Result.failure()
+                val startedMessage = "${levelLabel(level)}：正在批量生成 ${done + 1}-${minOf(done + batch.size, plan.targets.size)}/${plan.targets.size}"
+                setProgress(
+                    workDataOf(
+                        KEY_LEVEL to level.name,
+                        KEY_TOTAL to plan.targets.size,
+                        KEY_DONE to done,
+                        KEY_FAILED to failed,
+                        KEY_MESSAGE to startedMessage
                     )
                 )
-                if (result.truncated) error("模型输出被长度限制截断")
-                val reply = parseReply(result.content)
-                val analysis = reply.analysis?.takeIf { it.isNotBlank() }
-                    ?: error("模型未返回解析")
-                if (level == AnalysisLevel.DEEP) {
-                    container.studyRepo.applyDeepSolve(question, analysis, reply.answer)
-                } else {
-                    container.studyRepo.applyMinimalSolve(question, analysis)
+                runCatching { setForeground(foregroundInfo(startedMessage, done, plan.targets.size)) }
+                try {
+                    val outcome = generator.askBatch(provider, batch)
+                    batch.forEachIndexed { idx, q ->
+                        val analysis = outcome.verdicts.getOrNull(idx)?.analysis?.takeIf { it.isNotBlank() }
+                        if (analysis != null) {
+                            container.studyRepo.applyMinimalSolve(q, analysis)
+                        } else {
+                            failed++
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    failed += batch.size
                 }
-            }.onFailure { error ->
-                if (error is CancellationException) throw error
-                failed++
-            }
-
-            done++
-            val message = "${levelLabel(level)}：$done/${plan.targets.size}，失败 $failed"
-            setProgress(
-                workDataOf(
-                    KEY_LEVEL to level.name,
-                    KEY_TOTAL to plan.targets.size,
-                    KEY_DONE to done,
-                    KEY_FAILED to failed,
-                    KEY_MESSAGE to message
+                done += batch.size
+                val message = "${levelLabel(level)}：$done/${plan.targets.size}，失败 $failed"
+                setProgress(
+                    workDataOf(
+                        KEY_LEVEL to level.name,
+                        KEY_TOTAL to plan.targets.size,
+                        KEY_DONE to done,
+                        KEY_FAILED to failed,
+                        KEY_MESSAGE to message
+                    )
                 )
-            )
-            runCatching {
-                setForeground(foregroundInfo(message, done, plan.targets.size))
+                runCatching { setForeground(foregroundInfo(message, done, plan.targets.size)) }
+            }
+        } else {
+            for (question in plan.targets) {
+                if (isStopped) return Result.failure()
+                val startedMessage = "${levelLabel(level)}：正在生成 ${done + 1}/${plan.targets.size}"
+                setProgress(
+                    workDataOf(
+                        KEY_LEVEL to level.name,
+                        KEY_TOTAL to plan.targets.size,
+                        KEY_DONE to done,
+                        KEY_FAILED to failed,
+                        KEY_MESSAGE to startedMessage
+                    )
+                )
+                runCatching { setForeground(foregroundInfo(startedMessage, done, plan.targets.size)) }
+                runCatching {
+                    val result = container.llmClient.chatWithMessages(
+                        provider = provider,
+                        messages = listOf(
+                            ChatMessage("system", Prompts.DEEP_SOLVE_DEFAULT),
+                            ChatMessage("user", buildQuestionPrompt(question))
+                        ),
+                        maxTokens = DEEP_MAX_TOKENS,
+                        reasoningEffort = reasoning,
+                        usageContext = AiUsageContext(
+                            AiUsageCategory.DEEP_SOLVE,
+                            "pdf-${level.name.lowercase()}:${question.id}:${System.currentTimeMillis()}"
+                        )
+                    )
+                    if (result.truncated) error("模型输出被长度限制截断")
+                    val reply = parseReply(result.content)
+                    val analysis = reply.analysis?.takeIf { it.isNotBlank() }
+                        ?: error("模型未返回解析")
+                    container.studyRepo.applyDeepSolve(question, analysis, reply.answer)
+                }.onFailure { error ->
+                    if (error is CancellationException) throw error
+                    failed++
+                }
+
+                done++
+                val message = "${levelLabel(level)}：$done/${plan.targets.size}，失败 $failed"
+                setProgress(
+                    workDataOf(
+                        KEY_LEVEL to level.name,
+                        KEY_TOTAL to plan.targets.size,
+                        KEY_DONE to done,
+                        KEY_FAILED to failed,
+                        KEY_MESSAGE to message
+                    )
+                )
+                runCatching {
+                    setForeground(foregroundInfo(message, done, plan.targets.size))
+                }
             }
         }
 
@@ -184,15 +237,7 @@ class PdfAnalysisWorker(
         return Result.success()
     }
 
-    private fun buildPrompt(question: Question): String = buildString {
-        appendLine("题型：${question.type.name}")
-        question.stem.takeIf { it.isNotBlank() }?.let { appendLine("题干：$it") }
-        JsonCodec.decodeOptions(question.optionsJson)
-            .ifEmpty { JsonCodec.decodeOptions(question.sharedOptionsJson) }
-            .takeIf { it.isNotEmpty() }
-            ?.let { opts -> appendLine("选项：" + opts.joinToString("；") { "${it.key}.${it.text}" }) }
-        question.answer?.takeIf { it.isNotBlank() }?.let { appendLine("题库参考答案：$it") }
-    }
+    internal fun buildPrompt(question: Question): String = buildQuestionPrompt(question)
 
     private fun parseReply(raw: String): AnalysisReply {
         val text = raw.trim()

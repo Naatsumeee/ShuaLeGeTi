@@ -61,6 +61,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -243,20 +244,40 @@ fun ImportScreen(
                     // DocumentIngestor 再做扩展名 + MIME + 文件头校验并给出可行动错误。
                     filePicker.launch(arrayOf("*/*"))
                 }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    SecondaryAction("拍照 / 多图扫描", Modifier.weight(1.25f)) {
-                        runCatching {
-                            if (android.os.Build.VERSION.SDK_INT >= 33) {
-                                notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                val stackActions = isCompactWidth() || LocalDensity.current.fontScale >= 1.25f
+                if (stackActions) {
+                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SecondaryAction("拍照 / 多图扫描", Modifier.fillMaxWidth()) {
+                            runCatching {
+                                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                                    notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                }
                             }
+                            vm.openCameraCapture()
                         }
-                        vm.openCameraCapture()
+                        SecondaryAction("导入 .json / .qbk", Modifier.fillMaxWidth()) {
+                            // 各家文件管理器给 .json/.qbk 报的 MIME 不统一，放开类型避免文件变灰选不中
+                            jsonPicker.launch(
+                                arrayOf("application/json", "text/plain", "application/octet-stream", "application/zip", "*/*")
+                            )
+                        }
                     }
-                    SecondaryAction("导入 .json / .qbk", Modifier.weight(1f)) {
-                        // 各家文件管理器给 .json/.qbk 报的 MIME 不统一，放开类型避免文件变灰选不中
-                        jsonPicker.launch(
-                            arrayOf("application/json", "text/plain", "application/octet-stream", "application/zip", "*/*")
-                        )
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SecondaryAction("拍照 / 多图扫描", Modifier.weight(1f)) {
+                            runCatching {
+                                if (android.os.Build.VERSION.SDK_INT >= 33) {
+                                    notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }
+                            vm.openCameraCapture()
+                        }
+                        SecondaryAction("导入 .json / .qbk", Modifier.weight(1f)) {
+                            // 各家文件管理器给 .json/.qbk 报的 MIME 不统一，放开类型避免文件变灰选不中
+                            jsonPicker.launch(
+                                arrayOf("application/json", "text/plain", "application/octet-stream", "application/zip", "*/*")
+                            )
+                        }
                     }
                 }
                 if (state.isInsertMode) {
@@ -1149,9 +1170,18 @@ private fun SecondaryAction(
         enabled = enabled,
         modifier = modifier.heightIn(min = 48.dp),
         shape = RoundedCornerShape(15.dp),
+        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, shuaColors.creamLine),
         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
-    ) { Text(text, style = MaterialTheme.typography.labelLarge, maxLines = 1) }
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelLarge,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
 }
 
 private fun formatCacheTime(timestamp: Long): String =

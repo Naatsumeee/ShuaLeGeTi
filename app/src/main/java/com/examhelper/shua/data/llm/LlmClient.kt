@@ -197,7 +197,11 @@ data class ChatCompletionResponse(
     data class ApiError(val message: String? = null, val type: String? = null)
 }
 
-class LlmException(message: String, cause: Throwable? = null) : Exception(message, cause)
+class LlmException(
+    message: String,
+    cause: Throwable? = null,
+    val httpCode: Int? = null
+) : Exception(message, cause)
 
 /**
  * OpenAI 兼容 /chat/completions 客户端。
@@ -283,13 +287,16 @@ class LlmClient(
                 }
                 if (tempRetry.isSuccess) return@recoverCatching tempRetry.getOrThrow()
             }
+            // 仅当错误属于参数不支持 / 400 / 422 客户端参数拒绝时才降级可选字段；
+            // 429 / 5xx / 超时 / 空响应体绝不剥离 reasoning_effort=NONE，避免静默切回 high 思考烧预算。
+            if (!shouldFallbackOptionalParams(first)) throw first
             // 两级降级，顺序不能反：
             // 先去掉 reasoning_effort —— 不认这个字段的端点（Ollama、部分中转）
             // 会直接 400。它是最"新"的参数，也最可能不被支持。
             runCatching {
                 chatOnce(provider, messages, jsonMode, activeTemp, maxTokens, null, bypassAutoTemp)
             }.recoverCatching {
-                if (it is LlmException) {
+                if (it is LlmException && shouldFallbackOptionalParams(it)) {
                     chatOnce(provider, messages, false, activeTemp, null, null, bypassAutoTemp)
                 } else throw it
             }.getOrThrow()
@@ -375,6 +382,7 @@ class LlmClient(
                 if (tempRetry.isSuccess) return@recoverCatching tempRetry.getOrThrow()
                 if (emitted) throw first
             }
+            if (!shouldFallbackOptionalParams(first)) throw first
             // 第一级：只去掉 reasoning_effort（新参数，最可能不被支持）
             val second = runCatching {
                 streamOnce(
@@ -383,8 +391,11 @@ class LlmClient(
                 )
             }
             if (second.isSuccess) return@recoverCatching second.getOrThrow()
+            val secondErr = second.exceptionOrNull()
             // 第二级：连 response_format / max_tokens / stream_options 一起去掉
-            if (emitted) throw first
+            if (emitted || secondErr !is LlmException || !shouldFallbackOptionalParams(secondErr)) {
+                throw (secondErr ?: first)
+            }
             streamOnce(
                 provider, messages, false, activeTemp, null, null,
                 onReasoning, trackDelta, includeStreamOptions = false, bypassAutoTemperature = bypassAutoTemp
@@ -434,7 +445,10 @@ class LlmClient(
 
         return executeCancellable(request) { resp ->
             if (!resp.isSuccessful) {
-                throw LlmException("HTTP ${resp.code}: ${resp.body?.string().orEmpty().take(300)}")
+                throw LlmException(
+                    "HTTP ${resp.code}: ${resp.body?.string().orEmpty().take(300)}",
+                    httpCode = resp.code
+                )
             }
             val source = resp.body?.source() ?: throw LlmException("响应为空")
             // SSE 可以在 data 帧前带空行、心跳注释或 event 字段。不能只看
@@ -544,7 +558,7 @@ class LlmClient(
         return executeCancellable(request) { resp ->
             val text = resp.body?.string().orEmpty()
             if (!resp.isSuccessful) {
-                throw LlmException("HTTP ${resp.code}: ${text.take(300)}")
+                throw LlmException("HTTP ${resp.code}: ${text.take(300)}", httpCode = resp.code)
             }
             val parsed = runCatching { json.decodeFromString<ChatCompletionResponse>(text) }
                 .getOrElse { throw LlmException("响应解析失败: ${text.take(200)}", it) }
@@ -616,6 +630,21 @@ class LlmClient(
 
         internal fun resolveEffectiveTemperature(model: String, requestedTemperature: Double?): Double? =
             if (requiresFixedOrOmittedTemperature(model)) null else requestedTemperature
+
+        internal fun shouldFallbackOptionalParams(err: LlmException): Boolean {
+            if (err.httpCode == 400 || err.httpCode == 422) return true
+            if (err.httpCode != null) return false
+            val msg = err.message?.lowercase().orEmpty()
+            return listOf(
+                "unsupported",
+                "unknown parameter",
+                "unrecognized",
+                "invalid_request",
+                "reasoning_effort",
+                "response_format",
+                "stream_options"
+            ).any { msg.contains(it) }
+        }
 
         internal fun suggestedRetryTemperature(errorMessage: String?): Pair<Boolean, Double?> {
             val msg = errorMessage?.lowercase() ?: return false to null
