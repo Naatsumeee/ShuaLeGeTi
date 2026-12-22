@@ -76,6 +76,20 @@ object AppStorage {
     fun importRawFile(context: Context, jobId: String): File =
         File(importDir(context), "raw_$jobId.txt")
 
+    /** 导入任务 OCR 增量追加临时文件（避免每页重写全量 raw，完成后原子改名为 raw_*.txt） */
+    fun importRawPartFile(context: Context, jobId: String): File =
+        File(importDir(context), "raw_$jobId.part")
+
+    /** 导入任务可恢复元数据侧车 JSON（记录 sourceUri/暂存源/页段/参数，不升 Room 版本） */
+    fun importMetaFile(context: Context, jobId: String): File =
+        File(importDir(context), "meta_$jobId.json")
+
+    /** 批量/大 PDF 队列暂存源文件（防止进程回收后 SAF 读权限失效） */
+    fun importStagedSourceFile(context: Context, jobId: String, ext: String = "bin"): File {
+        val safeExt = ext.lowercase().filter { it.isLetterOrDigit() }.ifBlank { "bin" }.take(8)
+        return File(importDir(context), "src_${jobId}.$safeExt")
+    }
+
     /** 知识库建库或 AI 临时出题的文档提取文本缓存 */
     fun knowledgeSourceFile(context: Context, key: String): File =
         File(importDir(context), "kb_src_$key.txt")
@@ -159,10 +173,17 @@ object AppStorage {
     /** 删除导入任务的全部中间产物（任务结束或被用户丢弃时调用） */
     fun deleteImportArtifacts(context: Context, jobId: String) {
         runCatching { importRawFile(context, jobId).delete() }
+        runCatching { importRawPartFile(context, jobId).delete() }
         runCatching { importOcrProgressFile(context, jobId).delete() }
+        runCatching { importMetaFile(context, jobId).delete() }
         runCatching { importParsedFile(context, jobId).delete() }
         runCatching { importImageBatchDir(context, jobId).deleteRecursively() }
         runCatching { importQuestionImagesDir(context, jobId).deleteRecursively() }
+        runCatching {
+            importDir(context).listFiles()?.forEach { f ->
+                if (f.isFile && f.name.startsWith("src_${jobId}.")) f.delete()
+            }
+        }
     }
 
     // ---------- 内部 ----------

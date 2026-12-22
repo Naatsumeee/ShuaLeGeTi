@@ -145,6 +145,22 @@ fun ImportScreen(
         }
     }
 
+    val batchFilePicker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val items = uris.map { uri ->
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(
+                        uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
+                uri to queryName(context, uri)
+            }
+            vm.filesPicked(items)
+        }
+    }
+
     val multiImagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
@@ -233,7 +249,7 @@ fun ImportScreen(
                         shape = RoundedCornerShape(14.dp)
                     )
                 }
-                PrimaryAction("选择文件 · PDF / docx / Markdown / 图片", extra.terracotta) {
+                PrimaryAction("选择文件 · PDF / docx / doc / pptx / md / 图片", extra.terracotta) {
                     runCatching {
                         if (android.os.Build.VERSION.SDK_INT >= 33) {
                             notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
@@ -243,6 +259,14 @@ fun ImportScreen(
                     // MIME 白名单过滤会把文件直接置灰；这里打开全部文件，由
                     // DocumentIngestor 再做扩展名 + MIME + 文件头校验并给出可行动错误。
                     filePicker.launch(arrayOf("*/*"))
+                }
+                SecondaryAction("选择多个文件批量导入", Modifier.fillMaxWidth()) {
+                    runCatching {
+                        if (android.os.Build.VERSION.SDK_INT >= 33) {
+                            notifPermission.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                    batchFilePicker.launch(arrayOf("*/*"))
                 }
                 val stackActions = isCompactWidth() || LocalDensity.current.fontScale >= 1.25f
                 if (stackActions) {
@@ -554,9 +578,46 @@ fun ImportScreen(
                 // Markdown / 纯文本本来就有文字，不需要 OCR —— 这种情况下把引擎选择整块隐藏，
                 // 否则用户会以为还要等一次「识别」，白担心一遍进度。
                 val lower = state.sourceName.lowercase()
-                val plainTextSource = state.pendingRawText != null ||
+                val queueAllNonOcr = state.pendingQueue.isNotEmpty() && state.pendingQueue.all {
+                    val n = it.displayName.lowercase()
+                    n.endsWith(".md") || n.endsWith(".markdown") || n.endsWith(".txt") ||
+                        n.endsWith(".text") || n.endsWith(".docx") || n.endsWith(".doc") || n.endsWith(".pptx")
+                }
+                val plainTextSource = state.pendingRawText != null || queueAllNonOcr ||
                     lower.endsWith(".md") || lower.endsWith(".markdown") ||
-                    lower.endsWith(".txt") || lower.endsWith(".text")
+                    lower.endsWith(".txt") || lower.endsWith(".text") ||
+                    lower.endsWith(".docx") || lower.endsWith(".doc") || lower.endsWith(".pptx")
+                if (state.pendingQueue.isNotEmpty()) {
+                    PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                "待串行导入队列（${state.pendingQueue.size} 项）",
+                                style = serifTitle(14.sp, FontWeight.Medium),
+                                color = extra.terracottaDeep
+                            )
+                            state.pendingQueue.forEach { item ->
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        item.displayName,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = { vm.removeQueueItem(item.id) },
+                                        modifier = Modifier.size(28.dp)
+                                    ) {
+                                        Icon(Icons.Filled.Close, contentDescription = "移除", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 if (!plainTextSource) {
                     PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(18.dp)) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -933,6 +994,44 @@ fun ImportScreen(
                 state.error?.let { Text(it, color = extra.sage, style = MaterialTheme.typography.bodySmall) }
             }
         }
+    }
+
+    state.largePdfPrompt?.let { prompt ->
+        val sliceSummary = prompt.slices.joinToString("、") { "${it.first}-${it.last}页" }
+        AlertDialog(
+            onDismissRequest = { vm.resolveLargePdf("cancel") },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("检测到超大型扫描 PDF", style = serifTitle(17.sp, FontWeight.Medium)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "「${prompt.displayName}」共 ${prompt.totalPages} 页且疑似纯图片扫描件。",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        "建议整本继续（现已支持增量断点续传，且可完整保留文末答案表）；如需拆分，将按顺序切为 ${prompt.slices.size} 块导入同一题库：$sliceSummary（可能影响跨页答案表匹配）。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { vm.resolveLargePdf("whole") },
+                    colors = ButtonDefaults.buttonColors(containerColor = extra.terracotta)
+                ) { Text("整本继续（推荐）") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(onClick = { vm.resolveLargePdf("cancel") }) {
+                        Text("取消")
+                    }
+                    TextButton(onClick = { vm.resolveLargePdf("split") }) {
+                        Text("拆分按序导入")
+                    }
+                }
+            }
+        )
     }
 
     state.editingQuadPageId?.let { editId ->
