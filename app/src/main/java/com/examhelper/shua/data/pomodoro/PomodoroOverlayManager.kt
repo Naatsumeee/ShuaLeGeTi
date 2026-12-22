@@ -142,6 +142,11 @@ class PomodoroOverlayManager(
             interpolator = easeIn
             addUpdateListener { anim ->
                 val f = anim.animatedValue as Float
+                if (f >= 0.95f) {
+                    orb.alpha = 0f
+                    orb.visibility = View.INVISIBLE
+                    return@addUpdateListener
+                }
                 lp.x = (startX + (targetX - startX) * f).toInt()
                 lp.y = (startY + (targetY - startY) * f).toInt()
                 orb.scaleX = 1f - 0.68f * f
@@ -151,7 +156,11 @@ class PomodoroOverlayManager(
             }
             addListener(object : AnimatorListenerAdapter() {
                 override fun onAnimationEnd(animation: Animator) {
-                    if (isDockedHidden) removeOrb()
+                    orb.alpha = 0f
+                    orb.visibility = View.INVISIBLE
+                    orb.post {
+                        if (isDockedHidden) removeOrb()
+                    }
                 }
             })
             start()
@@ -282,6 +291,7 @@ class PomodoroOverlayManager(
 
     @SuppressLint("ClickableViewAccessibility")
     private fun showOrUpdateOrb(state: PomodoroState) {
+        if (isDockedHidden) return
         val existing = orbView
         if (existing != null) {
             existing.update(state)
@@ -399,30 +409,42 @@ class PomodoroOverlayManager(
         panelAnimatingOut = true
         panelConfirmStop = false
         val (dx, dy) = orbCenterOffsetFromScreenCenter()
-        backdrop.animate().alpha(0f).setDuration(170L).start()
-        card.animate()
-            .translationX(dx)
-            .translationY(dy)
-            .scaleX(0.28f)
-            .scaleY(0.28f)
-            .alpha(0f)
-            .setDuration(185L)
-            .setInterpolator(easeIn)
-            .withEndAction {
-                panelAnimatingOut = false
-                panelVisible = false
-                removePanelImmediate()
-                Haptics.settle()
-                val s = controller.state.value
-                if (s.phase.isActive) {
-                    if (s.dockedInStudy && controller.foregroundTracker.isForeground.value) {
-                        isDockedHidden = true
-                    } else {
-                        showOrUpdateOrb(s)
+        ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 185L
+            interpolator = easeIn
+            addUpdateListener { anim ->
+                val f = anim.animatedValue as Float
+                val inv = 1f - f
+                backdrop.setBackgroundColor(Color.argb((88f * inv).toInt().coerceIn(0, 88), 0, 0, 0))
+                card.translationX = dx * f
+                card.translationY = dy * f
+                val s = 1f - 0.72f * f
+                card.scaleX = s
+                card.scaleY = s
+                card.alpha = inv
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    backdrop.visibility = View.INVISIBLE
+                    card.visibility = View.INVISIBLE
+                    backdrop.post {
+                        panelAnimatingOut = false
+                        panelVisible = false
+                        removePanelImmediate()
+                        Haptics.settle()
+                        val s = controller.state.value
+                        if (s.phase.isActive) {
+                            if (s.dockedInStudy && controller.foregroundTracker.isForeground.value) {
+                                isDockedHidden = true
+                            } else {
+                                showOrUpdateOrb(s)
+                            }
+                        }
                     }
                 }
-            }
-            .start()
+            })
+            start()
+        }
     }
 
     private fun showOrUpdatePanel(state: PomodoroState, animateIn: Boolean) {

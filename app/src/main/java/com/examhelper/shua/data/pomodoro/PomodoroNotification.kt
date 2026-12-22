@@ -79,6 +79,51 @@ object PomodoroNotification {
             else -> "准备开始专注"
         }
 
+        // API 36+（Android 16/17）：直接使用平台 Notification.Builder 请求实况通知 Promotion，
+        // 运行中仅配置 chronometer 倒计时（不传 setShortCriticalText），让收起态超级岛/胶囊直接显示实时跳动倒计时。
+        if (Build.VERSION.SDK_INT >= 36) {
+            val nativeBuilder = Notification.Builder(context, CHANNEL_TIMER)
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setContentIntent(openPending)
+                .setOngoing(state.phase.isActive)
+                .setOnlyAlertOnce(true)
+                .setCategory(Notification.CATEGORY_PROGRESS)
+                .setColor(state.accentColorArgb)
+
+            if (state.phase.isActive) {
+                nativeBuilder.addExtras(Bundle().apply {
+                    putBoolean("android.requestPromotedOngoing", true)
+                })
+                runCatching {
+                    Notification.Builder::class.java
+                        .getMethod("setRequestPromotedOngoing", Boolean::class.javaPrimitiveType)
+                        .invoke(nativeBuilder, true)
+                }
+            }
+
+            if (state.phase.isRunning && state.endEpochMs > 0L) {
+                nativeBuilder
+                    .setWhen(state.endEpochMs)
+                    .setShowWhen(true)
+                    .setUsesChronometer(true)
+                    .setChronometerCountDown(true)
+            } else {
+                nativeBuilder
+                    .setShowWhen(false)
+                    .setUsesChronometer(false)
+                if (state.phase.isPaused) {
+                    runCatching {
+                        Notification.Builder::class.java
+                            .getMethod("setShortCriticalText", String::class.java)
+                            .invoke(nativeBuilder, PomodoroEngine.formatCountdown(state.remainingMs))
+                    }
+                }
+            }
+            return nativeBuilder.build()
+        }
+
         val builder = NotificationCompat.Builder(context, CHANNEL_TIMER)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title)
@@ -99,39 +144,21 @@ object PomodoroNotification {
                 .setChronometerCountDown(true)
 
             // 旧版安卓与部分定制 ROM（如 MIUI）对标准 chronometer 展示不全，补充原生 RemoteViews 倒计时
-            if (Build.VERSION.SDK_INT < 36) {
-                val base = SystemClock.elapsedRealtime() + state.remainingMs.coerceAtLeast(0L)
-                val rv = RemoteViews(context.packageName, R.layout.notification_pomodoro).apply {
-                    setTextViewText(R.id.pomodoro_notif_title, title)
-                    setTextViewText(R.id.pomodoro_notif_sub, text)
-                    setChronometerCountDown(R.id.pomodoro_notif_chrono, true)
-                    setChronometer(R.id.pomodoro_notif_chrono, base, "%s", true)
-                    setTextColor(R.id.pomodoro_notif_chrono, state.accentColorArgb)
-                }
-                builder
-                    .setStyle(NotificationCompat.DecoratedCustomViewStyle())
-                    .setCustomContentView(rv)
+            val base = SystemClock.elapsedRealtime() + state.remainingMs.coerceAtLeast(0L)
+            val rv = RemoteViews(context.packageName, R.layout.notification_pomodoro).apply {
+                setTextViewText(R.id.pomodoro_notif_title, title)
+                setTextViewText(R.id.pomodoro_notif_sub, text)
+                setChronometerCountDown(R.id.pomodoro_notif_chrono, true)
+                setChronometer(R.id.pomodoro_notif_chrono, base, "%s", true)
+                setTextColor(R.id.pomodoro_notif_chrono, state.accentColorArgb)
             }
+            builder
+                .setStyle(NotificationCompat.DecoratedCustomViewStyle())
+                .setCustomContentView(rv)
         } else {
             builder
                 .setShowWhen(false)
                 .setUsesChronometer(false)
-        }
-
-        if (Build.VERSION.SDK_INT >= 36 && state.phase.isActive) {
-            val extras = Bundle().apply {
-                putBoolean("android.requestPromotedOngoing", true)
-            }
-            builder.addExtras(extras)
-            // 安全反射调用 Android 16/17 setShortCriticalText（compileSdk 35 下零报错）
-            runCatching {
-                val shortLabel = if (state.phase.isFocus) "专注" else "休息"
-                val m = NotificationCompat.Builder::class.java.getMethod(
-                    "setShortCriticalText",
-                    CharSequence::class.java
-                )
-                m.invoke(builder, shortLabel)
-            }
         }
 
         return builder.build()

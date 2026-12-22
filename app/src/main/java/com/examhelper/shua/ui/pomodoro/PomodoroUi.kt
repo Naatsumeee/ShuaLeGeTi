@@ -268,28 +268,30 @@ fun PomodoroDialog(controller: PomodoroController) {
                         )
                     }
 
-                    // 权限引导区
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
-                            .padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        PermissionRow("通知权限", hasNotif, "状态栏倒计时与结束提醒") {
-                            if (Build.VERSION.SDK_INT >= 33) {
-                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                PomodoroPermissionHelper.openNotificationSettings(context)
+                    // 权限引导区：仅未启动时显示，做题页/运行中打开专注菜单不再展示
+                    if (state.phase == PomodoroPhase.IDLE) {
+                        Column(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            PermissionRow("通知权限", hasNotif, "状态栏倒计时与结束提醒") {
+                                if (Build.VERSION.SDK_INT >= 33) {
+                                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    PomodoroPermissionHelper.openNotificationSettings(context)
+                                }
                             }
-                        }
-                        PermissionRow("悬浮窗权限", hasOverlay, "全局圆形倒计时浮球") {
-                            PomodoroPermissionHelper.openOverlaySettings(context)
-                        }
-                        if (state.enhancedMode) {
-                            PermissionRow("使用情况访问", hasUsage, "增强模式精准防切出（可选）") {
-                                PomodoroPermissionHelper.openUsageStatsSettings(context)
+                            PermissionRow("悬浮窗权限", hasOverlay, "全局圆形倒计时浮球") {
+                                PomodoroPermissionHelper.openOverlaySettings(context)
+                            }
+                            if (state.enhancedMode) {
+                                PermissionRow("使用情况访问", hasUsage, "增强模式精准防切出（可选）") {
+                                    PomodoroPermissionHelper.openUsageStatsSettings(context)
+                                }
                             }
                         }
                     }
