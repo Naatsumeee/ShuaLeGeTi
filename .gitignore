@@ -36,6 +36,8 @@ keystore.properties
 # 它给下一位接手的人看，不属于项目本身的公共记忆 —— 公共部分写在 AGENTS.md（已入库）。
 # 不入库的理由：内容会随每次交接过期，留在历史里只会误导后来的人去读一份旧状态。
 MEMORY.md
+# 本地 Agent 工作流 Skill（仅限本机交接使用，不入库）
+.agents/
 
 # ---------- Gradle / Kotlin / Android 构建缓存 ----------
 .gradle/

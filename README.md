@@ -4,7 +4,7 @@
 >
 > 先看 **[快速上手.md](快速上手.md)** —— 从申请 DeepSeek API Key、导入题库，到刷题、错题重刷、换机迁移，一份文档走完全流程，含截图级的界面路径说明与常见问题。
 >
-> 只想下载安装：直接去 [Releases](https://github.com/Naatsumeee/ShuaLeGeTi/releases) 拿 `Shualegeti-arm64-v8a-1.7.1.apk`。
+> 只想下载安装：直接去 [Releases](https://github.com/Naatsumeee/ShuaLeGeTi/releases) 拿 `Shualegeti-arm64-v8a-1.8.0.apk`。
 
 [![Release](https://img.shields.io/github/v/release/Naatsumeee/ShuaLeGeTi)](https://github.com/Naatsumeee/ShuaLeGeTi/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-brightgreen.svg)](LICENSE)
@@ -28,7 +28,7 @@
 ## ✨ 功能特性
 
 ### 题库导入
-- **多源导入**：docx / 文字型 PDF / 扫描型 PDF / 拍照 / 粘贴文本 / **Markdown 题库** / 标准题库 `.json` 与图文题库包 **`.qbk`**
+- **多源导入**：docx / **doc** / **pptx** / 文字型 PDF / 扫描型 PDF / 拍照 / 粘贴文本 / **Markdown 题库** / 标准题库 `.json` 与图文题库包 **`.qbk`**；支持**多文件批量串行队列导入**与 **>120 页纯图扫描 PDF 自动切分**（<200 页对半切分，≥200 页每份 ≤80 页）
 - **带图片题目全链路**：导入页可选「同时提取配图」（Word 原图抽取 / PDF 版面裁切与图注合并），题干支持多图点击放大与双指缩放画廊，编辑题目支持跨题移动/复用图片
 - **让 AI 帮你整理题库**：复制内置格式化提示词给任意 AI，让它直接产出可一键导入的 `.json` 或 `.qbk`（含自动抽图与打包指引）
 - **双 OCR 引擎**（均完全离线）：ML Kit 中文（轻量快速）+ RapidOCR **PP-OCRv5**（高精度，符号与密集小字更准），导入时可任选；RapidOCR 支持 1/2/3/4 路实验并发并带崩溃自动降级
@@ -56,7 +56,10 @@
 - **斩题**：剪刀一挥，已掌握的题默认不再出现；斩题墙可随时恢复
 - **错题本**：按题库分组，**全部 / 错题 / 已掌握 / 重点** 分组管理；每题右上角菜单可收藏、斩题、标记重点、从错题本删除；标记为重点的题能单独拿出来复刷
 - **题库组与拆分**：支持把多本相关题库归入「题库组」统一刷题，也可在首页「编辑题库组」中随时拆分移出子题库
-- **统计**：顶部常驻今日/累计刷题数与刷题时长（分钟），分库统计、每题用时、8/16/32 周热力图（长按磁吸连续预览）及每日数据与「查看当日错题」一键重刷
+- **番茄钟专注模式（v1.8.0 新增）**：首页顶栏一键启动（默认 25+5 分钟），提供全局圆形倒计时悬浮球（外圈加深进度环、拖动吸边、位置记忆）、进入刷题页自动收进进度条下方 20dp 倒计时条、原生通知栏与 Android 16/17 实况通知/超级岛倒计时、「增强模式」防切出拉回与今日/累计统计迁移
+- **外观与主题自定义工作台（v1.8.0 新增）**：内置 8 套日/夜双色预设（新增「樱雪透粉」「奶芙布丁」），二级「外观与主题」页面支持 Hex 配色、材质、圆角描边、自定义 `.ttf`/`.otf` 字体、背景壁纸、Token JSON 源码编辑、`.shuatheme` 导出导入与 `.shua` 迁移
+- **KaTeX 原生公式字体与连对奖励（v1.8.0 新增）**：内置 6 款 KaTeX 核心字体并升级 8 类矢量重音渲染；连对 3/5/5n 题在解析展示时触发双侧物理粒子彩花与「手感火热」火花（连对 10+ 支持 1 次容错护盾），并补齐页面过渡克制短震动
+- **统计**：顶部常驻今日/累计刷题数与刷题时长（分钟），分库统计、每题用时、8/16/32 周热力图（长按磁吸连续预览）及每日数据与「查看当日错题」一键重刷（已归档题库/组自动从错题本与统计页隐藏）
 - **全库搜索**：跨题库搜题干 / 选项 / 解析
 - **章节划分编辑器**：按原文页码或题号范围批量分章，逐题编辑题干/选项/答案/解析/题型
 
@@ -85,7 +88,7 @@
 - 题库 / 进度 / 错题 / 收藏 / 知识库全部存本地 Room 数据库；OCR 全程离线；API Key 仅存本机
 - 学习数据支持 `.shua` 一键导出与导入全量恢复：整合题库、配图、题库组、知识库与图谱、笔记、问 AI 历史、学习记录与刷题时长，`manifest.json` 带应用/数据库版本、时间戳和题库 SHA256 校验
 - 标准题库 `.json` / `.qbk` 导出（无配图导 `.json`，含配图自动打包 `.qbk`，可勾选是否包含 AI 生成内容），导出→导入完整往返不丢字段
-- 数据库平滑迁移（**v1 → v23**），升级不丢数据；章节名的历史脏数据在升级时**就地清洗**，不用重导题库
+- 数据库平滑迁移（**v1 → v25**），升级不丢数据；章节名的历史脏数据在升级时**就地清洗**，不用重导题库
 - 首页题库菜单支持「继续添加题目」，新导入内容按顺序追加到已有题库
 - 每次启动静默检查 Gitee/jsDelivr/GitHub 多源静态更新清单；有新版本时才提示简要更新内容，可前往更新、备用下载或暂不更新
 
@@ -97,7 +100,7 @@
 |---|---|---|
 | `Shualegeti-arm64-v8a-<版本>.apk` | arm64-v8a | 绝大多数主流手机（**当前只发这一种**） |
 
-- 命名规则：`Shualegeti-<架构>-<版本号>.apk`，例如 `Shualegeti-arm64-v8a-1.7.1.apk`
+- 命名规则：`Shualegeti-<架构>-<版本号>.apk`，例如 `Shualegeti-arm64-v8a-1.8.0.apk`
 - 系统：Android 8.0（API 26）及以上；原生库全部按 **16KB 页对齐**构建，兼容新设备
 - AI 功能需在「设置」配置任意 OpenAI 兼容模型；不配置也可正常离线刷题
 - 从 **v1.1.0 起使用正式签名**。此前所有版本都是调试签名，两者证书不同，
@@ -125,7 +128,7 @@ Kotlin · Jetpack Compose (Material 3) · Room · DataStore · WorkManager · Ok
 ```
 app/src/main/java/com/examhelper/shua/
 ├── data/
-│   ├── db/          # Room：实体、DAO、迁移（v1→v22）
+│   ├── db/          # Room：实体、DAO、迁移（v1→v25）
 │   ├── knowledge/   # 知识库并发提炼、风格多选、力导向图谱引擎、AI 定制出题 Worker
 │   ├── pdf/         # A4 PDF 排版引擎（字形兜底、Markdown 表格、行内/行间 LaTeX）
 │   ├── ocr/         # 双 OCR 引擎 + 版面分析 + 双栏阅读顺序重排
@@ -155,7 +158,7 @@ AGENTS.md           # 项目完整记忆（供任何模型/Agent 接手开发）
 git clone https://github.com/Naatsumeee/ShuaLeGeTi.git
 cd ShuaLeGeTi
 ./gradlew assembleDebug          # 需 JDK 17 与 Android SDK（compileSdk 35）
-./gradlew testDebugUnitTest      # 单元测试（503 项）
+./gradlew testDebugUnitTest      # 单元测试（543 项）
 ./gradlew assembleRelease        # 出正式包 → Shualegeti-arm64-v8a-<版本>.apk
 ```
 
