@@ -14,13 +14,15 @@ import kotlin.math.abs
 class Round3PomodoroAndSfxTest {
 
     @Test
-    fun `synthesizer generates 30 valid non-silent WAVs and exports preview directory`() {
+    fun `synthesizer generates 25 valid non-silent WAVs for 5 packs and exports preview directory`() {
         val rootDir = File(System.getProperty("user.dir") ?: ".").let { cwd ->
             if (cwd.name == "app") cwd.parentFile ?: cwd else cwd
         }
         val previewBase = File(rootDir, "output/sfx-preview")
+        File(previewBase, "crisp_marimba").deleteRecursively()
         var generatedCount = 0
 
+        assertEquals(5, SoundPack.entries.size)
         for (pack in SoundPack.entries) {
             val packDir = File(previewBase, pack.id)
             packDir.mkdirs()
@@ -41,15 +43,16 @@ class Round3PomodoroAndSfxTest {
                 generatedCount++
             }
         }
-        assertEquals(30, generatedCount)
+        assertEquals(25, generatedCount)
     }
 
     @Test
-    fun `sound pack lookup falls back safely`() {
+    fun `sound pack lookup falls back safely after crisp_marimba removal`() {
         assertEquals(SoundPack.GROOVE_SYNTH, SoundPack.fromId("groove_synth"))
         assertEquals(SoundPack.WIND_CHIME, SoundPack.fromId("wind_chime"))
-        assertEquals(SoundPack.CRISP_MARIMBA, SoundPack.fromId("unknown_id"))
-        assertEquals(SoundPack.CRISP_MARIMBA, SoundPack.fromId(null))
+        assertEquals(SoundPack.SHORT_BELL, SoundPack.fromId("crisp_marimba"))
+        assertEquals(SoundPack.SHORT_BELL, SoundPack.fromId("unknown_id"))
+        assertEquals(SoundPack.SHORT_BELL, SoundPack.fromId(null))
     }
 
     @Test

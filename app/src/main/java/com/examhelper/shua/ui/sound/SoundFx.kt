@@ -23,7 +23,7 @@ object SoundFx {
     @Volatile private var pool: SoundPool? = null
     @Volatile private var enabled: Boolean = true
     @Volatile private var volume: Float = 0.75f
-    @Volatile private var studyPack: SoundPack = SoundPack.CRISP_MARIMBA
+    @Volatile private var studyPack: SoundPack = SoundPack.SHORT_BELL
     @Volatile private var pomodoroPack: SoundPack = SoundPack.GROOVE_SYNTH
 
     private val sampleIds = ConcurrentHashMap<String, Int>()

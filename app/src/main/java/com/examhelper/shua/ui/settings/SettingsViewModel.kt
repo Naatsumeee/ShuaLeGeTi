@@ -53,7 +53,7 @@ class SettingsViewModel(
         val streakRewardEnabled: Boolean = true,
         val soundEnabled: Boolean = true,
         val soundVolume: Float = 0.75f,
-        val studySoundPack: com.examhelper.shua.ui.sound.SoundPack = com.examhelper.shua.ui.sound.SoundPack.CRISP_MARIMBA,
+        val studySoundPack: com.examhelper.shua.ui.sound.SoundPack = com.examhelper.shua.ui.sound.SoundPack.SHORT_BELL,
         val pomodoroSoundPack: com.examhelper.shua.ui.sound.SoundPack = com.examhelper.shua.ui.sound.SoundPack.GROOVE_SYNTH,
         val darkMode: Boolean? = null,
         val uiStyle: com.examhelper.shua.ui.theme.UiStyle = com.examhelper.shua.ui.theme.UiStyle.WARM_PAPER,

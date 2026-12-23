@@ -216,7 +216,7 @@ fun SettingsScreen(
                         DividerLine()
                         SettingSwitchRow(
                             title = "音效反馈",
-                            subtitle = "做题判分与番茄钟提示音（6 套纯本地合成风格）",
+                            subtitle = "做题判分与番茄钟提示音（5 套纯本地合成风格，可自由混搭）",
                             checked = ui.soundEnabled,
                             onCheckedChange = vm::setSoundEnabled
                         )

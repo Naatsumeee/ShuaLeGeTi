@@ -9,14 +9,13 @@ import kotlin.math.tanh
 /** 6 套纯 Kotlin PCM 合成音效风格 */
 enum class SoundPack(val id: String, val label: String, val desc: String) {
     GROOVE_SYNTH("groove_synth", "节奏合成器", "圆润合成器与轻鼓点"),
-    CRISP_MARIMBA("crisp_marimba", "清脆水滴", "木琴拨弦与清脆水滴"),
     SHORT_BELL("short_bell", "短促清铃", "利落明快的短促铃声"),
     WIND_CHIME("wind_chime", "空灵风铃", "清透五声泛音风铃"),
     SOFT_PIANO("soft_piano", "柔和钢琴", "温暖柔和电钢和弦"),
     CHIP_ARCADE("chip_arcade", "轻快电子", "俏皮明快的轻电子音");
 
     companion object {
-        fun fromId(id: String?): SoundPack = entries.firstOrNull { it.id == id } ?: CRISP_MARIMBA
+        fun fromId(id: String?): SoundPack = entries.firstOrNull { it.id == id } ?: SHORT_BELL
     }
 }
 
@@ -52,7 +51,6 @@ object SoundSynthesizer {
         val buf = DoubleArray((SAMPLE_RATE * durationSec).toInt())
         when (pack) {
             SoundPack.GROOVE_SYNTH -> renderGrooveSynth(buf, event)
-            SoundPack.CRISP_MARIMBA -> renderCrispMarimba(buf, event)
             SoundPack.SHORT_BELL -> renderShortBell(buf, event)
             SoundPack.WIND_CHIME -> renderWindChime(buf, event)
             SoundPack.SOFT_PIANO -> renderSoftPiano(buf, event)
@@ -109,35 +107,6 @@ object SoundSynthesizer {
                 addTone(buf, 0.18, 0.24, 493.88, 0.34, wave = ::warmTri, decay = 6.0)
                 addKick(buf, 0.36, 0.46, 128.0, 52.0, 0.14)
                 addTone(buf, 0.36, 0.48, 587.33, 0.38, wave = ::warmTri, decay = 4.2)
-            }
-        }
-    }
-
-    private fun renderCrispMarimba(buf: DoubleArray, event: SoundEvent) {
-        when (event) {
-            SoundEvent.CORRECT -> {
-                addDroplet(buf, 0.0, 0.16, 520.0, 880.0, 0.42)
-                addMarimba(buf, 0.075, 0.30, 1046.5, 0.36)
-            }
-            SoundEvent.WRONG -> {
-                addMarimba(buf, 0.0, 0.20, 349.23, 0.40)
-                addDroplet(buf, 0.11, 0.24, 310.0, 195.0, 0.38)
-            }
-            SoundEvent.POMODORO_START -> {
-                addMarimba(buf, 0.0, 0.26, 523.25, 0.38)
-                addMarimba(buf, 0.12, 0.28, 659.25, 0.36)
-                addDroplet(buf, 0.24, 0.38, 740.0, 1046.5, 0.38)
-            }
-            SoundEvent.POMODORO_FOCUS_END -> {
-                listOf(523.25, 659.25, 783.99, 1046.5).forEachIndexed { i, f ->
-                    addMarimba(buf, i * 0.14, 0.42, f, 0.36)
-                }
-                addDroplet(buf, 0.62, 0.38, 980.0, 1318.5, 0.32)
-            }
-            SoundEvent.POMODORO_BREAK_END -> {
-                addMarimba(buf, 0.0, 0.26, 659.25, 0.36)
-                addMarimba(buf, 0.16, 0.26, 783.99, 0.36)
-                addDroplet(buf, 0.32, 0.44, 680.0, 987.77, 0.38)
             }
         }
     }
@@ -305,36 +274,6 @@ object SoundSynthesizer {
             val frac = i.toDouble() / n.coerceAtLeast(1)
             val env = sin(PI * frac).coerceAtLeast(0.0)
             buf[idx] += noise * amp * env
-        }
-    }
-
-    private fun addDroplet(buf: DoubleArray, startSec: Double, durSec: Double, f0: Double, f1: Double, amp: Double) {
-        val s0 = (startSec * SAMPLE_RATE).toInt().coerceAtLeast(0)
-        val n = (durSec * SAMPLE_RATE).toInt()
-        var phase = 0.0
-        for (i in 0 until n) {
-            val idx = s0 + i
-            if (idx >= buf.size) break
-            val t = i.toDouble() / SAMPLE_RATE
-            val frac = t / durSec
-            val f = f0 + (f1 - f0) * frac * frac
-            phase += 2.0 * PI * f / SAMPLE_RATE
-            val env = (1.0 - exp(-t * 180.0)) * exp(-t * 11.0)
-            buf[idx] += (sin(phase) + 0.20 * sin(phase * 2.0)) * amp * env
-        }
-    }
-
-    private fun addMarimba(buf: DoubleArray, startSec: Double, durSec: Double, freq: Double, amp: Double) {
-        val s0 = (startSec * SAMPLE_RATE).toInt().coerceAtLeast(0)
-        val n = (durSec * SAMPLE_RATE).toInt()
-        for (i in 0 until n) {
-            val idx = s0 + i
-            if (idx >= buf.size) break
-            val t = i.toDouble() / SAMPLE_RATE
-            val env = (1.0 - exp(-t * 260.0)) * exp(-t * 10.5)
-            val sample = sin(2.0 * PI * freq * t) +
-                0.28 * sin(2.0 * PI * freq * 3.98 * t) * exp(-t * 22.0)
-            buf[idx] += sample * amp * env
         }
     }
 

@@ -86,7 +86,7 @@ data class AppSettings(
     /** 全局音效音量（0.1f..1.0f） */
     val soundVolume: Float = 0.75f,
     /** 做题音效风格 ID */
-    val studySoundPack: String = "crisp_marimba",
+    val studySoundPack: String = "short_bell",
     /** 番茄钟音效风格 ID */
     val pomodoroSoundPack: String = "groove_synth",
     /** 番茄钟增强模式白名单应用包名 */
@@ -184,7 +184,7 @@ class SettingsStore(private val context: Context) {
             }.orEmpty(),
             soundEnabled = p[Keys.SOUND_ENABLED] ?: true,
             soundVolume = (p[Keys.SOUND_VOLUME] ?: 0.75f).coerceIn(0.1f, 1.0f),
-            studySoundPack = p[Keys.STUDY_SOUND_PACK] ?: "crisp_marimba",
+            studySoundPack = p[Keys.STUDY_SOUND_PACK] ?: "short_bell",
             pomodoroSoundPack = p[Keys.POMODORO_SOUND_PACK] ?: "groove_synth",
             pomodoroWhitelistPackages = p[Keys.POMODORO_WHITELIST_JSON]?.let { raw ->
                 runCatching { JsonCodec.json.decodeFromString<List<String>>(raw).toSet() }.getOrNull()
