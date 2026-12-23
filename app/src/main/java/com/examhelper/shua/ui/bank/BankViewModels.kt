@@ -253,6 +253,58 @@ class BankDetailViewModel @JvmOverloads constructor(
         }
     }
 
+    /** 返回 (有笔记题数, 笔记总条数) */
+    suspend fun noteSummary(bankId: Long): Pair<Int, Int> {
+        val bank = bankRepo.getBank(bankId) ?: return 0 to 0
+        val qs = if (bank.isGroup) bankRepo.getQuestionsForCard(bank) else bankRepo.getQuestions(bankId)
+        var qCount = 0
+        var nCount = 0
+        qs.forEach { q ->
+            val cnt = com.examhelper.shua.data.model.JsonCodec.decodeNotes(q.notesJson).size
+            if (cnt > 0) {
+                qCount++
+                nCount += cnt
+            }
+        }
+        return qCount to nCount
+    }
+
+    fun renameChildBank(childId: Long, newName: String, onDone: () -> Unit) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            ShuaApp.instance.container.database.bankDao()
+                .rename(childId, trimmed, System.currentTimeMillis())
+            onDone()
+        }
+    }
+
+    fun removeChildFromGroup(groupId: Long, childId: Long, onDone: (dissolved: Boolean) -> Unit) {
+        viewModelScope.launch {
+            val dissolved = bankRepo.removeBankFromGroup(groupId, childId)
+            onDone(dissolved)
+        }
+    }
+
+    fun deleteChildBank(groupId: Long, childId: Long, onDone: (dissolved: Boolean) -> Unit) {
+        viewModelScope.launch {
+            val dissolved = bankRepo.deleteChildInGroup(groupId, childId)
+            onDone(dissolved)
+        }
+    }
+
+    fun reorderGroupChildren(orderedChildIds: List<Long>) {
+        viewModelScope.launch {
+            ShuaApp.instance.container.database.bankDao().setSortOrders(orderedChildIds)
+        }
+    }
+
+    fun setOptionShuffleModes(bankId: Long, modes: Set<com.examhelper.shua.data.db.StudyMode>) {
+        viewModelScope.launch {
+            ShuaApp.instance.container.settings.setOptionShuffleModes(bankId, modes)
+        }
+    }
+
     private val _exportMessage = MutableStateFlow<String?>(null)
     val exportMessage: StateFlow<String?> = _exportMessage
     private val _pdfExporting = MutableStateFlow(false)

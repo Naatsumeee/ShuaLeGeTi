@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.examhelper.shua.data.db.StudyMode
 import com.examhelper.shua.data.knowledge.GraphSettings
 import com.examhelper.shua.data.llm.ReasoningEffort
 import com.examhelper.shua.data.model.JsonCodec
@@ -77,8 +78,13 @@ data class AppSettings(
     /** 番茄钟增强模式（切出自动拉回/悬浮拦截罩） */
     val pomodoroEnhancedMode: Boolean = false,
     /** 错题本掌握阈值：连续做对 N 遍自动进入「已掌握」（1..5） */
-    val wrongMasteryThreshold: Int = 1
-)
+    val wrongMasteryThreshold: Int = 1,
+    /** 按题库与做题模式配置的「选项乱序显示」开关（仅影响展示，不改本地库） */
+    val optionShuffleModesByBank: Map<Long, Set<StudyMode>> = emptyMap()
+) {
+    fun isOptionShuffleEnabled(bankId: Long, mode: StudyMode): Boolean =
+        optionShuffleModesByBank[bankId]?.contains(mode) == true
+}
 
 class SettingsStore(private val context: Context) {
     private object Keys {
@@ -108,6 +114,7 @@ class SettingsStore(private val context: Context) {
         val POMODORO_BREAK_MIN = intPreferencesKey("pomodoro_break_min")
         val POMODORO_ENHANCED = booleanPreferencesKey("pomodoro_enhanced")
         val WRONG_MASTERY_THRESHOLD = intPreferencesKey("wrong_mastery_threshold")
+        val OPTION_SHUFFLE_MODES_JSON = stringPreferencesKey("option_shuffle_modes_by_bank")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
@@ -149,7 +156,17 @@ class SettingsStore(private val context: Context) {
             pomodoroFocusMinutes = (p[Keys.POMODORO_FOCUS_MIN] ?: 25).coerceIn(5, 90),
             pomodoroBreakMinutes = (p[Keys.POMODORO_BREAK_MIN] ?: 5).coerceIn(1, 30),
             pomodoroEnhancedMode = p[Keys.POMODORO_ENHANCED] ?: false,
-            wrongMasteryThreshold = (p[Keys.WRONG_MASTERY_THRESHOLD] ?: 1).coerceIn(1, 5)
+            wrongMasteryThreshold = (p[Keys.WRONG_MASTERY_THRESHOLD] ?: 1).coerceIn(1, 5),
+            optionShuffleModesByBank = p[Keys.OPTION_SHUFFLE_MODES_JSON]?.let { raw ->
+                runCatching {
+                    JsonCodec.json.decodeFromString<Map<String, List<String>>>(raw)
+                        .mapNotNull { (k, vals) ->
+                            val bid = k.toLongOrNull() ?: return@mapNotNull null
+                            val modes = vals.mapNotNull { m -> runCatching { StudyMode.valueOf(m) }.getOrNull() }.toSet()
+                            if (modes.isEmpty()) null else bid to modes
+                        }.toMap()
+                }.getOrNull()
+            }.orEmpty()
         )
     }
 
@@ -227,4 +244,14 @@ class SettingsStore(private val context: Context) {
         }
     suspend fun setWrongMasteryThreshold(v: Int) =
         context.dataStore.edit { it[Keys.WRONG_MASTERY_THRESHOLD] = v.coerceIn(1, 5) }
+    suspend fun setOptionShuffleModes(bankId: Long, modes: Set<StudyMode>) =
+        context.dataStore.edit { prefs ->
+            val current = prefs[Keys.OPTION_SHUFFLE_MODES_JSON]?.let { raw ->
+                runCatching { JsonCodec.json.decodeFromString<Map<String, List<String>>>(raw) }.getOrNull()
+            }.orEmpty().toMutableMap()
+            val key = bankId.toString()
+            if (modes.isEmpty()) current.remove(key)
+            else current[key] = modes.map { it.name }.sorted()
+            prefs[Keys.OPTION_SHUFFLE_MODES_JSON] = JsonCodec.json.encodeToString(current)
+        }
 }

@@ -144,6 +144,10 @@ class StudySetupViewModel(
         _state.value = _state.value.copy(examCount = n)
     }
 
+    fun setOrderedExam(ordered: Boolean) {
+        _state.value = _state.value.copy(filter = _state.value.filter.copy(orderedExam = ordered))
+    }
+
     fun setRandomCount(n: Int) {
         _state.value = _state.value.copy(randomCount = n, randomCustomText = "")
     }

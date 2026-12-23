@@ -465,6 +465,50 @@ class BankRepository(
         pruneOrphanImagesSafely()
     }
 
+    /**
+     * 将单个子题库移出题库组（回到首页顶层）；
+     * 若移除后题库组为空，自动解散该空题库组并返回 true。
+     */
+    suspend fun removeBankFromGroup(groupId: Long, childId: Long): Boolean = db.withTransaction {
+        bankDao.setGroup(childId, null)
+        val remaining = bankDao.getGroupBanks(groupId)
+        if (remaining.isEmpty()) {
+            bankDao.deleteById(groupId)
+            progressDao.deleteByBank(groupId)
+            true
+        } else {
+            val group = bankDao.getById(groupId)
+            if (group != null) {
+                val total = remaining.sumOf { questionDao.countByBank(it.id) }
+                bankDao.update(group.copy(questionCount = total))
+            }
+            false
+        }
+    }
+
+    /**
+     * 删除题库组内的单个子题库；
+     * 若删除后题库组为空，自动解散该空题库组并返回 true。
+     */
+    suspend fun deleteChildInGroup(groupId: Long, childId: Long): Boolean {
+        deleteBank(childId)
+        return db.withTransaction {
+            val remaining = bankDao.getGroupBanks(groupId)
+            if (remaining.isEmpty()) {
+                bankDao.deleteById(groupId)
+                progressDao.deleteByBank(groupId)
+                true
+            } else {
+                val group = bankDao.getById(groupId)
+                if (group != null) {
+                    val total = remaining.sumOf { questionDao.countByBank(it.id) }
+                    bankDao.update(group.copy(questionCount = total))
+                }
+                false
+            }
+        }
+    }
+
     private suspend fun pruneOrphanImagesSafely() {
         runCatching {
             val ctx = com.examhelper.shua.ShuaApp.instance

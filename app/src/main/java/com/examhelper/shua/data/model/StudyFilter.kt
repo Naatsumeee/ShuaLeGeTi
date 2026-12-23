@@ -29,11 +29,14 @@ data class StudyFilter(
     /** 随机抽题/随机巩固的数量上限（null 或 <=0 表示全部） */
     val limit: Int? = null,
     /** 每次主动重新抽检的随机种子（用于让进度指纹唯一，确保触发全新一轮抽题） */
-    val sampleSeed: Long? = null
+    val sampleSeed: Long? = null,
+    /** 测试模式：true = 按所选范围的原始题序出题而不打乱 */
+    val orderedExam: Boolean = false
 ) {
     val isDefault: Boolean
         get() = bankIds.isEmpty() && chapters.isEmpty() && types.isEmpty() && subtypes.isEmpty() &&
-            status == "ALL" && questionIds.isEmpty() && !freshAnswer && limit == null && sampleSeed == null
+            status == "ALL" && questionIds.isEmpty() && !freshAnswer && limit == null &&
+            sampleSeed == null && !orderedExam
 
     fun fingerprint(): String = JsonCodec.json.encodeToString(this)
 

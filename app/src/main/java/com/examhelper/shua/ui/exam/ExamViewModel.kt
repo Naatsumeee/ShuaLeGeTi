@@ -10,6 +10,7 @@ import com.examhelper.shua.data.model.StudyFilter
 import com.examhelper.shua.data.repo.StudyRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.UUID
 
@@ -24,7 +25,9 @@ data class ExamUiState(
     val textInputs: Map<Long, String> = emptyMap(),
     val elapsedSec: Long = 0,
     val submitting: Boolean = false,
-    val submittedRunId: String? = null
+    val submittedRunId: String? = null,
+    val optionShuffleEnabled: Boolean = false,
+    val optionShuffleSeed: Long = 0L
 ) {
     val current: Question? get() = questions.getOrNull(index)
     val answeredCount: Int
@@ -58,9 +61,17 @@ class ExamViewModel(
         viewModelScope.launch {
             val bank = bankRepo.getBank(bankId)
             val pool = studyRepo.filteredQuestions(bankId, filter)
-            val picked = if (count in 1 until pool.size) pool.shuffled().take(count) else pool.shuffled()
+            val ordered = if (filter?.orderedExam == true) pool else pool.shuffled()
+            val picked = if (count in 1 until ordered.size) ordered.take(count) else ordered
+            val shuffleOn = container.settings.settings.first().isOptionShuffleEnabled(bankId, StudyMode.EXAM)
             shownAt = System.currentTimeMillis()
-            _state.value = ExamUiState(loading = false, bankName = bank?.name.orEmpty(), questions = picked)
+            _state.value = ExamUiState(
+                loading = false,
+                bankName = bank?.name.orEmpty(),
+                questions = picked,
+                optionShuffleEnabled = shuffleOn,
+                optionShuffleSeed = runId.hashCode().toLong()
+            )
         }
         viewModelScope.launch {
             while (true) {

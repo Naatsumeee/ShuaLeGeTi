@@ -94,6 +94,7 @@ object Routes {
     const val GENERATE = "generate/{bankId}"
     const val SEARCH = "search"
     const val BANK_DETAIL = "bank/{bankId}?allGroup={allGroup}"
+    const val BANK_NOTES = "bank_notes/{bankId}?allGroup={allGroup}"
     const val STUDY_SETUP = "study_setup/{bankId}/{mode}?allGroup={allGroup}"
     const val STUDY = "study/{bankId}/{mode}?filter={filter}"
     const val EXAM = "exam/{bankId}?filter={filter}&count={count}"
@@ -131,6 +132,7 @@ object Routes {
         return "import_file" + query.takeIf { it.isNotEmpty() }?.joinToString("&", prefix = "?").orEmpty()
     }
     fun bankDetail(bankId: Long, allGroup: Boolean = false) = "bank/$bankId" + (if (allGroup) "?allGroup=true" else "")
+    fun bankNotes(bankId: Long, allGroup: Boolean = false) = "bank_notes/$bankId" + (if (allGroup) "?allGroup=true" else "")
     fun generate(bankId: Long) = "generate/$bankId"
     fun maintenance(kind: String, ids: List<Long>) = "maintenance/$kind?ids=${ids.joinToString(",")}"
     fun pdfExport(source: com.examhelper.shua.data.model.PdfExportSource) = "pdf_export/${source.name}"
@@ -480,9 +482,21 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                                 else navController.navigate(Routes.maintenance("edit", ids))
                             },
                             onOpenKnowledge = { bId -> navController.navigate(Routes.knowledgeList(bId)) },
+                            onOpenNotes = { bId, isAllGroup -> navController.navigate(Routes.bankNotes(bId, isAllGroup)) },
                             onOpenAiReport = { bId -> navController.navigate(Routes.aiPracticeReport("bank_$bId")) },
                             onOpenGroupChild = { childId -> navController.navigate(Routes.bankDetail(childId)) },
-                            onOpenGroupAll = { navController.navigate(Routes.bankDetail(bankId, true)) }
+                            onOpenGroupAll = { navController.navigate(Routes.bankDetail(bankId, true)) },
+                            onContinueAddChild = { childId -> navController.navigate(Routes.importFile(targetBankId = childId)) }
+                        )
+                    }
+                    composable(Routes.BANK_NOTES) { entry ->
+                        val bankId = entry.arguments?.getString("bankId")?.toLongOrNull() ?: return@composable
+                        val allGroup = entry.arguments?.getString("allGroup") == "true"
+                        com.examhelper.shua.ui.bank.BankNotesScreen(
+                            bankId = bankId,
+                            allGroup = allGroup,
+                            onBack = { navController.popBackStack() },
+                            onOpenQuestion = { qid -> navController.navigate(Routes.singleQuestion(qid, null)) }
                         )
                     }
                     composable(Routes.STUDY_SETUP) { entry ->

@@ -325,21 +325,33 @@ fun StudyScreen(
                             color = extra.terracotta
                         )
                         Spacer(Modifier.width(10.dp))
+                        var showShieldSaved by remember { mutableStateOf(false) }
+                        LaunchedEffect(state.streakShieldSavedTick) {
+                            if (state.streakShieldSavedTick > 0) {
+                                showShieldSaved = true
+                                kotlinx.coroutines.delay(2200)
+                                showShieldSaved = false
+                            }
+                        }
+                        val activeStreak = if (state.streakRewardEnabled) state.correctStreak else 0
                         ProgressThin(
                             progress = {
                                 val total = session?.total ?: 0
                                 if (total == 0) 0f else (session?.doneCount ?: 0).toFloat() / total
                             },
                             modifier = Modifier.weight(1f),
-                            showFlame = state.streakRewardEnabled && state.correctStreak >= 3,
-                            strongFlame = state.correctStreak >= 5
+                            streak = activeStreak
                         )
                         if (state.streakRewardEnabled && state.correctStreak >= 3) {
                             Spacer(Modifier.width(8.dp))
-                            StreakHotPill(streak = state.correctStreak, shieldReady = state.streakShieldReady)
-                        } else if (state.streakRewardEnabled && state.streakPaused) {
+                            StreakHotPill(
+                                streak = state.correctStreak,
+                                shieldCount = state.streakShieldCount,
+                                shieldSavedActive = showShieldSaved
+                            )
+                        } else if (state.streakRewardEnabled && showShieldSaved) {
                             Spacer(Modifier.width(8.dp))
-                            StreakPausedPill()
+                            StreakShieldSavedPill()
                         }
                         state.filterSummary?.let {
                             Spacer(Modifier.width(8.dp))
@@ -965,110 +977,187 @@ private fun PeekPage(
 private fun ProgressThin(
     progress: () -> Float,
     modifier: Modifier = Modifier,
-    showFlame: Boolean = false,
-    strongFlame: Boolean = false
+    streak: Int = 0
 ) {
     val extra = shuaColors
+    val tier = StudyViewModel.resolveStreakTier(streak)
+    val showFlame = tier != StudyViewModel.Companion.StreakTier.NONE
     val pct = progress().coerceIn(0f, 1f)
+    val barBrush = when (tier) {
+        StudyViewModel.Companion.StreakTier.NONE -> androidx.compose.ui.graphics.SolidColor(extra.terracotta)
+        StudyViewModel.Companion.StreakTier.TIER_1 -> androidx.compose.ui.graphics.Brush.horizontalGradient(
+            listOf(extra.terracotta, Color(0xFFFF8F42))
+        )
+        StudyViewModel.Companion.StreakTier.TIER_2 -> androidx.compose.ui.graphics.Brush.horizontalGradient(
+            listOf(Color(0xFFE0523B), Color(0xFFFF922B), Color(0xFFFFD43B))
+        )
+        StudyViewModel.Companion.StreakTier.TIER_3 -> androidx.compose.ui.graphics.Brush.horizontalGradient(
+            listOf(Color(0xFF1C7ED6), Color(0xFF22B8CF), Color(0xFF66D9E8))
+        )
+        StudyViewModel.Companion.StreakTier.TIER_4 -> androidx.compose.ui.graphics.Brush.horizontalGradient(
+            listOf(Color(0xFF7048E8), Color(0xFFCC5DE8), Color(0xFFFFD43B))
+        )
+    }
+    val (outerGlow, bodyColor, coreColor, baseRadiusDp) = when (tier) {
+        StudyViewModel.Companion.StreakTier.TIER_2 -> listOf(Color(0xFFFF6B6B), Color(0xFFFF4D2E), Color(0xFFFFF3BF), 5.6f)
+        StudyViewModel.Companion.StreakTier.TIER_3 -> listOf(Color(0xFF339AF0), Color(0xFF15AABF), Color(0xFFE3FAFC), 6.2f)
+        StudyViewModel.Companion.StreakTier.TIER_4 -> listOf(Color(0xFFB197FC), Color(0xFFE599F7), Color(0xFFFFF9DB), 6.8f)
+        else -> listOf(Color(0xFFFFA94D), Color(0xFFFF6B2B), Color(0xFFFFE599), 4.6f)
+    }
     Box(
         modifier
-            .height(if (showFlame) 14.dp else 4.dp),
+            .height(if (showFlame) 18.dp else 4.dp),
         contentAlignment = Alignment.CenterStart
     ) {
+        val barHeight = if (tier == StudyViewModel.Companion.StreakTier.TIER_4) 5.dp else 4.dp
         Box(
             Modifier
                 .fillMaxWidth()
-                .height(4.dp)
+                .height(barHeight)
                 .clip(CircleShape)
                 .background(MaterialTheme.colorScheme.surfaceVariant)
         ) {
             Box(
                 Modifier
                     .fillMaxWidth(pct)
-                    .height(4.dp)
+                    .height(barHeight)
                     .clip(CircleShape)
-                    .background(
-                        if (showFlame) androidx.compose.ui.graphics.Brush.horizontalGradient(
-                            listOf(extra.terracotta, Color(0xFFFF8F42))
-                        ) else androidx.compose.ui.graphics.SolidColor(extra.terracotta)
-                    )
+                    .background(barBrush)
             )
         }
         if (showFlame) {
             val inf = androidx.compose.animation.core.rememberInfiniteTransition(label = "flame")
             val pulse by inf.animateFloat(
-                initialValue = 0.85f,
-                targetValue = 1.15f,
+                initialValue = 0.88f,
+                targetValue = 1.16f,
                 animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-                    animation = tween(680, easing = FastOutSlowInEasing),
+                    animation = tween(
+                        durationMillis = when (tier) {
+                            StudyViewModel.Companion.StreakTier.TIER_4 -> 480
+                            StudyViewModel.Companion.StreakTier.TIER_3 -> 540
+                            StudyViewModel.Companion.StreakTier.TIER_2 -> 600
+                            else -> 680
+                        },
+                        easing = FastOutSlowInEasing
+                    ),
                     repeatMode = androidx.compose.animation.core.RepeatMode.Reverse
                 ),
                 label = "flamePulse"
             )
+            val glowColor = outerGlow as Color
+            val mainColor = bodyColor as Color
+            val innerColor = coreColor as Color
+            val rDp = baseRadiusDp as Float
             androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-                val fx = (size.width * pct).coerceIn(6.dp.toPx(), size.width - 6.dp.toPx())
+                val fx = (size.width * pct).coerceIn(7.dp.toPx(), size.width - 7.dp.toPx())
                 val fy = size.height * 0.5f
-                val r = (if (strongFlame) 5.5.dp.toPx() else 4.5.dp.toPx()) * pulse
+                val r = rDp.dp.toPx() * pulse
+                if (tier == StudyViewModel.Companion.StreakTier.TIER_4) {
+                    drawCircle(
+                        color = Color(0xFFFFD43B).copy(alpha = 0.30f),
+                        radius = r * 2.1f,
+                        center = androidx.compose.ui.geometry.Offset(fx, fy)
+                    )
+                }
                 drawCircle(
-                    color = Color(0xFFFFA94D).copy(alpha = if (strongFlame) 0.42f else 0.28f),
+                    color = glowColor.copy(alpha = if (tier == StudyViewModel.Companion.StreakTier.TIER_1) 0.28f else 0.44f),
                     radius = r * 1.6f,
                     center = androidx.compose.ui.geometry.Offset(fx, fy)
                 )
                 drawCircle(
-                    color = Color(0xFFFF6B2B),
+                    color = mainColor,
                     radius = r,
                     center = androidx.compose.ui.geometry.Offset(fx, fy)
                 )
                 drawCircle(
-                    color = Color(0xFFFFE599),
-                    radius = r * 0.46f,
+                    color = innerColor,
+                    radius = r * 0.48f,
                     center = androidx.compose.ui.geometry.Offset(fx, fy - r * 0.1f)
                 )
+                if (tier.minStreak >= 20) {
+                    drawCircle(
+                        color = innerColor.copy(alpha = 0.85f),
+                        radius = 1.6.dp.toPx(),
+                        center = androidx.compose.ui.geometry.Offset(fx - r * 0.9f, fy - r * 0.7f)
+                    )
+                    drawCircle(
+                        color = Color(0xFFFFE066).copy(alpha = 0.85f),
+                        radius = 1.4.dp.toPx(),
+                        center = androidx.compose.ui.geometry.Offset(fx + r * 0.9f, fy - r * 0.65f)
+                    )
+                }
             }
         }
     }
 }
 
 @Composable
-private fun StreakHotPill(streak: Int, shieldReady: Boolean = false) {
-    val bg = androidx.compose.ui.graphics.Brush.horizontalGradient(
-        listOf(Color(0xFFFF7A3C), Color(0xFFE0523B))
-    )
+private fun StreakHotPill(
+    streak: Int,
+    shieldCount: Int = 0,
+    shieldSavedActive: Boolean = false
+) {
+    val tier = StudyViewModel.resolveStreakTier(streak)
+    val bg = when (tier) {
+        StudyViewModel.Companion.StreakTier.TIER_2 -> androidx.compose.ui.graphics.Brush.horizontalGradient(
+            listOf(Color(0xFFE0523B), Color(0xFFFF922B))
+        )
+        StudyViewModel.Companion.StreakTier.TIER_3 -> androidx.compose.ui.graphics.Brush.horizontalGradient(
+            listOf(Color(0xFF1C7ED6), Color(0xFF15AABF))
+        )
+        StudyViewModel.Companion.StreakTier.TIER_4 -> androidx.compose.ui.graphics.Brush.horizontalGradient(
+            listOf(Color(0xFF7048E8), Color(0xFFCC5DE8))
+        )
+        else -> androidx.compose.ui.graphics.Brush.horizontalGradient(
+            listOf(Color(0xFFFF7A3C), Color(0xFFE0523B))
+        )
+    }
     Row(
         Modifier
             .clip(CircleShape)
             .background(bg)
             .then(
-                if (shieldReady) Modifier.border(1.dp, Color(0xFFFFD873), CircleShape)
-                else Modifier
+                if (shieldCount > 0 || shieldSavedActive) {
+                    Modifier.border(1.dp, Color(0xFFFFD873), CircleShape)
+                } else Modifier
             )
             .padding(horizontal = 8.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
-            "手感火热 ×$streak",
+            if (shieldSavedActive) "保护卡生效 -1 · ×$streak" else "${tier.label} ×$streak",
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
             color = Color.White,
             maxLines = 1,
             softWrap = false
         )
+        if (shieldCount > 0) {
+            Text(
+                "🛡×$shieldCount",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = Color(0xFFFFF3BF),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
     }
 }
 
 @Composable
-private fun StreakPausedPill() {
+private fun StreakShieldSavedPill() {
     Row(
         Modifier
             .clip(CircleShape)
-            .background(Color(0xFFFF8F5C).copy(alpha = 0.16f))
-            .border(0.75.dp, Color(0xFFFF8F5C).copy(alpha = 0.55f), CircleShape)
+            .background(Color(0xFFFFE066).copy(alpha = 0.22f))
+            .border(0.75.dp, Color(0xFFF08C00).copy(alpha = 0.6f), CircleShape)
             .padding(horizontal = 8.dp, vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            "火苗待续",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = Color(0xFFC95A2B),
+            "🛡 保护卡生效 -1",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = Color(0xFFD9480F),
             maxLines = 1,
             softWrap = false
         )
@@ -1332,8 +1421,15 @@ private fun QuestionBody(
     // 判断题即使库里没存选项，也要强行造出「正确 / 错误」两行 ——
     // 否则整个选项区是空的，用户根本点不了。这里读库时统一兜底，
     // 老题库（修复前导入的）同样受益，不需要重导。
-    val options = QuestionChoices.forQuestion(q)
     val usesSharedChoices = QuestionChoices.usesShared(q)
+    val shuffled = remember(q.id, state.optionShuffleEnabled, state.optionShuffleSeed) {
+        com.examhelper.shua.data.model.OptionShuffler.build(
+            question = q,
+            enabled = state.optionShuffleEnabled,
+            sessionSeed = state.optionShuffleSeed
+        )
+    }
+    val options = shuffled.displayOptions
     val extra = shuaColors
 
     // A3 共用题干（限高，避免长病例把选项顶出屏）
@@ -1438,9 +1534,10 @@ private fun QuestionBody(
                 )
             }
             options.forEach { opt ->
-                val selected = opt.key in state.selected
+                val origKey = shuffled.toOriginalKey(opt.key)
+                val selected = origKey in state.selected
                 val isAnswer = state.revealed && !q.answer.isNullOrBlank() &&
-                    q.answer!!.uppercase().contains(opt.key)
+                    q.answer!!.uppercase().contains(origKey)
                 val isWrongPick = state.answered && selected && !isAnswer
                 OptionRow(
                     key = opt.key,
@@ -1450,7 +1547,7 @@ private fun QuestionBody(
                     isAnswer = isAnswer,
                     isWrongPick = isWrongPick,
                     enabled = interactive && !state.answered,
-                    onClick = { vm.onOptionTap(opt.key) }
+                    onClick = { vm.onOptionTap(origKey) }
                 )
             }
             if (interactive && q.type == QuestionType.MULTIPLE && !state.answered && state.selected.isNotEmpty()) {
@@ -1499,7 +1596,7 @@ private fun QuestionBody(
     val showAnswer = shouldShowAnswerCard(interactive, state.answered, state.revealed, state.mode)
     if (!interactive) {
         if (showAnswer) {
-            AnswerCard(q = q, state = state, vm = vm, interactive = false)
+            AnswerCard(q = q, state = state, vm = vm, interactive = false, shuffled = shuffled)
             val notes = JsonCodec.decodeNotes(q.notesJson)
             if (notes.isNotEmpty()) {
                 QuestionNotesCard(
@@ -1540,7 +1637,7 @@ private fun QuestionBody(
             exit = androidx.compose.animation.ExitTransition.None
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AnswerCard(q = q, state = state, vm = vm, interactive = true)
+                AnswerCard(q = q, state = state, vm = vm, interactive = true, shuffled = shuffled)
                 val notes = JsonCodec.decodeNotes(q.notesJson)
                 if (notes.isNotEmpty()) {
                     QuestionNotesCard(
@@ -1670,7 +1767,8 @@ private fun AnswerCard(
     q: Question,
     state: StudyUiState,
     vm: StudyViewModel,
-    interactive: Boolean
+    interactive: Boolean,
+    shuffled: com.examhelper.shua.data.model.ShuffledChoices? = null
 ) {
     val extra = shuaColors
     val hasAnswer = !q.answer.isNullOrBlank()
@@ -1754,15 +1852,25 @@ private fun AnswerCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Spacer(Modifier.width(8.dp))
+                val (displayAns, originalAns) = shuffled?.formatAnswerForDisplay(q.answer)
+                    ?: (q.answer.orEmpty() to null)
                 // 答案本身也可能是公式（如选项内容是 $x^2+1$），走 LaTeX 行内渲染
                 Latex.LatexText(
-                    text = q.answer.orEmpty(),
+                    text = displayAns,
                     style = serifTitle(19.sp, FontWeight.SemiBold)
                         .copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
                     color = extra.terracotta,
                     modifier = Modifier.weight(1f, fill = false),
                     allowDisplay = false
                 )
+                if (originalAns != null) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "（原项 $originalAns）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extra.amber
+                    )
+                }
                 contentPreview?.let {
                     Spacer(Modifier.width(8.dp))
                     // 选项内容同样可能带公式，走行内 LaTeX，单行省略
