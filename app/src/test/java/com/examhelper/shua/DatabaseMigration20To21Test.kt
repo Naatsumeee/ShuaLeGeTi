@@ -151,14 +151,15 @@ class DatabaseMigration20To21Test {
         helper.writableDatabase.close()
         helper.close()
 
-        // 用 AppDatabase 正式迁移打开并验证（v20 → v21 → v22 → v23 → v24 → v25）
+        // 用 AppDatabase 正式迁移打开并验证（v20 → v21 → v22 → v23 → v24 → v25 → v26）
         val migratedDb = Room.databaseBuilder(context, AppDatabase::class.java, dbName)
             .addMigrations(
                 AppDatabase.MIGRATION_20_21,
                 AppDatabase.MIGRATION_21_22,
                 AppDatabase.MIGRATION_22_23,
                 AppDatabase.MIGRATION_23_24,
-                AppDatabase.MIGRATION_24_25
+                AppDatabase.MIGRATION_24_25,
+                AppDatabase.MIGRATION_25_26
             )
             .allowMainThreadQueries()
             .build()
