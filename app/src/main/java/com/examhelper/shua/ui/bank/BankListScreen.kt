@@ -1008,7 +1008,7 @@ private fun BankCard(
                     MonoText("${bank.questionCount} 题")
                     Text(" · ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
                     Text(
-                        fmt.format(Date(bank.updatedAt)),
+                        fmt.format(Date(bank.createdAt)),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline
                     )

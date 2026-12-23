@@ -38,7 +38,7 @@ class BankListViewModel @JvmOverloads constructor(
     fun setPinned(bankId: Long, pinned: Boolean) {
         viewModelScope.launch {
             ShuaApp.instance.container.database.bankDao()
-                .setPinned(bankId, pinned, System.currentTimeMillis())
+                .setPinned(bankId, pinned)
         }
     }
 
@@ -64,7 +64,7 @@ class BankListViewModel @JvmOverloads constructor(
     fun setArchived(bankId: Long, archived: Boolean) {
         viewModelScope.launch {
             ShuaApp.instance.container.database.bankDao()
-                .setArchived(bankId, archived, System.currentTimeMillis())
+                .setArchived(bankId, archived)
         }
     }
 
@@ -81,20 +81,19 @@ class BankListViewModel @JvmOverloads constructor(
 
     fun moveBank(bankId: Long, targetIndex: Int, visibleIds: List<Long>) {
         viewModelScope.launch {
-            val now = System.currentTimeMillis()
             val dao = ShuaApp.instance.container.database.bankDao()
             val ordered = visibleIds.toMutableList().apply {
                 remove(bankId)
                 add(targetIndex.coerceIn(0, size), bankId)
             }
-            dao.setSortOrders(ordered, now)
+            dao.setSortOrders(ordered)
         }
     }
 
     fun reorderBanks(orderedIds: List<Long>) {
         viewModelScope.launch {
             ShuaApp.instance.container.database.bankDao()
-                .setSortOrders(orderedIds, System.currentTimeMillis())
+                .setSortOrders(orderedIds)
         }
     }
 
@@ -129,7 +128,7 @@ class BankListViewModel @JvmOverloads constructor(
     fun batchArchive(ids: List<Long>, archived: Boolean) {
         viewModelScope.launch {
             val dao = ShuaApp.instance.container.database.bankDao()
-            ids.forEach { dao.setArchived(it, archived, System.currentTimeMillis()) }
+            ids.forEach { dao.setArchived(it, archived) }
         }
     }
 

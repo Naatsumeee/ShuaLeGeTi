@@ -88,7 +88,7 @@ class BankRepository(
                 updatedAt = now
             )
         )
-        childIds.distinct().forEach { child -> bankDao.setGroup(child, id, now) }
+        childIds.distinct().forEach { child -> bankDao.setGroup(child, id) }
         return id
     }
 
@@ -114,11 +114,11 @@ class BankRepository(
             val currentChildren = bankDao.getGroupBanks(groupId)
             currentChildren.forEach { child ->
                 if (child.id !in targetSet) {
-                    bankDao.setGroup(child.id, null, now)
+                    bankDao.setGroup(child.id, null)
                 }
             }
             if (targetSet.isEmpty()) {
-                bankDao.clearGroup(groupId, now)
+                bankDao.clearGroup(groupId)
                 bankDao.deleteById(groupId)
                 progressDao.deleteByBank(groupId)
                 return@withTransaction
@@ -126,7 +126,7 @@ class BankRepository(
             targetSet.forEach { id ->
                 val b = bankDao.getById(id)
                 if (b != null && !b.isGroup && b.groupId != groupId) {
-                    bankDao.setGroup(id, groupId, now)
+                    bankDao.setGroup(id, groupId)
                 }
             }
             val totalCount = targetSet.sumOf { questionDao.countByBank(it) }
@@ -413,10 +413,46 @@ class BankRepository(
         return deleted
     }
 
+    /** 批量删除指定题库内的多道题目并清理关联学习记录与孤儿配图。 */
+    suspend fun deleteQuestions(bankId: Long, questionIds: Collection<Long>): Int {
+        val uniqueIds = questionIds.distinct()
+        if (uniqueIds.isEmpty()) return 0
+        val deletedCount = db.withTransaction {
+            val validIds = questionDao.getByIds(uniqueIds)
+                .filter { it.bankId == bankId }
+                .map { it.id }
+            if (validIds.isEmpty()) return@withTransaction 0
+            questionDao.deleteByIds(validIds)
+            recordDao.deleteAttemptsByQuestions(validIds)
+            recordDao.removeWrongsByQuestions(validIds)
+            recordDao.removeFavoritesByQuestions(validIds)
+            recordDao.removeKillsByQuestions(validIds)
+            val remaining = questionDao.getByBank(bankId)
+            if (remaining.isNotEmpty()) {
+                questionDao.applyOrderAndChapters(
+                    remaining.mapIndexed { idx, q ->
+                        Triple(q.id, idx, q.chapter?.trim()?.takeIf { it.isNotEmpty() })
+                    }
+                )
+            }
+            bankDao.getById(bankId)?.let { bank ->
+                bankDao.update(
+                    bank.copy(
+                        questionCount = remaining.size,
+                        updatedAt = System.currentTimeMillis()
+                    )
+                )
+            }
+            validIds.size
+        }
+        if (deletedCount > 0) pruneOrphanImagesSafely()
+        return deletedCount
+    }
+
     suspend fun deleteBank(bankId: Long) {
         val bank = bankDao.getById(bankId)
         if (bank?.isGroup == true) {
-            bankDao.clearGroup(bankId, System.currentTimeMillis())
+            bankDao.clearGroup(bankId)
         }
         questionDao.deleteByBank(bankId)
         progressDao.deleteByBank(bankId)
@@ -549,6 +585,8 @@ class BankRepository(
             showOnHome = bank.showOnHome,
             name = bank.name,
             sourceFileName = bank.sourceFileName,
+            createdAt = bank.createdAt,
+            updatedAt = bank.updatedAt,
             exportedAt = System.currentTimeMillis(),
             includeAiGenerated = includeAiGenerated,
             chapters = buildChapterSummaries(exported),

@@ -75,12 +75,13 @@ class ArchivedBankFilteringTest {
         assertEquals(listOf(activeQ), rDao.observeFavorites().first().map { it.questionId })
         assertEquals(listOf(activeQ), rDao.observeKills().first().map { it.questionId })
 
-        // 统计页查询均排除归档题库
-        assertEquals(1, rDao.observeAttemptCountSince(0L).first())
-        assertEquals(1, rDao.observeTotalAttempts().first())
+        // 统计总览（累计/今日/热力图/每日明细）保留已归档题库的历史记录
+        assertEquals(2, rDao.observeAttemptCountSince(0L).first())
+        assertEquals(2, rDao.observeTotalAttempts().first())
         assertEquals(1, rDao.observeTotalCorrect().first())
-        assertEquals(1, rDao.observeTimestampsSince(0L).first().size)
-        assertEquals(1, rDao.observeAttemptsInRange(0L, now + 1000L).first().size)
+        assertEquals(2, rDao.observeTimestampsSince(0L).first().size)
+        assertEquals(2, rDao.observeAttemptsInRange(0L, now + 1000L).first().size)
+        // 各题库列表仍隐藏已归档题库
         assertEquals(listOf(activeBankId), rDao.observeBankStats().first().map { it.bankId })
 
         // .shua 备份全量查询与全局搜索不受影响
@@ -121,8 +122,8 @@ class ArchivedBankFilteringTest {
         assertEquals(listOf(activeQ), rDao.observeFlaggedWrong().first().map { it.questionId })
         assertEquals(emptyList<Long>(), rDao.observeFavorites().first().map { it.questionId })
         assertEquals(emptyList<Long>(), rDao.observeKills().first().map { it.questionId })
-        assertEquals(1, rDao.observeAttemptCountSince(0L).first())
-        assertEquals(1, rDao.observeTotalAttempts().first())
+        assertEquals(2, rDao.observeAttemptCountSince(0L).first())
+        assertEquals(2, rDao.observeTotalAttempts().first())
         assertEquals(listOf(activeBankId), rDao.observeBankStats().first().map { it.bankId })
 
         // 全量备份与全局搜索仍保留

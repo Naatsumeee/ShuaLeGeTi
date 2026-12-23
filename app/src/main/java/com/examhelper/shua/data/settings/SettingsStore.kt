@@ -75,7 +75,9 @@ data class AppSettings(
     /** 番茄钟默认休息分钟数 */
     val pomodoroBreakMinutes: Int = 5,
     /** 番茄钟增强模式（切出自动拉回/悬浮拦截罩） */
-    val pomodoroEnhancedMode: Boolean = false
+    val pomodoroEnhancedMode: Boolean = false,
+    /** 错题本掌握阈值：连续做对 N 遍自动进入「已掌握」（1..5） */
+    val wrongMasteryThreshold: Int = 1
 )
 
 class SettingsStore(private val context: Context) {
@@ -105,6 +107,7 @@ class SettingsStore(private val context: Context) {
         val POMODORO_FOCUS_MIN = intPreferencesKey("pomodoro_focus_min")
         val POMODORO_BREAK_MIN = intPreferencesKey("pomodoro_break_min")
         val POMODORO_ENHANCED = booleanPreferencesKey("pomodoro_enhanced")
+        val WRONG_MASTERY_THRESHOLD = intPreferencesKey("wrong_mastery_threshold")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
@@ -145,7 +148,8 @@ class SettingsStore(private val context: Context) {
             } ?: GraphSettings(),
             pomodoroFocusMinutes = (p[Keys.POMODORO_FOCUS_MIN] ?: 25).coerceIn(5, 90),
             pomodoroBreakMinutes = (p[Keys.POMODORO_BREAK_MIN] ?: 5).coerceIn(1, 30),
-            pomodoroEnhancedMode = p[Keys.POMODORO_ENHANCED] ?: false
+            pomodoroEnhancedMode = p[Keys.POMODORO_ENHANCED] ?: false,
+            wrongMasteryThreshold = (p[Keys.WRONG_MASTERY_THRESHOLD] ?: 1).coerceIn(1, 5)
         )
     }
 
@@ -221,4 +225,6 @@ class SettingsStore(private val context: Context) {
             it[Keys.POMODORO_BREAK_MIN] = breakMin.coerceIn(1, 30)
             it[Keys.POMODORO_ENHANCED] = enhanced
         }
+    suspend fun setWrongMasteryThreshold(v: Int) =
+        context.dataStore.edit { it[Keys.WRONG_MASTERY_THRESHOLD] = v.coerceIn(1, 5) }
 }

@@ -153,6 +153,7 @@ class EditorViewModel(
         val selectedIds: Set<Long> = emptySet(),
         val showMoveDialog: Boolean = false,
         val showMultiRenameDialog: Boolean = false,
+        val showMultiDeleteDialog: Boolean = false,
         val toast: String? = null
     ) {
         val chapterSummary: List<Pair<String, Int>>
@@ -349,7 +350,8 @@ class EditorViewModel(
             multiSelectMode = next,
             selectedIds = if (next) _state.value.selectedIds else emptySet(),
             showMoveDialog = false,
-            showMultiRenameDialog = false
+            showMultiRenameDialog = false,
+            showMultiDeleteDialog = false
         )
     }
 
@@ -410,6 +412,33 @@ class EditorViewModel(
 
     fun closeMultiRenameDialog() {
         _state.value = _state.value.copy(showMultiRenameDialog = false)
+    }
+
+    fun openMultiDeleteDialog() {
+        if (_state.value.selectedIds.isEmpty()) return
+        _state.value = _state.value.copy(showMultiDeleteDialog = true)
+    }
+
+    fun closeMultiDeleteDialog() {
+        _state.value = _state.value.copy(showMultiDeleteDialog = false)
+    }
+
+    fun confirmMultiDelete() {
+        val s = _state.value
+        if (s.busy || s.selectedIds.isEmpty()) return
+        val ids = s.selectedIds.toList()
+        _state.value = s.copy(busy = true, showMultiDeleteDialog = false)
+        viewModelScope.launch(Dispatchers.IO) {
+            val deleted = bankRepo.deleteQuestions(bankId, ids)
+            withContext(Dispatchers.Main) {
+                _state.value = _state.value.copy(
+                    multiSelectMode = false,
+                    selectedIds = emptySet(),
+                    toast = if (deleted > 0) "已删除 $deleted 道题目" else "删除失败"
+                )
+                reload()
+            }
+        }
     }
 
     fun confirmMultiRename(newName: String) {

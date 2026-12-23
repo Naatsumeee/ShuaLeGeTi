@@ -23,24 +23,24 @@ interface BankDao {
     @Query("UPDATE banks SET updatedAt = :now WHERE id = :id")
     suspend fun touch(id: Long, now: Long)
 
-    @Query("UPDATE banks SET pinned = :pinned, updatedAt = :now WHERE id = :id")
-    suspend fun setPinned(id: Long, pinned: Boolean, now: Long)
+    @Query("UPDATE banks SET pinned = :pinned WHERE id = :id")
+    suspend fun setPinned(id: Long, pinned: Boolean)
 
-    @Query("UPDATE banks SET archived = :archived, updatedAt = :now WHERE id = :id")
-    suspend fun setArchived(id: Long, archived: Boolean, now: Long)
+    @Query("UPDATE banks SET archived = :archived WHERE id = :id")
+    suspend fun setArchived(id: Long, archived: Boolean)
 
     @Query("UPDATE banks SET showOnHome = :showOnHome, updatedAt = :now WHERE id = :id")
     suspend fun setShowOnHome(id: Long, showOnHome: Boolean, now: Long)
 
-    @Query("UPDATE banks SET aiKbId = :kbId, updatedAt = :now WHERE id = :id")
-    suspend fun setAiKbId(id: Long, kbId: Long?, now: Long)
+    @Query("UPDATE banks SET aiKbId = :kbId WHERE id = :id")
+    suspend fun setAiKbId(id: Long, kbId: Long?)
 
-    @Query("UPDATE banks SET groupId = :groupId, updatedAt = :now WHERE id = :id")
-    suspend fun setGroup(id: Long, groupId: Long?, now: Long)
+    @Query("UPDATE banks SET groupId = :groupId WHERE id = :id")
+    suspend fun setGroup(id: Long, groupId: Long?)
 
     /** 删除题库组时只解散容器，组内题库必须保留并回到首页普通列表。 */
-    @Query("UPDATE banks SET groupId = NULL, updatedAt = :now WHERE groupId = :groupId")
-    suspend fun clearGroup(groupId: Long, now: Long)
+    @Query("UPDATE banks SET groupId = NULL WHERE groupId = :groupId")
+    suspend fun clearGroup(groupId: Long)
 
     @Query("UPDATE banks SET note = :note, updatedAt = :now WHERE id = :id")
     suspend fun setNote(id: Long, note: String?, now: Long)
@@ -48,13 +48,13 @@ interface BankDao {
     @Query("UPDATE banks SET accentColor = :color, updatedAt = :now WHERE id = :id")
     suspend fun setAccentColor(id: Long, color: Long?, now: Long)
 
-    @Query("UPDATE banks SET sortOrder = :sortOrder, updatedAt = :now WHERE id = :id")
-    suspend fun setSortOrder(id: Long, sortOrder: Int, now: Long)
+    @Query("UPDATE banks SET sortOrder = :sortOrder WHERE id = :id")
+    suspend fun setSortOrder(id: Long, sortOrder: Int)
 
     /** 拖拽结束时一次性写入整张可见列表的顺序，避免多次独立更新产生中间态。 */
     @Transaction
-    suspend fun setSortOrders(orderedIds: List<Long>, now: Long) {
-        orderedIds.forEachIndexed { index, id -> setSortOrder(id, index, now) }
+    suspend fun setSortOrders(orderedIds: List<Long>) {
+        orderedIds.forEachIndexed { index, id -> setSortOrder(id, index) }
     }
 
     @Query("UPDATE banks SET questionCount = :count, mergedFromJson = :snapshot, mergeSnapshotJson = :mergeSnapshot, updatedAt = :now WHERE id = :id")
@@ -168,6 +168,14 @@ interface QuestionDao {
     @Query("DELETE FROM questions WHERE id = :id")
     suspend fun deleteById(id: Long)
 
+    @Query("DELETE FROM questions WHERE id IN (:ids)")
+    suspend fun deleteByIdsChunk(ids: List<Long>)
+
+    @Transaction
+    suspend fun deleteByIds(ids: List<Long>) {
+        ids.chunked(500).forEach { deleteByIdsChunk(it) }
+    }
+
     @Query("DELETE FROM questions WHERE bankId = :bankId")
     suspend fun deleteByBank(bankId: Long)
 
@@ -239,22 +247,22 @@ interface RecordDao {
     @Query("SELECT * FROM attempt_records WHERE questionId = :questionId ORDER BY answeredAt DESC LIMIT 1")
     suspend fun latestAttempt(questionId: Long): AttemptRecord?
 
-    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.answeredAt >= :since")
+    @Query("SELECT COUNT(*) FROM attempt_records WHERE answeredAt >= :since")
     fun observeAttemptCountSince(since: Long): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.correctKnown = 1 AND r.answeredAt >= :since")
+    @Query("SELECT COUNT(*) FROM attempt_records WHERE correctKnown = 1 AND answeredAt >= :since")
     fun observeKnownAttemptCountSince(since: Long): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.correct = 1 AND r.correctKnown = 1 AND r.answeredAt >= :since")
+    @Query("SELECT COUNT(*) FROM attempt_records WHERE correct = 1 AND correctKnown = 1 AND answeredAt >= :since")
     fun observeCorrectCountSince(since: Long): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0")
+    @Query("SELECT COUNT(*) FROM attempt_records")
     fun observeTotalAttempts(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.correctKnown = 1")
+    @Query("SELECT COUNT(*) FROM attempt_records WHERE correctKnown = 1")
     fun observeKnownTotalAttempts(): Flow<Int>
 
-    @Query("SELECT COUNT(*) FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.correct = 1 AND r.correctKnown = 1")
+    @Query("SELECT COUNT(*) FROM attempt_records WHERE correct = 1 AND correctKnown = 1")
     fun observeTotalCorrect(): Flow<Int>
 
     // 测试模式报告
@@ -268,13 +276,13 @@ interface RecordDao {
     suspend fun updateAttemptResult(id: Long, correct: Boolean, correctKnown: Boolean)
 
     // 热力图：日期聚合在 Kotlin 层做
-    @Query("SELECT r.answeredAt FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.answeredAt >= :since")
+    @Query("SELECT answeredAt FROM attempt_records WHERE answeredAt >= :since")
     suspend fun timestampsSince(since: Long): List<Long>
 
-    @Query("SELECT r.answeredAt FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.answeredAt >= :since")
+    @Query("SELECT answeredAt FROM attempt_records WHERE answeredAt >= :since")
     fun observeTimestampsSince(since: Long): Flow<List<Long>>
 
-    @Query("SELECT r.* FROM attempt_records r LEFT JOIN banks b ON b.id = r.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 AND r.answeredAt >= :startMs AND r.answeredAt < :endMs ORDER BY r.answeredAt DESC, r.id DESC")
+    @Query("SELECT * FROM attempt_records WHERE answeredAt >= :startMs AND answeredAt < :endMs ORDER BY answeredAt DESC, id DESC")
     fun observeAttemptsInRange(startMs: Long, endMs: Long): Flow<List<AttemptRecord>>
 
     // ---- 每日刷题时长 ----
@@ -384,12 +392,28 @@ interface RecordDao {
     @Query("DELETE FROM wrong_records WHERE questionId = :questionId")
     suspend fun removeWrong(questionId: Long)
 
+    @Query("DELETE FROM wrong_records WHERE questionId IN (:questionIds)")
+    suspend fun removeWrongsByQuestionsChunk(questionIds: List<Long>)
+
+    @Transaction
+    suspend fun removeWrongsByQuestions(questionIds: List<Long>) {
+        questionIds.chunked(500).forEach { removeWrongsByQuestionsChunk(it) }
+    }
+
     // ---- 收藏 ----
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addFavorite(record: FavoriteRecord)
 
     @Query("DELETE FROM favorites WHERE questionId = :questionId")
     suspend fun removeFavorite(questionId: Long)
+
+    @Query("DELETE FROM favorites WHERE questionId IN (:questionIds)")
+    suspend fun removeFavoritesByQuestionsChunk(questionIds: List<Long>)
+
+    @Transaction
+    suspend fun removeFavoritesByQuestions(questionIds: List<Long>) {
+        questionIds.chunked(500).forEach { removeFavoritesByQuestionsChunk(it) }
+    }
 
     @Query("SELECT * FROM favorites WHERE questionId = :questionId")
     suspend fun getFavorite(questionId: Long): FavoriteRecord?
@@ -399,6 +423,14 @@ interface RecordDao {
 
     @Query("DELETE FROM attempt_records WHERE questionId = :questionId")
     suspend fun deleteAttemptsByQuestion(questionId: Long)
+
+    @Query("DELETE FROM attempt_records WHERE questionId IN (:questionIds)")
+    suspend fun deleteAttemptsByQuestionsChunk(questionIds: List<Long>)
+
+    @Transaction
+    suspend fun deleteAttemptsByQuestions(questionIds: List<Long>) {
+        questionIds.chunked(500).forEach { deleteAttemptsByQuestionsChunk(it) }
+    }
 
     @Query("DELETE FROM attempt_records WHERE bankId = :bankId")
     suspend fun deleteAttemptsByBank(bankId: Long)
@@ -469,6 +501,14 @@ interface RecordDao {
     @Query("DELETE FROM kill_records WHERE questionId = :questionId")
     suspend fun removeKill(questionId: Long)
 
+    @Query("DELETE FROM kill_records WHERE questionId IN (:questionIds)")
+    suspend fun removeKillsByQuestionsChunk(questionIds: List<Long>)
+
+    @Transaction
+    suspend fun removeKillsByQuestions(questionIds: List<Long>) {
+        questionIds.chunked(500).forEach { removeKillsByQuestionsChunk(it) }
+    }
+
     @Query("SELECT k.* FROM kill_records k LEFT JOIN banks b ON b.id = k.bankId LEFT JOIN banks g ON g.id = b.groupId WHERE COALESCE(b.archived, 0) = 0 AND COALESCE(g.archived, 0) = 0 ORDER BY k.killedAt DESC")
     fun observeKills(): Flow<List<KillRecord>>
 
@@ -523,11 +563,27 @@ interface RecordDao {
     suspend fun insertKills(records: List<KillRecord>)
 
     @Transaction
+    suspend fun recordRoundCorrectBatch(questionIds: List<Long>, masteryThreshold: Int = 1) {
+        val threshold = masteryThreshold.coerceIn(1, 5)
+        questionIds.distinct().forEach { qid ->
+            val existing = getWrong(qid) ?: return@forEach
+            if (existing.mastered) return@forEach
+            val next = existing.correctStreak + 1
+            if (next >= threshold) {
+                upsertWrong(existing.copy(mastered = true, rebrushFailed = false, correctStreak = next))
+            } else {
+                upsertWrong(existing.copy(correctStreak = next))
+            }
+        }
+    }
+
+    @Transaction
     suspend fun submitAnswer(
         record: AttemptRecord,
         existingWrong: WrongRecord?,
         deferMastered: Boolean = false,
-        isRebrush: Boolean = false
+        isRebrush: Boolean = false,
+        masteryThreshold: Int = 1
     ) {
         insertAttempt(record)
         if (!record.correctKnown) return
@@ -538,7 +594,8 @@ interface RecordDao {
                         wrongCount = existingWrong.wrongCount + 1,
                         lastWrongAt = record.answeredAt,
                         mastered = false,
-                        rebrushFailed = existingWrong.rebrushFailed || isRebrush
+                        rebrushFailed = existingWrong.rebrushFailed || isRebrush,
+                        correctStreak = 0
                     )
                 )
             } else {
@@ -548,12 +605,18 @@ interface RecordDao {
                         bankId = record.bankId,
                         wrongCount = 1,
                         lastWrongAt = record.answeredAt,
-                        rebrushFailed = isRebrush
+                        rebrushFailed = isRebrush,
+                        correctStreak = 0
                     )
                 )
             }
-        } else if (existingWrong != null && !deferMastered) {
-            markMastered(record.questionId)
+        } else if (existingWrong != null && !deferMastered && !existingWrong.mastered) {
+            val next = existingWrong.correctStreak + 1
+            if (next >= masteryThreshold.coerceIn(1, 5)) {
+                upsertWrong(existingWrong.copy(mastered = true, rebrushFailed = false, correctStreak = next))
+            } else {
+                upsertWrong(existingWrong.copy(correctStreak = next))
+            }
         }
     }
 }

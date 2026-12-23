@@ -177,7 +177,9 @@ data class WrongRecord(
     /** 重点标记：错题本里可单独成组复刷（不依赖是否还在未掌握列表里） */
     val flagged: Boolean = false,
     /** 重刷错题后仍做错：仅用于错题本卡片打 tag 与「重刷仍未掌握」特殊章节 */
-    val rebrushFailed: Boolean = false
+    val rebrushFailed: Boolean = false,
+    /** 连续做对次数（达到设置的掌握阈值后自动标为已掌握，中途答错清零） */
+    val correctStreak: Int = 0
 )
 
 /** 收藏 */

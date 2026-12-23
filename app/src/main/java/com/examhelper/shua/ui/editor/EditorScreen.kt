@@ -489,40 +489,83 @@ fun EditorScreen(
                 shape = RoundedCornerShape(18.dp),
                 elevation = 12.dp
             ) {
-                Row(
+                Column(
                     Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
-                        "已选 ${state.selectedIds.size} 题",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = extra.terracottaDeep,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        onClick = vm::openMoveDialog,
-                        shape = RoundedCornerShape(11.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = extra.terracotta),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("移动到某章后", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            "已选 ${state.selectedIds.size} 题",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = extra.terracottaDeep,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                            onClick = vm::clearSelection,
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                        ) {
+                            Text("清空", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
                     }
-                    TextButton(
-                        onClick = vm::openMultiRenameDialog,
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("改章名", style = MaterialTheme.typography.labelMedium, color = extra.amber)
-                    }
-                    TextButton(
-                        onClick = vm::clearSelection,
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp)
-                    ) {
-                        Text("清空", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Button(
+                            onClick = vm::openMoveDialog,
+                            shape = RoundedCornerShape(11.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = extra.terracotta),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("移动到某章后", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
+                        TextButton(
+                            onClick = vm::openMultiRenameDialog,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Text("改章名", style = MaterialTheme.typography.labelMedium, color = extra.amber, maxLines = 1)
+                        }
+                        Button(
+                            onClick = vm::openMultiDeleteDialog,
+                            shape = RoundedCornerShape(11.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.error,
+                                contentColor = MaterialTheme.colorScheme.onError
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("删除", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                        }
                     }
                 }
             }
         }
+    }
+
+    if (state.showMultiDeleteDialog) {
+        AlertDialog(
+            onDismissRequest = vm::closeMultiDeleteDialog,
+            title = { Text("批量删除题目？", style = serifTitle(17.sp, FontWeight.Medium)) },
+            text = {
+                Text(
+                    "确定删除选中的 ${state.selectedIds.size} 道题目吗？其关联的作答记录、错题、收藏和斩题也会一并清理，此操作不可撤销。",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = vm::confirmMultiDelete) {
+                    Text("确认删除", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = vm::closeMultiDeleteDialog) { Text("取消") }
+            }
+        )
     }
 
     if (state.showBatchDialog) {
