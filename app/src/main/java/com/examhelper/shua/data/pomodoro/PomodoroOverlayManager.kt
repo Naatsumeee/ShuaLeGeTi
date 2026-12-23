@@ -475,7 +475,7 @@ class PomodoroOverlayManager(
                 current.findViewWithTag<TextView>("panel_stats")?.text =
                     "今日专注 ${state.stats.todayCount} 次 · ${state.stats.todayMinutes} 分钟\n累计专注 ${state.stats.totalCount} 次 · ${state.stats.totalMinutes} 分钟"
                 current.findViewWithTag<TextView>("panel_header")?.text =
-                    if (isBreakPrompt) "专注完成 · 强制休息中" else phaseHeader(state.phase)
+                    if (isBreakPrompt) "专注完成" else phaseHeader(state.phase)
                 current.findViewWithTag<TextView>("panel_pause_btn")?.text = if (state.phase.isRunning) "暂停" else "继续"
                 return
             }
@@ -542,7 +542,7 @@ class PomodoroOverlayManager(
 
         val header = TextView(context).apply {
             tag = "panel_header"
-            text = if (isBreakPrompt) "专注完成 · 强制休息中" else phaseHeader(state.phase)
+            text = if (isBreakPrompt) "专注完成" else phaseHeader(state.phase)
             textSize = if (isBreakPrompt) 21f else 17f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.rgb(28, 27, 25))

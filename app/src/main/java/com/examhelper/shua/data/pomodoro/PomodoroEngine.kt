@@ -123,4 +123,39 @@ object PomodoroEngine {
     ): Boolean = topPackage == selfPackage ||
         topPackage == "com.android.systemui" ||
         (topPackage != null && topPackage in whitelist)
+
+    /** 增强模式白名单候选应用筛选与排序：始终包含已选与系统桌面，搜索时全量检索系统应用 */
+    fun filterAndSortWhitelistApps(
+        apps: List<WhitelistAppEntry>,
+        selected: Set<String>,
+        query: String,
+        showAllSystem: Boolean
+    ): List<WhitelistAppEntry> {
+        val q = query.trim().lowercase()
+        val filtered = apps.filter { app ->
+            val visible = q.isNotEmpty() ||
+                showAllSystem ||
+                app.packageName in selected ||
+                app.isHomeLauncher ||
+                app.hasLauncherEntry
+            if (!visible) return@filter false
+            if (q.isEmpty()) true
+            else app.label.lowercase().contains(q) || app.packageName.lowercase().contains(q)
+        }
+        return filtered.sortedWith(
+            compareByDescending<WhitelistAppEntry> { it.packageName in selected }
+                .thenByDescending { it.isHomeLauncher }
+                .thenByDescending { it.hasLauncherEntry && !it.isSystemApp }
+                .thenByDescending { it.hasLauncherEntry }
+                .thenBy { it.label.lowercase() }
+        )
+    }
 }
+
+data class WhitelistAppEntry(
+    val packageName: String,
+    val label: String,
+    val isHomeLauncher: Boolean = false,
+    val isSystemApp: Boolean = false,
+    val hasLauncherEntry: Boolean = false
+)

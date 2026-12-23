@@ -6,7 +6,7 @@ import kotlin.math.exp
 import kotlin.math.sin
 import kotlin.math.tanh
 
-/** 6 套纯 Kotlin PCM 合成音效风格 */
+/** 5 套纯 Kotlin PCM 合成音效风格 */
 enum class SoundPack(val id: String, val label: String, val desc: String) {
     GROOVE_SYNTH("groove_synth", "节奏合成器", "圆润合成器与轻鼓点"),
     SHORT_BELL("short_bell", "短促清铃", "利落明快的短促铃声"),
@@ -56,15 +56,22 @@ object SoundSynthesizer {
             SoundPack.SOFT_PIANO -> renderSoftPiano(buf, event)
             SoundPack.CHIP_ARCADE -> renderChipArcade(buf, event)
         }
+        // 温和峰值归一化（保持音色比例不变，避免清铃/风铃在中低媒体音量下偏轻）
+        var peak = 0.0
+        for (v in buf) {
+            val a = kotlin.math.abs(v)
+            if (a > peak) peak = a
+        }
+        val gain = if (peak > 1e-6) (0.88 / peak).coerceIn(1.0, 2.6) else 1.0
         // 统一软限幅 + 首尾 6ms 平滑淡入淡出，避免爆音或削波
         val fadeSamples = (SAMPLE_RATE * 0.006).toInt().coerceAtLeast(1)
         val out = ShortArray(buf.size)
         for (i in buf.indices) {
-            var v = tanh(buf[i] * 1.15)
+            var v = tanh(buf[i] * gain * 1.15)
             if (i < fadeSamples) v *= i.toDouble() / fadeSamples
             val tail = buf.size - 1 - i
             if (tail < fadeSamples) v *= tail.toDouble() / fadeSamples
-            out[i] = (v.coerceIn(-1.0, 1.0) * 30000.0).toInt().toShort()
+            out[i] = (v.coerceIn(-1.0, 1.0) * 31000.0).toInt().toShort()
         }
         return out
     }

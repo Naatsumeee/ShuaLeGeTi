@@ -1,6 +1,7 @@
 package com.examhelper.shua
 
 import com.examhelper.shua.data.pomodoro.PomodoroEngine
+import com.examhelper.shua.data.pomodoro.WhitelistAppEntry
 import com.examhelper.shua.ui.sound.SoundEvent
 import com.examhelper.shua.ui.sound.SoundPack
 import com.examhelper.shua.ui.sound.SoundSynthesizer
@@ -64,5 +65,31 @@ class Round3PomodoroAndSfxTest {
         assertTrue(PomodoroEngine.shouldBypassEnhancedGuard("com.tencent.mm", self, wl))
         assertFalse(PomodoroEngine.shouldBypassEnhancedGuard("com.ss.android.ugc.aweme", self, wl))
         assertFalse(PomodoroEngine.shouldBypassEnhancedGuard(null, self, wl))
+    }
+
+    @Test
+    fun `whitelist picker exposes system launcher by default and searches hidden system apps`() {
+        val apps = listOf(
+            WhitelistAppEntry("com.tencent.mm", "微信", isHomeLauncher = false, isSystemApp = false, hasLauncherEntry = true),
+            WhitelistAppEntry("com.miui.home", "系统桌面", isHomeLauncher = true, isSystemApp = true, hasLauncherEntry = false),
+            WhitelistAppEntry("com.android.settings", "设置", isHomeLauncher = false, isSystemApp = true, hasLauncherEntry = true),
+            WhitelistAppEntry("com.android.incallui", "电话界面", isHomeLauncher = false, isSystemApp = true, hasLauncherEntry = false)
+        )
+
+        // 默认视图：系统桌面排在最前（未选前），无桌面图标的底层系统应用暂隐藏
+        val defaultList = PomodoroEngine.filterAndSortWhitelistApps(apps, emptySet(), "", showAllSystem = false)
+        assertEquals(listOf("com.miui.home", "com.tencent.mm", "com.android.settings"), defaultList.map { it.packageName })
+
+        // 搜索时无需打开开关也能直接检索系统应用和包名
+        val searchHome = PomodoroEngine.filterAndSortWhitelistApps(apps, emptySet(), "桌面", showAllSystem = false)
+        assertEquals(listOf("com.miui.home"), searchHome.map { it.packageName })
+        val searchHiddenSys = PomodoroEngine.filterAndSortWhitelistApps(apps, emptySet(), "incallui", showAllSystem = false)
+        assertEquals(listOf("com.android.incallui"), searchHiddenSys.map { it.packageName })
+
+        // 开启显示全部系统应用时完整露出
+        val allSys = PomodoroEngine.filterAndSortWhitelistApps(apps, setOf("com.android.settings"), "", showAllSystem = true)
+        assertEquals(4, allSys.size)
+        assertEquals("com.android.settings", allSys.first().packageName)
+        assertEquals("com.miui.home", allSys[1].packageName)
     }
 }

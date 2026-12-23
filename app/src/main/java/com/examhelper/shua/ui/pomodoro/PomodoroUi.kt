@@ -157,7 +157,7 @@ fun PomodoroDialog(controller: PomodoroController) {
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(Icons.Filled.Timer, contentDescription = null, tint = extra.terracotta, modifier = Modifier.size(22.dp))
-                    Text("专注完成 · 强制休息中", style = serifTitle(21.sp, FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
+                    Text("专注完成", style = serifTitle(21.sp, FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
                 }
                 Text(
                     state.finishedQuote.ifBlank { "站起来活动一下、看看远处，让大脑充个电。" },
@@ -562,7 +562,7 @@ private fun PermissionRow(
     }
 }
 
-/** 增强模式应用白名单二级选择弹窗 */
+/** 增强模式应用白名单二级选择弹窗（支持系统桌面与全部系统应用检索） */
 @Composable
 private fun PomodoroWhitelistDialog(
     selected: Set<String>,
@@ -573,28 +573,94 @@ private fun PomodoroWhitelistDialog(
 ) {
     val context = LocalContext.current
     var query by remember { mutableStateOf("") }
+    var showAllSystem by remember { mutableStateOf(false) }
     var draft by remember(selected) { mutableStateOf(selected) }
-    var apps by remember { mutableStateOf<List<Pair<String, String>>?>(null) }
+    var apps by remember { mutableStateOf<List<com.examhelper.shua.data.pomodoro.WhitelistAppEntry>?>(null) }
     val extra = shuaColors
 
     androidx.compose.runtime.LaunchedEffect(Unit) {
         apps = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val pm = context.packageManager
-            val intent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
+            val selfPkg = context.packageName
+
+            val homeIntent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
+                addCategory(android.content.Intent.CATEGORY_HOME)
+            }
+            val homeLabels = LinkedHashMap<String, String>()
+            runCatching {
+                (pm.queryIntentActivities(homeIntent, 0) +
+                    pm.queryIntentActivities(homeIntent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY))
+                    .forEach { info ->
+                        val pkg = info.activityInfo?.packageName ?: return@forEach
+                        if (pkg != selfPkg && pkg !in homeLabels) {
+                            homeLabels[pkg] = runCatching { info.loadLabel(pm).toString() }
+                                .getOrDefault(pkg).ifBlank { pkg }
+                        }
+                    }
+            }
+
+            val launcherIntent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
                 addCategory(android.content.Intent.CATEGORY_LAUNCHER)
             }
-            val resolved = pm.queryIntentActivities(intent, 0)
-            resolved.mapNotNull { info ->
-                val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
-                if (pkg == context.packageName) return@mapNotNull null
-                val label = runCatching { info.loadLabel(pm).toString() }.getOrDefault(pkg)
-                pkg to label
+            val launcherLabels = LinkedHashMap<String, String>()
+            runCatching {
+                pm.queryIntentActivities(launcherIntent, 0).forEach { info ->
+                    val pkg = info.activityInfo?.packageName ?: return@forEach
+                    if (pkg != selfPkg && pkg !in launcherLabels) {
+                        launcherLabels[pkg] = runCatching { info.loadLabel(pm).toString() }
+                            .getOrDefault(pkg).ifBlank { pkg }
+                    }
+                }
             }
-                .distinctBy { it.first }
-                .sortedWith(
-                    compareByDescending<Pair<String, String>> { it.first in selected }
-                        .thenBy { it.second.lowercase() }
+
+            val byPkg = LinkedHashMap<String, com.examhelper.shua.data.pomodoro.WhitelistAppEntry>()
+            val installed = runCatching {
+                pm.getInstalledApplications(android.content.pm.PackageManager.MATCH_ALL)
+            }.getOrElse {
+                runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
+            }
+            for (appInfo in installed) {
+                val pkg = appInfo.packageName ?: continue
+                if (pkg == selfPkg) continue
+                val isSystem = (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 ||
+                    (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+                val isHome = pkg in homeLabels
+                val hasLauncher = pkg in launcherLabels
+                val label = homeLabels[pkg]
+                    ?: launcherLabels[pkg]
+                    ?: runCatching { appInfo.loadLabel(pm).toString() }.getOrDefault(pkg).ifBlank { pkg }
+                byPkg[pkg] = com.examhelper.shua.data.pomodoro.WhitelistAppEntry(
+                    packageName = pkg,
+                    label = label,
+                    isHomeLauncher = isHome,
+                    isSystemApp = isSystem,
+                    hasLauncherEntry = hasLauncher
                 )
+            }
+            // 兜底补入 queryIntentActivities 返回但未在 installed 中的条目（如部分 ROM 过滤）
+            for ((pkg, label) in homeLabels) {
+                if (pkg !in byPkg) {
+                    byPkg[pkg] = com.examhelper.shua.data.pomodoro.WhitelistAppEntry(
+                        packageName = pkg,
+                        label = label,
+                        isHomeLauncher = true,
+                        isSystemApp = true,
+                        hasLauncherEntry = pkg in launcherLabels
+                    )
+                }
+            }
+            for ((pkg, label) in launcherLabels) {
+                if (pkg !in byPkg) {
+                    byPkg[pkg] = com.examhelper.shua.data.pomodoro.WhitelistAppEntry(
+                        packageName = pkg,
+                        label = label,
+                        isHomeLauncher = pkg in homeLabels,
+                        isSystemApp = false,
+                        hasLauncherEntry = true
+                    )
+                }
+            }
+            byPkg.values.toList()
         }
     }
 
@@ -627,57 +693,120 @@ private fun PomodoroWhitelistDialog(
                 androidx.compose.material3.OutlinedTextField(
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("搜索应用名或包名", fontSize = 13.sp) },
+                    placeholder = { Text("搜索应用名或包名（如 桌面 / 设置）", fontSize = 13.sp) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showAllSystem = !showAllSystem }
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    androidx.compose.material3.Checkbox(
+                        checked = showAllSystem,
+                        onCheckedChange = { showAllSystem = it },
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "显示全部系统应用（搜索时自动包含）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 val list = apps
                 if (list == null) {
                     Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
                         androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(28.dp))
                     }
                 } else {
-                    val q = query.trim().lowercase()
-                    val filtered = if (q.isEmpty()) list else list.filter { (pkg, label) ->
-                        label.lowercase().contains(q) || pkg.lowercase().contains(q)
+                    // 排序以打开弹窗时的已选集合为准，勾选过程中列表不跳动
+                    val filtered = remember(list, selected, query, showAllSystem) {
+                        PomodoroEngine.filterAndSortWhitelistApps(
+                            apps = list,
+                            selected = selected,
+                            query = query,
+                            showAllSystem = showAllSystem
+                        )
                     }
-                    androidx.compose.foundation.lazy.LazyColumn(
-                        Modifier.fillMaxWidth().height(260.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        items(filtered.size, key = { filtered[it].first }) { idx ->
-                            val (pkg, label) = filtered[idx]
-                            val checked = pkg in draft
-                            Row(
-                                Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
-                                        draft = if (checked) draft - pkg else draft + pkg
-                                    }
-                                    .padding(horizontal = 4.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                androidx.compose.material3.Checkbox(
-                                    checked = checked,
-                                    onCheckedChange = { on ->
-                                        draft = if (on) draft + pkg else draft - pkg
-                                    }
-                                )
-                                Column(Modifier.weight(1f)) {
-                                    Text(
-                                        label,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
-                                        maxLines = 1
+                    if (filtered.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                "未找到匹配应用",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        androidx.compose.foundation.lazy.LazyColumn(
+                            Modifier.fillMaxWidth().height(260.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            items(filtered.size, key = { filtered[it].packageName }) { idx ->
+                                val item = filtered[idx]
+                                val pkg = item.packageName
+                                val checked = pkg in draft
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            draft = if (checked) draft - pkg else draft + pkg
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    androidx.compose.material3.Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { on ->
+                                            draft = if (on) draft + pkg else draft - pkg
+                                        }
                                     )
-                                    Text(
-                                        pkg,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        color = MaterialTheme.colorScheme.outline,
-                                        maxLines = 1
-                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                item.label,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                                maxLines = 1,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (item.isHomeLauncher) {
+                                                Text(
+                                                    "桌面",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                    color = extra.terracottaDeep,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(extra.terracottaSoft)
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            } else if (item.isSystemApp) {
+                                                Text(
+                                                    "系统",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            pkg,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = MaterialTheme.colorScheme.outline,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
                         }

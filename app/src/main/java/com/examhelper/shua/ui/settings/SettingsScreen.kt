@@ -2,6 +2,7 @@ package com.examhelper.shua.ui.settings
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -29,7 +30,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.FileOpen
@@ -216,92 +220,20 @@ fun SettingsScreen(
                         DividerLine()
                         SettingSwitchRow(
                             title = "音效反馈",
-                            subtitle = "做题判分与番茄钟提示音（5 套纯本地合成风格，可自由混搭）",
+                            subtitle = "做题判分与番茄钟提示音",
                             checked = ui.soundEnabled,
                             onCheckedChange = vm::setSoundEnabled
                         )
                         if (ui.soundEnabled) {
-                            DividerLine()
-                            Column(
-                                Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Row(
-                                    Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("音效音量", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
-                                    MonoText("${(ui.soundVolume * 100).toInt()}%", size = 12.sp, color = extra.terracottaDeep)
-                                }
-                                Slider(
-                                    value = ui.soundVolume,
-                                    onValueChange = vm::setSoundVolume,
-                                    onValueChangeFinished = {
-                                        vm.previewSound(ui.studySoundPack, com.examhelper.shua.ui.sound.SoundEvent.CORRECT)
-                                    },
-                                    valueRange = 0.1f..1.0f
-                                )
-                                Text(
-                                    "做题音效风格（点选即试听）",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                androidx.compose.foundation.layout.FlowRow(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    com.examhelper.shua.ui.sound.SoundPack.entries.forEach { pack ->
-                                        FilterChip(
-                                            selected = ui.studySoundPack == pack,
-                                            onClick = { vm.setStudySoundPack(pack) },
-                                            label = { Text(pack.label, fontSize = 11.sp) }
-                                        )
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    TextButton(
-                                        onClick = { vm.previewSound(ui.studySoundPack, com.examhelper.shua.ui.sound.SoundEvent.CORRECT) },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                    ) { Text("试听答对", fontSize = 12.sp, color = extra.terracotta) }
-                                    TextButton(
-                                        onClick = { vm.previewSound(ui.studySoundPack, com.examhelper.shua.ui.sound.SoundEvent.WRONG) },
-                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
-                                    ) { Text("试听答错", fontSize = 12.sp, color = extra.sage) }
-                                }
-                                Text(
-                                    "番茄钟音效风格（点选即试听）",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                androidx.compose.foundation.layout.FlowRow(
-                                    Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    com.examhelper.shua.ui.sound.SoundPack.entries.forEach { pack ->
-                                        FilterChip(
-                                            selected = ui.pomodoroSoundPack == pack,
-                                            onClick = { vm.setPomodoroSoundPack(pack) },
-                                            label = { Text(pack.label, fontSize = 11.sp) }
-                                        )
-                                    }
-                                }
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    TextButton(
-                                        onClick = { vm.previewSound(ui.pomodoroSoundPack, com.examhelper.shua.ui.sound.SoundEvent.POMODORO_START) },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                    ) { Text("开启", fontSize = 12.sp, color = extra.terracotta) }
-                                    TextButton(
-                                        onClick = { vm.previewSound(ui.pomodoroSoundPack, com.examhelper.shua.ui.sound.SoundEvent.POMODORO_FOCUS_END) },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                    ) { Text("专注结束", fontSize = 12.sp, color = extra.terracotta) }
-                                    TextButton(
-                                        onClick = { vm.previewSound(ui.pomodoroSoundPack, com.examhelper.shua.ui.sound.SoundEvent.POMODORO_BREAK_END) },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                    ) { Text("休息结束", fontSize = 12.sp, color = extra.terracotta) }
-                                }
-                            }
+                            SoundConfigMenu(
+                                soundVolume = ui.soundVolume,
+                                studyPack = ui.studySoundPack,
+                                pomodoroPack = ui.pomodoroSoundPack,
+                                onVolumeChange = vm::setSoundVolume,
+                                onSelectStudyPack = vm::setStudySoundPack,
+                                onSelectPomodoroPack = vm::setPomodoroSoundPack,
+                                onPreview = vm::previewSound
+                            )
                         }
                         DividerLine()
                         SettingSwitchRow(
@@ -1123,6 +1055,264 @@ private fun ReasonEffortSelector(
                     fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (on) extra.terracottaDeep else MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SoundConfigMenu(
+    soundVolume: Float,
+    studyPack: com.examhelper.shua.ui.sound.SoundPack,
+    pomodoroPack: com.examhelper.shua.ui.sound.SoundPack,
+    onVolumeChange: (Float) -> Unit,
+    onSelectStudyPack: (com.examhelper.shua.ui.sound.SoundPack) -> Unit,
+    onSelectPomodoroPack: (com.examhelper.shua.ui.sound.SoundPack) -> Unit,
+    onPreview: (com.examhelper.shua.ui.sound.SoundPack, com.examhelper.shua.ui.sound.SoundEvent) -> Unit
+) {
+    val extra = shuaColors
+    var expanded by remember { mutableStateOf(false) }
+    var volumeDraft by remember { mutableFloatStateOf(soundVolume) }
+    LaunchedEffect(soundVolume) { volumeDraft = soundVolume }
+
+    DividerLine()
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable {
+                Haptics.tap()
+                expanded = !expanded
+            }
+            .padding(horizontal = 14.dp, vertical = 11.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                "音效搭配与音量",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                "做题：${studyPack.label} · 番茄：${pomodoroPack.label} · ${(volumeDraft * 100).roundToInt()}%",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Spacer(Modifier.width(8.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                if (expanded) "收起" else "配置",
+                style = MaterialTheme.typography.labelSmall,
+                color = extra.terracotta,
+                fontWeight = FontWeight.Medium
+            )
+            Icon(
+                if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                contentDescription = if (expanded) "收起音效配置" else "展开音效配置",
+                tint = extra.terracotta,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+
+    AnimatedVisibility(visible = expanded) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .padding(start = 14.dp, end = 14.dp, bottom = 12.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.38f))
+                .border(0.75.dp, extra.creamLine, RoundedCornerShape(12.dp))
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // 音量滑块
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "音效音量",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    MonoText(
+                        "${(volumeDraft * 100).roundToInt()}%",
+                        size = 12.sp,
+                        color = extra.terracottaDeep,
+                        weight = FontWeight.SemiBold
+                    )
+                }
+                Slider(
+                    value = volumeDraft,
+                    onValueChange = {
+                        volumeDraft = it
+                        onVolumeChange(it)
+                    },
+                    onValueChangeFinished = {
+                        onVolumeChange(volumeDraft)
+                        onPreview(studyPack, com.examhelper.shua.ui.sound.SoundEvent.CORRECT)
+                    },
+                    valueRange = 0.1f..1.0f,
+                    modifier = Modifier.fillMaxWidth().height(28.dp),
+                    colors = SliderDefaults.colors(
+                        thumbColor = extra.terracotta,
+                        activeTrackColor = extra.terracotta,
+                        inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                )
+            }
+
+            DividerLine()
+
+            // 做题音效风格
+            SoundPackPickerGroup(
+                title = "做题音效",
+                selected = studyPack,
+                onSelect = onSelectStudyPack,
+                previews = listOf(
+                    "答对" to com.examhelper.shua.ui.sound.SoundEvent.CORRECT,
+                    "答错" to com.examhelper.shua.ui.sound.SoundEvent.WRONG
+                ),
+                onPreview = { ev -> onPreview(studyPack, ev) }
+            )
+
+            DividerLine()
+
+            // 番茄钟音效风格
+            SoundPackPickerGroup(
+                title = "番茄钟音效",
+                selected = pomodoroPack,
+                onSelect = onSelectPomodoroPack,
+                previews = listOf(
+                    "开始专注" to com.examhelper.shua.ui.sound.SoundEvent.POMODORO_START,
+                    "专注结束" to com.examhelper.shua.ui.sound.SoundEvent.POMODORO_FOCUS_END,
+                    "休息结束" to com.examhelper.shua.ui.sound.SoundEvent.POMODORO_BREAK_END
+                ),
+                onPreview = { ev -> onPreview(pomodoroPack, ev) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun SoundPackPickerGroup(
+    title: String,
+    selected: com.examhelper.shua.ui.sound.SoundPack,
+    onSelect: (com.examhelper.shua.ui.sound.SoundPack) -> Unit,
+    previews: List<Pair<String, com.examhelper.shua.ui.sound.SoundEvent>>,
+    onPreview: (com.examhelper.shua.ui.sound.SoundEvent) -> Unit
+) {
+    val extra = shuaColors
+    val rows = remember { com.examhelper.shua.ui.sound.SoundPack.entries.chunked(3) }
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                title,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                selected.desc,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+                textAlign = androidx.compose.ui.text.style.TextAlign.End
+            )
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            rows.forEach { rowPacks ->
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    rowPacks.forEach { pack ->
+                        val active = pack == selected
+                        Box(
+                            Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (active) extra.terracotta.copy(alpha = 0.16f)
+                                    else MaterialTheme.colorScheme.surface
+                                )
+                                .border(
+                                    1.dp,
+                                    if (active) extra.terracotta.copy(alpha = 0.6f)
+                                    else extra.creamLine,
+                                    RoundedCornerShape(9.dp)
+                                )
+                                .clickable {
+                                    Haptics.tap()
+                                    onSelect(pack)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                pack.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (active) extra.terracottaDeep else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    repeat(3 - rowPacks.size) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            previews.forEach { (label, ev) ->
+                Row(
+                    Modifier
+                        .weight(1f)
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(extra.terracotta.copy(alpha = 0.08f))
+                        .clickable { onPreview(ev) }
+                        .padding(horizontal = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = extra.terracottaDeep,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Spacer(Modifier.width(2.dp))
+                    Text(
+                        label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = extra.terracottaDeep,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
         }
     }
