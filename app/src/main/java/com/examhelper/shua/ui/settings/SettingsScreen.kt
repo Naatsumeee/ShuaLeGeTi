@@ -100,6 +100,7 @@ internal val ABOUT_ICON_RES = R.drawable.ic_launcher_foreground
 internal val SPONSOR_WECHAT_RES = R.drawable.sponsor_wechat
 internal val SPONSOR_ALIPAY_RES = R.drawable.sponsor_alipay
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     contentPadding: PaddingValues = PaddingValues(0.dp),
@@ -209,6 +210,96 @@ fun SettingsScreen(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                            }
+                        }
+                        DividerLine()
+                        SettingSwitchRow(
+                            title = "音效反馈",
+                            subtitle = "做题判分与番茄钟提示音（6 套纯本地合成风格）",
+                            checked = ui.soundEnabled,
+                            onCheckedChange = vm::setSoundEnabled
+                        )
+                        if (ui.soundEnabled) {
+                            DividerLine()
+                            Column(
+                                Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("音效音量", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                    MonoText("${(ui.soundVolume * 100).toInt()}%", size = 12.sp, color = extra.terracottaDeep)
+                                }
+                                Slider(
+                                    value = ui.soundVolume,
+                                    onValueChange = vm::setSoundVolume,
+                                    onValueChangeFinished = {
+                                        vm.previewSound(ui.studySoundPack, com.examhelper.shua.ui.sound.SoundEvent.CORRECT)
+                                    },
+                                    valueRange = 0.1f..1.0f
+                                )
+                                Text(
+                                    "做题音效风格（点选即试听）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                androidx.compose.foundation.layout.FlowRow(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    com.examhelper.shua.ui.sound.SoundPack.entries.forEach { pack ->
+                                        FilterChip(
+                                            selected = ui.studySoundPack == pack,
+                                            onClick = { vm.setStudySoundPack(pack) },
+                                            label = { Text(pack.label, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(
+                                        onClick = { vm.previewSound(ui.studySoundPack, com.examhelper.shua.ui.sound.SoundEvent.CORRECT) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) { Text("试听答对", fontSize = 12.sp, color = extra.terracotta) }
+                                    TextButton(
+                                        onClick = { vm.previewSound(ui.studySoundPack, com.examhelper.shua.ui.sound.SoundEvent.WRONG) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) { Text("试听答错", fontSize = 12.sp, color = extra.sage) }
+                                }
+                                Text(
+                                    "番茄钟音效风格（点选即试听）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                androidx.compose.foundation.layout.FlowRow(
+                                    Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    com.examhelper.shua.ui.sound.SoundPack.entries.forEach { pack ->
+                                        FilterChip(
+                                            selected = ui.pomodoroSoundPack == pack,
+                                            onClick = { vm.setPomodoroSoundPack(pack) },
+                                            label = { Text(pack.label, fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TextButton(
+                                        onClick = { vm.previewSound(ui.pomodoroSoundPack, com.examhelper.shua.ui.sound.SoundEvent.POMODORO_START) },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                    ) { Text("开启", fontSize = 12.sp, color = extra.terracotta) }
+                                    TextButton(
+                                        onClick = { vm.previewSound(ui.pomodoroSoundPack, com.examhelper.shua.ui.sound.SoundEvent.POMODORO_FOCUS_END) },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                    ) { Text("专注结束", fontSize = 12.sp, color = extra.terracotta) }
+                                    TextButton(
+                                        onClick = { vm.previewSound(ui.pomodoroSoundPack, com.examhelper.shua.ui.sound.SoundEvent.POMODORO_BREAK_END) },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                    ) { Text("休息结束", fontSize = 12.sp, color = extra.terracotta) }
                                 }
                             }
                         }

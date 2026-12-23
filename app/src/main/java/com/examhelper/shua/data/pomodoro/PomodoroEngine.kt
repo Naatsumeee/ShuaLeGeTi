@@ -41,6 +41,8 @@ data class PomodoroState(
     val focusMinutes: Int = 25,
     val breakMinutes: Int = 5,
     val enhancedMode: Boolean = false,
+    val whitelistPackages: Set<String> = emptySet(),
+    val showBreakPrompt: Boolean = false,
     val totalDurationMs: Long = 25 * 60_000L,
     val remainingMs: Long = 25 * 60_000L,
     val endEpochMs: Long = 0L,
@@ -112,4 +114,13 @@ object PomodoroEngine {
         val idx = ((seed % QUOTES.size) + QUOTES.size) % QUOTES.size
         return QUOTES[idx.toInt()]
     }
+
+    /** 增强模式防切出白名单判定：自身、系统界面或用户白名单应用均不拉回 */
+    fun shouldBypassEnhancedGuard(
+        topPackage: String?,
+        selfPackage: String,
+        whitelist: Set<String>
+    ): Boolean = topPackage == selfPackage ||
+        topPackage == "com.android.systemui" ||
+        (topPackage != null && topPackage in whitelist)
 }

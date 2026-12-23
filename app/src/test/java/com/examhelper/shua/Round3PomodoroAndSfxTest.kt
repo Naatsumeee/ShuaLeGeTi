@@ -1,0 +1,65 @@
+package com.examhelper.shua
+
+import com.examhelper.shua.data.pomodoro.PomodoroEngine
+import com.examhelper.shua.ui.sound.SoundEvent
+import com.examhelper.shua.ui.sound.SoundPack
+import com.examhelper.shua.ui.sound.SoundSynthesizer
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import kotlin.math.abs
+
+class Round3PomodoroAndSfxTest {
+
+    @Test
+    fun `synthesizer generates 30 valid non-silent WAVs and exports preview directory`() {
+        val rootDir = File(System.getProperty("user.dir") ?: ".").let { cwd ->
+            if (cwd.name == "app") cwd.parentFile ?: cwd else cwd
+        }
+        val previewBase = File(rootDir, "output/sfx-preview")
+        var generatedCount = 0
+
+        for (pack in SoundPack.entries) {
+            val packDir = File(previewBase, pack.id)
+            packDir.mkdirs()
+            for (event in SoundEvent.entries) {
+                val pcm = SoundSynthesizer.synthesizePcm(pack, event)
+                assertTrue("${pack.id}/${event.id} pcm too short", pcm.size > 4000)
+                val peak = pcm.maxOf { abs(it.toInt()) }
+                assertTrue("${pack.id}/${event.id} appears silent (peak=$peak)", peak > 1000)
+
+                val wav = SoundSynthesizer.synthesizeWav(pack, event)
+                assertEquals(44 + pcm.size * 2, wav.size)
+                assertEquals("RIFF", String(wav, 0, 4, Charsets.US_ASCII))
+                assertEquals("WAVE", String(wav, 8, 4, Charsets.US_ASCII))
+                assertEquals("fmt ", String(wav, 12, 4, Charsets.US_ASCII))
+                assertEquals("data", String(wav, 36, 4, Charsets.US_ASCII))
+
+                File(packDir, "${event.id}.wav").writeBytes(wav)
+                generatedCount++
+            }
+        }
+        assertEquals(30, generatedCount)
+    }
+
+    @Test
+    fun `sound pack lookup falls back safely`() {
+        assertEquals(SoundPack.GROOVE_SYNTH, SoundPack.fromId("groove_synth"))
+        assertEquals(SoundPack.WIND_CHIME, SoundPack.fromId("wind_chime"))
+        assertEquals(SoundPack.CRISP_MARIMBA, SoundPack.fromId("unknown_id"))
+        assertEquals(SoundPack.CRISP_MARIMBA, SoundPack.fromId(null))
+    }
+
+    @Test
+    fun `enhanced guard respects self, systemui, and user whitelist`() {
+        val self = "com.examhelper.shua"
+        val wl = setOf("com.tencent.mm", "com.android.calculator2")
+        assertTrue(PomodoroEngine.shouldBypassEnhancedGuard(self, self, wl))
+        assertTrue(PomodoroEngine.shouldBypassEnhancedGuard("com.android.systemui", self, wl))
+        assertTrue(PomodoroEngine.shouldBypassEnhancedGuard("com.tencent.mm", self, wl))
+        assertFalse(PomodoroEngine.shouldBypassEnhancedGuard("com.ss.android.ugc.aweme", self, wl))
+        assertFalse(PomodoroEngine.shouldBypassEnhancedGuard(null, self, wl))
+    }
+}

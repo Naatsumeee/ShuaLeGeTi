@@ -81,6 +81,19 @@ class PomodoroOverlayManager(
             state.phase == PomodoroPhase.IDLE -> {
                 removeAll()
             }
+            state.phase.isBreak && state.showBreakPrompt -> {
+                if (lastPhase != state.phase || !panelVisible || panelCard?.tag != "break_prompt") {
+                    dockAnimator?.cancel()
+                    isDockedHidden = false
+                    panelConfirmStop = false
+                    panelVisible = true
+                    hideShield()
+                    removeOrb()
+                    showOrUpdatePanel(state, animateIn = true)
+                } else {
+                    showOrUpdatePanel(state, animateIn = false)
+                }
+            }
             state.phase.isFinished -> {
                 if (lastPhase != state.phase) {
                     dockAnimator?.cancel()
@@ -448,15 +461,21 @@ class PomodoroOverlayManager(
     }
 
     private fun showOrUpdatePanel(state: PomodoroState, animateIn: Boolean) {
+        val isBreakPrompt = state.phase.isBreak && state.showBreakPrompt
+        val expectedTag = when {
+            isBreakPrompt -> "break_prompt"
+            state.phase.isFinished -> "finished"
+            else -> "config"
+        }
         val current = panelCard
         if (current != null && panelBackdrop != null) {
             val tag = current.tag as? String
-            val expectedTag = if (state.phase.isFinished) "finished" else "config"
             if (tag == expectedTag) {
                 current.findViewWithTag<TextView>("panel_timer")?.text = PomodoroEngine.formatCountdown(state.remainingMs)
                 current.findViewWithTag<TextView>("panel_stats")?.text =
                     "今日专注 ${state.stats.todayCount} 次 · ${state.stats.todayMinutes} 分钟\n累计专注 ${state.stats.totalCount} 次 · ${state.stats.totalMinutes} 分钟"
-                current.findViewWithTag<TextView>("panel_header")?.text = phaseHeader(state.phase)
+                current.findViewWithTag<TextView>("panel_header")?.text =
+                    if (isBreakPrompt) "专注完成 · 强制休息中" else phaseHeader(state.phase)
                 current.findViewWithTag<TextView>("panel_pause_btn")?.text = if (state.phase.isRunning) "暂停" else "继续"
                 return
             }
@@ -466,54 +485,91 @@ class PomodoroOverlayManager(
         val backdrop = object : FrameLayout(context) {
             override fun dispatchKeyEvent(event: KeyEvent): Boolean {
                 if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
-                    if (state.phase.isFinished) {
-                        panelVisible = false
-                        removePanelImmediate()
-                        controller.dismissFinished()
-                    } else {
-                        collapsePanelToOrb()
+                    when {
+                        isBreakPrompt -> {
+                            controller.dismissBreakPrompt()
+                            collapsePanelToOrb()
+                        }
+                        state.phase.isFinished -> {
+                            panelVisible = false
+                            removePanelImmediate()
+                            controller.dismissFinished()
+                        }
+                        else -> collapsePanelToOrb()
                     }
                     return true
                 }
                 return super.dispatchKeyEvent(event)
             }
         }.apply {
-            setBackgroundColor(Color.argb(88, 0, 0, 0))
+            setBackgroundColor(Color.argb(if (isBreakPrompt) 128 else 88, 0, 0, 0))
             isFocusableInTouchMode = true
             setOnClickListener {
-                if (state.phase.isFinished) {
-                    panelVisible = false
-                    removePanelImmediate()
-                    controller.dismissFinished()
-                } else {
-                    Haptics.tick()
-                    collapsePanelToOrb()
+                when {
+                    isBreakPrompt -> {
+                        Haptics.tick()
+                        controller.dismissBreakPrompt()
+                        collapsePanelToOrb()
+                    }
+                    state.phase.isFinished -> {
+                        panelVisible = false
+                        removePanelImmediate()
+                        controller.dismissFinished()
+                    }
+                    else -> {
+                        Haptics.tick()
+                        collapsePanelToOrb()
+                    }
                 }
             }
         }
 
         val card = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            tag = if (state.phase.isFinished) "finished" else "config"
+            tag = expectedTag
             isClickable = true // 拦截内部点击，不触发蒙层关闭
-            background = roundedBg(Color.rgb(255, 253, 248), dp(24f)).apply {
-                setStroke(dp(1.2f), state.accentColorArgb)
+            background = roundedBg(Color.rgb(255, 253, 248), dp(26f)).apply {
+                setStroke(dp(if (isBreakPrompt) 1.8f else 1.2f), state.accentColorArgb)
             }
-            setPadding(dp(20f), dp(18f), dp(20f), dp(18f))
-            elevation = dp(10f).toFloat()
+            setPadding(
+                dp(if (isBreakPrompt) 24f else 20f),
+                dp(if (isBreakPrompt) 26f else 18f),
+                dp(if (isBreakPrompt) 24f else 20f),
+                dp(if (isBreakPrompt) 24f else 18f)
+            )
+            elevation = dp(12f).toFloat()
         }
 
         val header = TextView(context).apply {
             tag = "panel_header"
-            text = phaseHeader(state.phase)
-            textSize = 17f
+            text = if (isBreakPrompt) "专注完成 · 强制休息中" else phaseHeader(state.phase)
+            textSize = if (isBreakPrompt) 21f else 17f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(Color.rgb(28, 27, 25))
             gravity = Gravity.CENTER
         }
         card.addView(header)
 
-        if (state.phase.isFinished) {
+        if (isBreakPrompt) {
+            val quoteTv = TextView(context).apply {
+                text = state.finishedQuote.ifBlank { "站起来活动一下、看看远处，让大脑充个电。" }
+                textSize = 14f
+                setTextColor(Color.rgb(90, 84, 73))
+                gravity = Gravity.CENTER
+                setPadding(0, dp(10f), 0, dp(4f))
+            }
+            card.addView(quoteTv)
+            val timerTv = TextView(context).apply {
+                tag = "panel_timer"
+                text = PomodoroEngine.formatCountdown(state.remainingMs)
+                textSize = 44f
+                typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+                setTextColor(state.accentColorArgb)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(12f), 0, dp(14f))
+            }
+            card.addView(timerTv)
+        } else if (state.phase.isFinished) {
             val quoteTv = TextView(context).apply {
                 text = state.finishedQuote
                 textSize = 13.5f
@@ -546,7 +602,31 @@ class PomodoroOverlayManager(
         }
         card.addView(statsTv)
 
-        if (state.phase.isFinished) {
+        if (isBreakPrompt) {
+            val actions = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(0, dp(18f), 0, 0)
+            }
+            val closeBreakBtn = styledOverlayButton("关闭页面（继续休息）", state.accentColorArgb, Color.WHITE) {
+                Haptics.tap()
+                controller.dismissBreakPrompt()
+                collapsePanelToOrb()
+            }
+            val skipBtn = styledOverlayButton("跳过休息", Color.rgb(238, 234, 224), Color.rgb(80, 75, 68)) {
+                panelVisible = false
+                removePanelImmediate()
+                controller.skipBreak()
+            }
+            actions.addView(closeBreakBtn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ))
+            actions.addView(skipBtn, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10f) })
+            card.addView(actions)
+        } else if (state.phase.isFinished) {
             val actions = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 setPadding(0, dp(14f), 0, 0)
@@ -609,8 +689,14 @@ class PomodoroOverlayManager(
             btnRow.addView(hideBtn, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
             card.addView(btnRow)
 
-            val stopBtn = styledOverlayButton("强行停止", Color.rgb(252, 232, 230), Color.rgb(185, 55, 55)) { view ->
-                if (!panelConfirmStop) {
+            val stopLabel = if (state.phase.isBreak) "跳过休息" else "强行停止"
+            val stopBtn = styledOverlayButton(stopLabel, Color.rgb(252, 232, 230), Color.rgb(185, 55, 55)) { view ->
+                if (state.phase.isBreak) {
+                    panelVisible = false
+                    panelConfirmStop = false
+                    removePanelImmediate()
+                    controller.skipBreak()
+                } else if (!panelConfirmStop) {
                     Haptics.tick()
                     panelConfirmStop = true
                     view.text = "确认强行停止？再次点击停止"
@@ -629,7 +715,11 @@ class PomodoroOverlayManager(
             ).apply { topMargin = dp(10f) })
         }
 
-        val widthPx = (dm.widthPixels * 0.84f).toInt().coerceAtMost(dp(340f))
+        val widthPx = if (isBreakPrompt) {
+            (dm.widthPixels * 0.92f).toInt().coerceAtMost(dp(380f))
+        } else {
+            (dm.widthPixels * 0.84f).toInt().coerceAtMost(dp(340f))
+        }
         val cardLp = FrameLayout.LayoutParams(widthPx, FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.CENTER)
         backdrop.addView(card, cardLp)
 

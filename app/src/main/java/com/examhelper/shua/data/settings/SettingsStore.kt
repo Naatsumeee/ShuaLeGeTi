@@ -80,7 +80,17 @@ data class AppSettings(
     /** 错题本掌握阈值：连续做对 N 遍自动进入「已掌握」（1..5） */
     val wrongMasteryThreshold: Int = 1,
     /** 按题库与做题模式配置的「选项乱序显示」开关（仅影响展示，不改本地库） */
-    val optionShuffleModesByBank: Map<Long, Set<StudyMode>> = emptyMap()
+    val optionShuffleModesByBank: Map<Long, Set<StudyMode>> = emptyMap(),
+    /** 全局音效开关（做题判分 + 番茄钟） */
+    val soundEnabled: Boolean = true,
+    /** 全局音效音量（0.1f..1.0f） */
+    val soundVolume: Float = 0.75f,
+    /** 做题音效风格 ID */
+    val studySoundPack: String = "crisp_marimba",
+    /** 番茄钟音效风格 ID */
+    val pomodoroSoundPack: String = "groove_synth",
+    /** 番茄钟增强模式白名单应用包名 */
+    val pomodoroWhitelistPackages: Set<String> = emptySet()
 ) {
     fun isOptionShuffleEnabled(bankId: Long, mode: StudyMode): Boolean =
         optionShuffleModesByBank[bankId]?.contains(mode) == true
@@ -115,6 +125,11 @@ class SettingsStore(private val context: Context) {
         val POMODORO_ENHANCED = booleanPreferencesKey("pomodoro_enhanced")
         val WRONG_MASTERY_THRESHOLD = intPreferencesKey("wrong_mastery_threshold")
         val OPTION_SHUFFLE_MODES_JSON = stringPreferencesKey("option_shuffle_modes_by_bank")
+        val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
+        val SOUND_VOLUME = androidx.datastore.preferences.core.floatPreferencesKey("sound_volume")
+        val STUDY_SOUND_PACK = stringPreferencesKey("study_sound_pack")
+        val POMODORO_SOUND_PACK = stringPreferencesKey("pomodoro_sound_pack")
+        val POMODORO_WHITELIST_JSON = stringPreferencesKey("pomodoro_whitelist_packages")
     }
 
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
@@ -166,6 +181,13 @@ class SettingsStore(private val context: Context) {
                             if (modes.isEmpty()) null else bid to modes
                         }.toMap()
                 }.getOrNull()
+            }.orEmpty(),
+            soundEnabled = p[Keys.SOUND_ENABLED] ?: true,
+            soundVolume = (p[Keys.SOUND_VOLUME] ?: 0.75f).coerceIn(0.1f, 1.0f),
+            studySoundPack = p[Keys.STUDY_SOUND_PACK] ?: "crisp_marimba",
+            pomodoroSoundPack = p[Keys.POMODORO_SOUND_PACK] ?: "groove_synth",
+            pomodoroWhitelistPackages = p[Keys.POMODORO_WHITELIST_JSON]?.let { raw ->
+                runCatching { JsonCodec.json.decodeFromString<List<String>>(raw).toSet() }.getOrNull()
             }.orEmpty()
         )
     }
@@ -253,5 +275,13 @@ class SettingsStore(private val context: Context) {
             if (modes.isEmpty()) current.remove(key)
             else current[key] = modes.map { it.name }.sorted()
             prefs[Keys.OPTION_SHUFFLE_MODES_JSON] = JsonCodec.json.encodeToString(current)
+        }
+    suspend fun setSoundEnabled(v: Boolean) = context.dataStore.edit { it[Keys.SOUND_ENABLED] = v }
+    suspend fun setSoundVolume(v: Float) = context.dataStore.edit { it[Keys.SOUND_VOLUME] = v.coerceIn(0.1f, 1.0f) }
+    suspend fun setStudySoundPack(id: String) = context.dataStore.edit { it[Keys.STUDY_SOUND_PACK] = id }
+    suspend fun setPomodoroSoundPack(id: String) = context.dataStore.edit { it[Keys.POMODORO_SOUND_PACK] = id }
+    suspend fun setPomodoroWhitelistPackages(pkgs: Set<String>) =
+        context.dataStore.edit {
+            it[Keys.POMODORO_WHITELIST_JSON] = JsonCodec.json.encodeToString(pkgs.sorted())
         }
 }

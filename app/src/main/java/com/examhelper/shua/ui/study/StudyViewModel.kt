@@ -387,6 +387,11 @@ class StudyViewModel(
             correct == false -> Haptics.ng()
             else -> Haptics.click()
         }
+        when (correct) {
+            true -> com.examhelper.shua.ui.sound.SoundFx.playStudy(com.examhelper.shua.ui.sound.SoundEvent.CORRECT)
+            false -> com.examhelper.shua.ui.sound.SoundFx.playStudy(com.examhelper.shua.ui.sound.SoundEvent.WRONG)
+            null -> Unit
+        }
         // 记进「本轮错题」：完成页据此提供「刷本轮错题」入口
         if (correct == false) roundWrongIds.add(q.id)
         _state.value = _state.value.copy(
@@ -457,6 +462,10 @@ class StudyViewModel(
             correct -> Haptics.ok()
             else -> Haptics.ng()
         }
+        com.examhelper.shua.ui.sound.SoundFx.playStudy(
+            if (correct) com.examhelper.shua.ui.sound.SoundEvent.CORRECT
+            else com.examhelper.shua.ui.sound.SoundEvent.WRONG
+        )
         answerWriteJob = viewModelScope.launch {
             runCatching {
                 studyRepo.submitAnswer(

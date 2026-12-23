@@ -106,7 +106,9 @@ class PomodoroService : Service() {
             if (!isScreenInteractive()) return@launch
             if (PomodoroPermissionHelper.hasUsageStatsPermission(this@PomodoroService)) {
                 val topPkg = queryRecentForegroundPackage()
-                if (topPkg == packageName || topPkg == "com.android.systemui") return@launch
+                if (PomodoroEngine.shouldBypassEnhancedGuard(topPkg, packageName, cur.whitelistPackages)) {
+                    return@launch
+                }
             }
             val now = System.currentTimeMillis()
             if (now - lastPullBackAt < 1500L) return@launch
@@ -124,6 +126,12 @@ class PomodoroService : Service() {
             if (!controller.foregroundTracker.isForeground.value) {
                 val latest = controller.state.value
                 if (latest.enhancedMode && latest.phase == PomodoroPhase.FOCUS_RUNNING) {
+                    if (PomodoroPermissionHelper.hasUsageStatsPermission(this@PomodoroService)) {
+                        val topPkg2 = queryRecentForegroundPackage()
+                        if (PomodoroEngine.shouldBypassEnhancedGuard(topPkg2, packageName, latest.whitelistPackages)) {
+                            return@launch
+                        }
+                    }
                     overlayManager.showShield(latest)
                 }
             }

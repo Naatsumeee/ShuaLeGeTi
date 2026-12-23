@@ -62,12 +62,10 @@ class StudySetupViewModel(
                 groupBanks.map { it.id }
             } else listOf(bankId)
             val baseChapters = questions.mapNotNull { it.chapter?.takeIf { c -> c.isNotBlank() } }.distinct()
-            val hasRebrush = runCatching { container.studyRepo.hasRebrushFailedForBanks(targetBankIds) }.getOrDefault(false)
-            val chapters = if (hasRebrush) baseChapters + StudyRepository.REBRUSH_UNMASTERED_CHAPTER else baseChapters
             _state.value = UiState(
                 bank = bank,
                 groupBanks = groupBanks,
-                chapters = chapters,
+                chapters = baseChapters,
                 typesPresent = questions.map { it.type.name }.distinct().sorted(),
                 subtypesPresent = questions.mapNotNull { it.subtype }.distinct().sorted(),
                 filter = StudyFilter(),
@@ -105,11 +103,9 @@ class StudySetupViewModel(
             subtypesPresent = selected.mapNotNull { it.subtype }.distinct().sorted()
         )
         viewModelScope.launch {
-            val hasRebrush = runCatching { container.studyRepo.hasRebrushFailedForBanks(targetIds) }.getOrDefault(false)
             val baseChapters = selected.mapNotNull { it.chapter?.takeIf { c -> c.isNotBlank() } }.distinct()
-            val nextChapters = if (hasRebrush) baseChapters + StudyRepository.REBRUSH_UNMASTERED_CHAPTER else baseChapters
             _state.value = _state.value.copy(
-                chapters = nextChapters,
+                chapters = baseChapters,
                 matchCount = container.studyRepo.filteredQuestions(bankId, _state.value.filter.copy(bankIds = next, chapters = emptyList(), types = emptyList(), subtypes = emptyList())).size
             )
         }
