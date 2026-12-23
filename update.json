@@ -1,20 +1,20 @@
 ﻿{
     "schema":  1,
-    "versionName":  "1.8.0",
-    "versionCode":  1197,
-    "publishedAt":  1797952578,
+    "versionName":  "1.9.0",
+    "versionCode":  1207,
+    "publishedAt":  1798054467,
     "notes":  [
-                  "新增：番茄钟专注模式（圆形悬浮球、刷题页紧凑倒计时条、增强模式防切出、通知栏与 Android 16/17 实况岛倒计时及统计迁移）",
-                  "新增：「樱雪透粉」「奶芙布丁」两款新主题与二级「外观与主题」自定义工作台（配色/材质/字体/壁纸/Token JSON/.shuatheme 导出与 .shua 迁移）",
-                  "新增：内置 KaTeX 数学字体并升级 LaTeX 引擎（完整支持 \\bar、\\cdot、\\mathbb 与 8 类矢量重音）",
-                  "新增：刷题连对 3/5/5n 物理粒子彩花与「手感火热」火苗反馈（连对 10+ 支持 1 次错题护盾待续），并补齐页面过渡克制震动",
-                  "新增：.doc / .pptx 格式导入、多文件批量串行队列导入、\u003e120 页超大扫描 PDF 自动切分，以及新建知识库页直接导入 .kbk",
-                  "优化与修复：AI 提示词缓存降本、底部开启知识库 Tab 自动隐藏顶栏重复图标、归档题库/组隔离、问 AI 长内容键盘遮挡与拖动调高、.json/.qbk 按钮截断"
+                  "番茄钟新增刷题页常驻条、增强模式应用白名单（支持系统桌面与桌面跳板拉回）、权限就绪自动隐藏及专注完成大号休息倒计时卡片",
+                  "新增 5 套纯本地合成音效风格，支持做题与番茄钟自由混搭、音量调节及设置页折叠配置试听",
+                  "新增按题库/模式配置的「选项乱序设置」（纯展示映射不改库）与测试模式「按顺序测试」开关",
+                  "升级连对奖励为 3 题小奖 / 每 5 题大奖 + 可叠加火花保护卡，进度火苗随 10/20/30 连对递进演化",
+                  "新增「笔记与知识库」专栏与笔记集中页、错题本掌握阈值（1–5 遍）、编辑页多选批量删除、.xlsx/.csv 导入与 AI 解析去重",
+                  "优化题库组为独立卡片菜单与拖拽排序，修复统计总览归档口径、主页时间戳误刷新及「重刷仍未掌握」误合入分章问题"
               ],
     "downloads":  [
-                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.8.0/Shualegeti-arm64-v8a-1.8.0.apk",
-                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.8.0/Shualegeti-arm64-v8a-1.8.0.apk"
+                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.9.0/Shualegeti-arm64-v8a-1.9.0.apk",
+                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.9.0/Shualegeti-arm64-v8a-1.9.0.apk"
                   ],
-    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.8.0",
-    "sha256":  "BA8C81B30FE654EAF82BFA9F63D65B62FAAC48F311F0C8E85850E8088BEBE1D7"
+    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.9.0",
+    "sha256":  "132FB4F7DABCBDD641F9EC3BAA38C557F9C04D31C27E6B88454514A4D38B752E"
 }
