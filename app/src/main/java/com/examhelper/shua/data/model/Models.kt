@@ -76,6 +76,8 @@ data class ShuaBankFile(
     val showOnHome: Boolean = false,
     val name: String,
     val sourceFileName: String? = null,
+    val createdAt: Long? = null,
+    val updatedAt: Long? = null,
     val exportedAt: Long,
     /** 导出选项：是否包含 AI 生成的答案与解析（false 时 AI 部分被剔除，人工内容保留） */
     val includeAiGenerated: Boolean = true,

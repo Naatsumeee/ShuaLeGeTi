@@ -115,6 +115,8 @@ class DocumentIngestor(
             IngestFormatResolver.Format.PPTX -> extractPptx(uri)
             IngestFormatResolver.Format.PDF -> ingestPdf(uri, onProgress)
             IngestFormatResolver.Format.LEGACY_DOC -> extractDoc(uri)
+            IngestFormatResolver.Format.XLSX -> extractXlsx(uri, onProgress)
+            IngestFormatResolver.Format.CSV -> extractCsv(uri, name, onProgress)
             IngestFormatResolver.Format.MARKDOWN -> extractPlainText(uri, true, onProgress)
             IngestFormatResolver.Format.TEXT -> extractPlainText(uri, false, onProgress)
             IngestFormatResolver.Format.IMAGE -> ingestImage(uri, onProgress)
@@ -126,6 +128,8 @@ class DocumentIngestor(
                     IngestFormatResolver.Format.DOCX -> extractDocxBytes(bytes)
                     IngestFormatResolver.Format.PPTX -> extractPptxBytes(bytes)
                     IngestFormatResolver.Format.LEGACY_DOC -> extractDocBytes(bytes)
+                    IngestFormatResolver.Format.XLSX -> extractXlsxBytes(bytes, onProgress)
+                    IngestFormatResolver.Format.CSV -> extractCsvBytes(bytes, name, onProgress)
                     IngestFormatResolver.Format.PDF -> {
                         // 已读出的字节不能直接交给 PdfRenderer；把 URI 重新走 PDF 路径。
                         ingestPdf(uri, onProgress)
@@ -146,6 +150,51 @@ class DocumentIngestor(
      * Markdown 先做一次结构降级（详见 [MarkdownToText]），把 `## 章节`、`**粗体**`、
      * 表格竖线、围栏代码块交给下游解析器能吃的形态；LaTeX 数学区原样保留。
      */
+    private suspend fun extractXlsx(uri: Uri, onProgress: suspend (IngestProgress) -> Unit): String {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw IllegalArgumentException("无法读取文件")
+        return extractXlsxBytes(bytes, onProgress)
+    }
+
+    internal suspend fun extractXlsxBytes(bytes: ByteArray, onProgress: suspend (IngestProgress) -> Unit): String {
+        onProgress(IngestProgress("extract", 1, 1, "正在读取 Excel (.xlsx) 表格"))
+        val sheets = try {
+            XlsxTextExtractor.readSheets(bytes)
+        } catch (e: Exception) {
+            throw IllegalArgumentException("xlsx 解析失败：${e.message ?: e.javaClass.simpleName}", e)
+        }
+        if (sheets.isEmpty()) throw IllegalArgumentException("Excel 文件中没有可读内容")
+        return when (val r = SpreadsheetQuestionParser.parseSheets(sheets)) {
+            is SpreadsheetQuestionParser.SpreadsheetParseResult.Structured ->
+                SpreadsheetQuestionParser.encodeStructuredPayload(r.questions)
+            is SpreadsheetQuestionParser.SpreadsheetParseResult.FallbackText -> r.text
+        }
+    }
+
+    private suspend fun extractCsv(uri: Uri, name: String, onProgress: suspend (IngestProgress) -> Unit): String {
+        val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            ?: throw IllegalArgumentException("无法读取文件")
+        return extractCsvBytes(bytes, name, onProgress)
+    }
+
+    internal suspend fun extractCsvBytes(
+        bytes: ByteArray,
+        name: String,
+        onProgress: suspend (IngestProgress) -> Unit
+    ): String {
+        onProgress(IngestProgress("extract", 1, 1, "正在读取 CSV/TSV 表格"))
+        val raw = TextDecoder.decode(bytes)
+        if (raw.isBlank()) throw IllegalArgumentException("文件中没有可读文本")
+        val delim = if (name.lowercase().endsWith(".tsv")) '\t' else null
+        val rows = CsvTableParser.parse(raw, delimiter = delim)
+        if (rows.isEmpty()) throw IllegalArgumentException("表格中没有可读内容")
+        return when (val r = SpreadsheetQuestionParser.parseSheets(listOf("Sheet1" to rows))) {
+            is SpreadsheetQuestionParser.SpreadsheetParseResult.Structured ->
+                SpreadsheetQuestionParser.encodeStructuredPayload(r.questions)
+            is SpreadsheetQuestionParser.SpreadsheetParseResult.FallbackText -> r.text
+        }
+    }
+
     private suspend fun extractPlainText(
         uri: Uri,
         asMarkdown: Boolean,

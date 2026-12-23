@@ -77,15 +77,19 @@ data class StudyUiState(
     val answeredQuestionIds: Set<Long> = emptySet(),
     /** 当前轮次有序题目 ID 列表（供答题卡对照） */
     val queueQuestionIds: List<Long> = emptyList(),
-    /** 当前连对题数（仅计有参考答案或自评判分，答错归零或触发 10+ 护盾暂停） */
+    /** 当前连对题数（仅计有参考答案或自评判分，答错无卡归零，有卡消耗 1 张保住连对数） */
     val correctStreak: Int = 0,
     /** 当前题触发的连对里程碑（3 / 5 / 10 / 15...），切题立即清空 */
     val streakMilestone: Int? = null,
-    /** 连对 ≥10 后答错一次，进入暂停待续态；下一题答对即恢复连对火花 */
-    val streakPaused: Boolean = false,
-    /** 连对 ≥10 且护盾已充能完毕，可抵御 1 次答错 */
-    val streakShieldReady: Boolean = false,
+    /** 当前持有的火花保护卡数量（每连对 5 题 +1，答错消耗 1 张） */
+    val streakShieldCount: Int = 0,
+    /** 每次触发火花保护卡保住连对数时自增，用于短暂展示提示 */
+    val streakShieldSavedTick: Int = 0,
     val streakRewardEnabled: Boolean = true,
+    /** 当前题库与模式下是否开启选项乱序（纯展示层） */
+    val optionShuffleEnabled: Boolean = false,
+    /** 当前轮次的选项乱序确定性种子 */
+    val optionShuffleSeed: Long = 0L,
     val toast: String? = null
 )
 
@@ -250,7 +254,10 @@ class StudyViewModel(
             reload()
             settingsStore.settings.collect { latest ->
                 appSettings = latest
-                _state.value = _state.value.copy(streakRewardEnabled = latest.streakRewardEnabled)
+                _state.value = _state.value.copy(
+                    streakRewardEnabled = latest.streakRewardEnabled,
+                    optionShuffleEnabled = latest.isOptionShuffleEnabled(bankId, mode)
+                )
             }
         }
     }
@@ -309,9 +316,11 @@ class StudyViewModel(
             queueQuestionIds = sessionQueue.map { it.id },
             correctStreak = 0,
             streakMilestone = null,
-            streakPaused = false,
-            streakShieldReady = false,
+            streakShieldCount = 0,
+            streakShieldSavedTick = 0,
             streakRewardEnabled = appSettings.streakRewardEnabled,
+            optionShuffleEnabled = appSettings.isOptionShuffleEnabled(bankId, mode),
+            optionShuffleSeed = session.roundId.hashCode().toLong(),
             filterSummary = filter?.takeIf { !it.isDefault }?.let { f ->
                 buildList {
                     if (f.chapters.isNotEmpty()) add("${f.chapters.size}章")
@@ -378,6 +387,11 @@ class StudyViewModel(
             correct == false -> Haptics.ng()
             else -> Haptics.click()
         }
+        when (correct) {
+            true -> com.examhelper.shua.ui.sound.SoundFx.playStudy(com.examhelper.shua.ui.sound.SoundEvent.CORRECT)
+            false -> com.examhelper.shua.ui.sound.SoundFx.playStudy(com.examhelper.shua.ui.sound.SoundEvent.WRONG)
+            null -> Unit
+        }
         // 记进「本轮错题」：完成页据此提供「刷本轮错题」入口
         if (correct == false) roundWrongIds.add(q.id)
         _state.value = _state.value.copy(
@@ -385,8 +399,12 @@ class StudyViewModel(
             roundWrongCount = roundWrongIds.size,
             correctStreak = nextStreakState.streak,
             streakMilestone = emitMilestone,
-            streakPaused = nextStreakState.paused,
-            streakShieldReady = nextStreakState.shieldReady
+            streakShieldCount = nextStreakState.shieldCount,
+            streakShieldSavedTick = if (nextStreakState.lastShieldSaved && appSettings.streakRewardEnabled && mode != StudyMode.RECITE) {
+                _state.value.streakShieldSavedTick + 1
+            } else {
+                _state.value.streakShieldSavedTick
+            }
         )
         answerWriteJob = viewModelScope.launch {
             runCatching {
@@ -432,14 +450,22 @@ class StudyViewModel(
             roundWrongCount = roundWrongIds.size,
             correctStreak = nextStreakState.streak,
             streakMilestone = emitMilestone,
-            streakPaused = nextStreakState.paused,
-            streakShieldReady = nextStreakState.shieldReady
+            streakShieldCount = nextStreakState.shieldCount,
+            streakShieldSavedTick = if (nextStreakState.lastShieldSaved && appSettings.streakRewardEnabled && mode != StudyMode.RECITE) {
+                _state.value.streakShieldSavedTick + 1
+            } else {
+                _state.value.streakShieldSavedTick
+            }
         )
         when {
             emitMilestone != null -> Haptics.streak(emitMilestone)
             correct -> Haptics.ok()
             else -> Haptics.ng()
         }
+        com.examhelper.shua.ui.sound.SoundFx.playStudy(
+            if (correct) com.examhelper.shua.ui.sound.SoundEvent.CORRECT
+            else com.examhelper.shua.ui.sound.SoundEvent.WRONG
+        )
         answerWriteJob = viewModelScope.launch {
             runCatching {
                 studyRepo.submitAnswer(
@@ -1236,35 +1262,49 @@ class StudyViewModel(
     }
 
     companion object {
-        const val STREAK_GRACE_THRESHOLD = 10
+        internal enum class StreakTier(val minStreak: Int, val label: String) {
+            NONE(0, ""),
+            TIER_1(3, "手感火热"),
+            TIER_2(10, "火力全开"),
+            TIER_3(20, "势不可挡"),
+            TIER_4(30, "超神连击")
+        }
+
+        internal fun resolveStreakTier(streak: Int): StreakTier = when {
+            streak >= 30 -> StreakTier.TIER_4
+            streak >= 20 -> StreakTier.TIER_3
+            streak >= 10 -> StreakTier.TIER_2
+            streak >= 3 -> StreakTier.TIER_1
+            else -> StreakTier.NONE
+        }
 
         internal data class StreakState(
             val streak: Int = 0,
-            val pausedStreak: Int = 0,
-            val shieldCharge: Int = 0
-        ) {
-            val paused: Boolean get() = pausedStreak > 0
-            val shieldReady: Boolean get() = streak >= STREAK_GRACE_THRESHOLD && shieldCharge >= STREAK_GRACE_THRESHOLD
-        }
+            val shieldCount: Int = 0,
+            val lastShieldSaved: Boolean = false
+        )
 
         internal fun advanceStreak(current: StreakState, correct: Boolean?): Pair<StreakState, Int?> = when (correct) {
-            null -> current to null
+            null -> current.copy(lastShieldSaved = false) to null
             true -> {
-                if (current.pausedStreak > 0) {
-                    val next = current.pausedStreak + 1
-                    StreakState(streak = next, pausedStreak = 0, shieldCharge = 1) to resolveStreakMilestone(next)
-                } else {
-                    val next = current.streak + 1
-                    val nextCharge = (current.shieldCharge + 1).coerceAtMost(STREAK_GRACE_THRESHOLD)
-                    StreakState(streak = next, pausedStreak = 0, shieldCharge = nextCharge) to resolveStreakMilestone(next)
-                }
+                val next = current.streak + 1
+                val milestone = resolveStreakMilestone(next)
+                val earned = if (next >= 5 && next % 5 == 0) 1 else 0
+                StreakState(
+                    streak = next,
+                    shieldCount = current.shieldCount + earned,
+                    lastShieldSaved = false
+                ) to milestone
             }
             false -> {
-                when {
-                    current.pausedStreak > 0 -> StreakState() to null
-                    current.streak >= STREAK_GRACE_THRESHOLD && current.shieldCharge >= STREAK_GRACE_THRESHOLD ->
-                        StreakState(streak = 0, pausedStreak = current.streak, shieldCharge = 0) to null
-                    else -> StreakState() to null
+                if (current.shieldCount > 0) {
+                    StreakState(
+                        streak = current.streak,
+                        shieldCount = current.shieldCount - 1,
+                        lastShieldSaved = true
+                    ) to null
+                } else {
+                    StreakState() to null
                 }
             }
         }

@@ -150,6 +150,36 @@ fun StudySetupScreen(
                         singleSelect = true
                     )
                 }
+                PaperCard(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clickable { vm.setOrderedExam(!state.filter.orderedExam) }
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "按顺序测试",
+                                style = serifTitle(15.sp, FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "选中后按所选范围的原始题序出题而不打乱",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        androidx.compose.material3.Switch(
+                            checked = state.filter.orderedExam,
+                            onCheckedChange = vm::setOrderedExam,
+                            colors = androidx.compose.material3.SwitchDefaults.colors(
+                                checkedTrackColor = MaterialTheme.colorScheme.primary
+                            )
+                        )
+                    }
+                }
             }
 
             if (mode == StudyMode.RANDOM) {

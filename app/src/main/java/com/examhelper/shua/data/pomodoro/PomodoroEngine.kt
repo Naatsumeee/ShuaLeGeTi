@@ -41,6 +41,8 @@ data class PomodoroState(
     val focusMinutes: Int = 25,
     val breakMinutes: Int = 5,
     val enhancedMode: Boolean = false,
+    val whitelistPackages: Set<String> = emptySet(),
+    val showBreakPrompt: Boolean = false,
     val totalDurationMs: Long = 25 * 60_000L,
     val remainingMs: Long = 25 * 60_000L,
     val endEpochMs: Long = 0L,
@@ -112,4 +114,58 @@ object PomodoroEngine {
         val idx = ((seed % QUOTES.size) + QUOTES.size) % QUOTES.size
         return QUOTES[idx.toInt()]
     }
+
+    /** 增强模式防切出白名单判定：自身、系统界面或用户白名单应用均不拉回 */
+    fun shouldBypassEnhancedGuard(
+        topPackage: String?,
+        selfPackage: String,
+        whitelist: Set<String>
+    ): Boolean = topPackage == selfPackage ||
+        topPackage == "com.android.systemui" ||
+        (topPackage != null && topPackage in whitelist)
+
+    /**
+     * 结合上一次观测到的前台包名与本轮 UsageEvents 采样，解析当前前台包名。
+     * 若近期窗口内没有新的 ACTIVITY_RESUMED 事件（例如用户一直停留在系统桌面或白名单应用），
+     * 保留上一次观测值，避免因窗口过期变成 null 而误触发拉回。
+     */
+    fun resolveObservedForegroundPackage(
+        previousPkg: String?,
+        latestEventPkg: String?
+    ): String? = latestEventPkg?.takeIf { it.isNotBlank() } ?: previousPkg
+
+    /** 增强模式白名单候选应用筛选与排序：始终包含已选与系统桌面，搜索时全量检索系统应用 */
+    fun filterAndSortWhitelistApps(
+        apps: List<WhitelistAppEntry>,
+        selected: Set<String>,
+        query: String,
+        showAllSystem: Boolean
+    ): List<WhitelistAppEntry> {
+        val q = query.trim().lowercase()
+        val filtered = apps.filter { app ->
+            val visible = q.isNotEmpty() ||
+                showAllSystem ||
+                app.packageName in selected ||
+                app.isHomeLauncher ||
+                app.hasLauncherEntry
+            if (!visible) return@filter false
+            if (q.isEmpty()) true
+            else app.label.lowercase().contains(q) || app.packageName.lowercase().contains(q)
+        }
+        return filtered.sortedWith(
+            compareByDescending<WhitelistAppEntry> { it.packageName in selected }
+                .thenByDescending { it.isHomeLauncher }
+                .thenByDescending { it.hasLauncherEntry && !it.isSystemApp }
+                .thenByDescending { it.hasLauncherEntry }
+                .thenBy { it.label.lowercase() }
+        )
+    }
 }
+
+data class WhitelistAppEntry(
+    val packageName: String,
+    val label: String,
+    val isHomeLauncher: Boolean = false,
+    val isSystemApp: Boolean = false,
+    val hasLauncherEntry: Boolean = false
+)

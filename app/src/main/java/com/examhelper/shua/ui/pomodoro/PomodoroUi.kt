@@ -112,15 +112,125 @@ fun PomodoroDialog(controller: PomodoroController) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    // 悬浮窗权限已开时，结束庆祝卡片由系统悬浮窗单独弹出，避免两个窗格重叠
-    val shouldShow = state.showInAppPanel || (state.phase.isFinished && !hasOverlay)
+    // 悬浮窗权限已开时，结束/强制休息大弹窗由系统悬浮窗单独弹出，避免两个窗格重叠
+    val isBreakPrompt = state.phase.isBreak && state.showBreakPrompt
+    val shouldShow = state.showInAppPanel || ((state.phase.isFinished || isBreakPrompt) && !hasOverlay)
     if (!shouldShow) return
     val extra = shuaColors
     var confirmStop by remember(state.phase) { mutableStateOf(false) }
+    var showWhitelistDialog by remember { mutableStateOf(false) }
 
     val notifLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted -> hasNotif = granted }
+
+    if (showWhitelistDialog) {
+        PomodoroWhitelistDialog(
+            selected = state.whitelistPackages,
+            hasUsagePermission = hasUsage,
+            onRequestUsage = { PomodoroPermissionHelper.openUsageStatsSettings(context) },
+            onSave = { pkgs ->
+                controller.updateWhitelist(pkgs)
+                showWhitelistDialog = false
+            },
+            onDismiss = { showWhitelistDialog = false }
+        )
+        return
+    }
+
+    if (isBreakPrompt && !state.showInAppPanel) {
+        androidx.compose.ui.window.Dialog(
+            onDismissRequest = { controller.dismissBreakPrompt() },
+            properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            val progress = PomodoroEngine.progressRemaining(state.remainingMs, state.totalDurationMs)
+            val ringColor = lerp(extra.terracotta, Color.Black, 0.2f)
+            Column(
+                Modifier
+                    .fillMaxWidth(0.92f)
+                    .clip(RoundedCornerShape(26.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.5.dp, extra.terracotta.copy(alpha = 0.55f), RoundedCornerShape(26.dp))
+                    .padding(horizontal = 24.dp, vertical = 26.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Filled.Timer, contentDescription = null, tint = extra.terracotta, modifier = Modifier.size(22.dp))
+                    Text("专注完成", style = serifTitle(21.sp, FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface)
+                }
+                Text(
+                    state.finishedQuote.ifBlank { "站起来活动一下、看看远处，让大脑充个电。" },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+                Box(Modifier.size(144.dp), contentAlignment = Alignment.Center) {
+                    Canvas(Modifier.fillMaxSize()) {
+                        val stroke = 10.dp.toPx()
+                        drawArc(
+                            color = extra.terracottaSoft,
+                            startAngle = -90f,
+                            sweepAngle = 360f,
+                            useCenter = false,
+                            style = Stroke(width = stroke, cap = StrokeCap.Round)
+                        )
+                        drawArc(
+                            color = ringColor,
+                            startAngle = -90f,
+                            sweepAngle = 360f * progress,
+                            useCenter = false,
+                            style = Stroke(width = stroke, cap = StrokeCap.Round)
+                        )
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            PomodoroEngine.formatCountdown(state.remainingMs),
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontSize = 36.sp,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = extra.terracottaDeep
+                        )
+                        Text("休息倒计时", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("今日专注", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        MonoText("${state.stats.todayCount}次 · ${state.stats.todayMinutes}分", color = extra.terracottaDeep, weight = FontWeight.Bold)
+                    }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text("累计专注", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        MonoText("${state.stats.totalCount}次 · ${state.stats.totalMinutes}分", color = MaterialTheme.colorScheme.onSurface, weight = FontWeight.Bold)
+                    }
+                }
+                Button(
+                    onClick = { controller.dismissBreakPrompt() },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("关闭页面（后台继续休息）", modifier = Modifier.padding(vertical = 4.dp))
+                }
+                OutlinedButton(
+                    onClick = { controller.skipBreak() },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text("跳过休息", modifier = Modifier.padding(vertical = 2.dp))
+                }
+            }
+        }
+        return
+    }
 
     AlertDialog(
         onDismissRequest = {
@@ -268,8 +378,32 @@ fun PomodoroDialog(controller: PomodoroController) {
                         )
                     }
 
-                    // 权限引导区：仅未启动时显示，做题页/运行中打开专注菜单不再展示
-                    if (state.phase == PomodoroPhase.IDLE) {
+                    // 增强模式应用白名单按钮
+                    if (state.enhancedMode) {
+                        Row(
+                            Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { showWhitelistDialog = true }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(Modifier.weight(1f)) {
+                                Text("增强模式应用白名单", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                                Text(
+                                    if (state.whitelistPackages.isEmpty()) "未设置 · 切出任何应用均会拉回"
+                                    else "已允许 ${state.whitelistPackages.size} 个应用免拉回",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text("选择 ›", style = MaterialTheme.typography.labelMedium, color = extra.terracotta)
+                        }
+                    }
+
+                    // 权限引导区：全部获取后自动隐藏
+                    val allPermsGranted = hasNotif && hasOverlay && (!state.enhancedMode || hasUsage)
+                    if (state.phase == PomodoroPhase.IDLE && !allPermsGranted) {
                         Column(
                             Modifier
                                 .fillMaxWidth()
@@ -278,18 +412,22 @@ fun PomodoroDialog(controller: PomodoroController) {
                                 .padding(10.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            PermissionRow("通知权限", hasNotif, "状态栏倒计时与结束提醒") {
-                                if (Build.VERSION.SDK_INT >= 33) {
-                                    notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                } else {
-                                    PomodoroPermissionHelper.openNotificationSettings(context)
+                            if (!hasNotif) {
+                                PermissionRow("通知权限", false, "状态栏倒计时与结束提醒") {
+                                    if (Build.VERSION.SDK_INT >= 33) {
+                                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    } else {
+                                        PomodoroPermissionHelper.openNotificationSettings(context)
+                                    }
                                 }
                             }
-                            PermissionRow("悬浮窗权限", hasOverlay, "全局圆形倒计时浮球") {
-                                PomodoroPermissionHelper.openOverlaySettings(context)
+                            if (!hasOverlay) {
+                                PermissionRow("悬浮窗权限", false, "全局圆形倒计时浮球") {
+                                    PomodoroPermissionHelper.openOverlaySettings(context)
+                                }
                             }
-                            if (state.enhancedMode) {
-                                PermissionRow("使用情况访问", hasUsage, "增强模式精准防切出（可选）") {
+                            if (state.enhancedMode && !hasUsage) {
+                                PermissionRow("使用情况访问", false, "增强模式精准防切出与白名单") {
                                     PomodoroPermissionHelper.openUsageStatsSettings(context)
                                 }
                             }
@@ -299,7 +437,9 @@ fun PomodoroDialog(controller: PomodoroController) {
                     if (state.phase.isActive) {
                         OutlinedButton(
                             onClick = {
-                                if (!confirmStop) {
+                                if (state.phase.isBreak) {
+                                    controller.skipBreak()
+                                } else if (!confirmStop) {
                                     confirmStop = true
                                 } else {
                                     confirmStop = false
@@ -313,7 +453,13 @@ fun PomodoroDialog(controller: PomodoroController) {
                                 containerColor = if (confirmStop) extra.sage else Color.Transparent
                             )
                         ) {
-                            Text(if (confirmStop) "确认强行停止？再次点击停止" else "强行停止")
+                            Text(
+                                when {
+                                    state.phase.isBreak -> "跳过休息"
+                                    confirmStop -> "确认强行停止？再次点击停止"
+                                    else -> "强行停止"
+                                }
+                            )
                         }
                     }
                 }
@@ -414,6 +560,270 @@ private fun PermissionRow(
             }
         }
     }
+}
+
+/** 增强模式应用白名单二级选择弹窗（支持系统桌面与全部系统应用检索） */
+@Composable
+private fun PomodoroWhitelistDialog(
+    selected: Set<String>,
+    hasUsagePermission: Boolean,
+    onRequestUsage: () -> Unit,
+    onSave: (Set<String>) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var query by remember { mutableStateOf("") }
+    var showAllSystem by remember { mutableStateOf(false) }
+    var draft by remember(selected) { mutableStateOf(selected) }
+    var apps by remember { mutableStateOf<List<com.examhelper.shua.data.pomodoro.WhitelistAppEntry>?>(null) }
+    val extra = shuaColors
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        apps = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val pm = context.packageManager
+            val selfPkg = context.packageName
+
+            val homeIntent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
+                addCategory(android.content.Intent.CATEGORY_HOME)
+            }
+            val homeLabels = LinkedHashMap<String, String>()
+            runCatching {
+                (pm.queryIntentActivities(homeIntent, 0) +
+                    pm.queryIntentActivities(homeIntent, android.content.pm.PackageManager.MATCH_DEFAULT_ONLY))
+                    .forEach { info ->
+                        val pkg = info.activityInfo?.packageName ?: return@forEach
+                        if (pkg != selfPkg && pkg !in homeLabels) {
+                            homeLabels[pkg] = runCatching { info.loadLabel(pm).toString() }
+                                .getOrDefault(pkg).ifBlank { pkg }
+                        }
+                    }
+            }
+
+            val launcherIntent = android.content.Intent(android.content.Intent.ACTION_MAIN).apply {
+                addCategory(android.content.Intent.CATEGORY_LAUNCHER)
+            }
+            val launcherLabels = LinkedHashMap<String, String>()
+            runCatching {
+                pm.queryIntentActivities(launcherIntent, 0).forEach { info ->
+                    val pkg = info.activityInfo?.packageName ?: return@forEach
+                    if (pkg != selfPkg && pkg !in launcherLabels) {
+                        launcherLabels[pkg] = runCatching { info.loadLabel(pm).toString() }
+                            .getOrDefault(pkg).ifBlank { pkg }
+                    }
+                }
+            }
+
+            val byPkg = LinkedHashMap<String, com.examhelper.shua.data.pomodoro.WhitelistAppEntry>()
+            val installed = runCatching {
+                pm.getInstalledApplications(android.content.pm.PackageManager.MATCH_ALL)
+            }.getOrElse {
+                runCatching { pm.getInstalledApplications(0) }.getOrDefault(emptyList())
+            }
+            for (appInfo in installed) {
+                val pkg = appInfo.packageName ?: continue
+                if (pkg == selfPkg) continue
+                val isSystem = (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_SYSTEM) != 0 ||
+                    (appInfo.flags and android.content.pm.ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0
+                val isHome = pkg in homeLabels
+                val hasLauncher = pkg in launcherLabels
+                val label = homeLabels[pkg]
+                    ?: launcherLabels[pkg]
+                    ?: runCatching { appInfo.loadLabel(pm).toString() }.getOrDefault(pkg).ifBlank { pkg }
+                byPkg[pkg] = com.examhelper.shua.data.pomodoro.WhitelistAppEntry(
+                    packageName = pkg,
+                    label = label,
+                    isHomeLauncher = isHome,
+                    isSystemApp = isSystem,
+                    hasLauncherEntry = hasLauncher
+                )
+            }
+            // 兜底补入 queryIntentActivities 返回但未在 installed 中的条目（如部分 ROM 过滤）
+            for ((pkg, label) in homeLabels) {
+                if (pkg !in byPkg) {
+                    byPkg[pkg] = com.examhelper.shua.data.pomodoro.WhitelistAppEntry(
+                        packageName = pkg,
+                        label = label,
+                        isHomeLauncher = true,
+                        isSystemApp = true,
+                        hasLauncherEntry = pkg in launcherLabels
+                    )
+                }
+            }
+            for ((pkg, label) in launcherLabels) {
+                if (pkg !in byPkg) {
+                    byPkg[pkg] = com.examhelper.shua.data.pomodoro.WhitelistAppEntry(
+                        packageName = pkg,
+                        label = label,
+                        isHomeLauncher = pkg in homeLabels,
+                        isSystemApp = false,
+                        hasLauncherEntry = true
+                    )
+                }
+            }
+            byPkg.values.toList()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface,
+        title = { Text("增强模式应用白名单", style = serifTitle(18.sp, FontWeight.SemiBold)) },
+        text = {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!hasUsagePermission) {
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(extra.amberSoft)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "需开启「使用情况访问」才能识别前台白名单应用",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = extra.amber,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = onRequestUsage) {
+                            Text("去开启", style = MaterialTheme.typography.labelSmall, color = extra.terracotta)
+                        }
+                    }
+                }
+                androidx.compose.material3.OutlinedTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    placeholder = { Text("搜索应用名或包名（如 桌面 / 设置）", fontSize = 13.sp) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                )
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showAllSystem = !showAllSystem }
+                        .padding(horizontal = 2.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    androidx.compose.material3.Checkbox(
+                        checked = showAllSystem,
+                        onCheckedChange = { showAllSystem = it },
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        "显示全部系统应用（搜索时自动包含）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                val list = apps
+                if (list == null) {
+                    Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                        androidx.compose.material3.CircularProgressIndicator(modifier = Modifier.size(28.dp))
+                    }
+                } else {
+                    // 排序以打开弹窗时的已选集合为准，勾选过程中列表不跳动
+                    val filtered = remember(list, selected, query, showAllSystem) {
+                        PomodoroEngine.filterAndSortWhitelistApps(
+                            apps = list,
+                            selected = selected,
+                            query = query,
+                            showAllSystem = showAllSystem
+                        )
+                    }
+                    if (filtered.isEmpty()) {
+                        Box(Modifier.fillMaxWidth().height(160.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                "未找到匹配应用",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        androidx.compose.foundation.lazy.LazyColumn(
+                            Modifier.fillMaxWidth().height(260.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            items(filtered.size, key = { filtered[it].packageName }) { idx ->
+                                val item = filtered[idx]
+                                val pkg = item.packageName
+                                val checked = pkg in draft
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable {
+                                            draft = if (checked) draft - pkg else draft + pkg
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    androidx.compose.material3.Checkbox(
+                                        checked = checked,
+                                        onCheckedChange = { on ->
+                                            draft = if (on) draft + pkg else draft - pkg
+                                        }
+                                    )
+                                    Column(Modifier.weight(1f)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(
+                                                item.label,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = if (checked) FontWeight.SemiBold else FontWeight.Normal,
+                                                maxLines = 1,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            if (item.isHomeLauncher) {
+                                                Text(
+                                                    "桌面",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                    color = extra.terracottaDeep,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(extra.terracottaSoft)
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            } else if (item.isSystemApp) {
+                                                Text(
+                                                    "系统",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    modifier = Modifier
+                                                        .clip(RoundedCornerShape(4.dp))
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            pkg,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            color = MaterialTheme.colorScheme.outline,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onSave(draft) },
+                shape = RoundedCornerShape(12.dp)
+            ) { Text("保存（${draft.size}）") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        }
+    )
 }
 
 /** 未授系统悬浮窗权限时的应用内回退圆形悬浮球 */

@@ -581,12 +581,34 @@ fun ImportScreen(
                 val queueAllNonOcr = state.pendingQueue.isNotEmpty() && state.pendingQueue.all {
                     val n = it.displayName.lowercase()
                     n.endsWith(".md") || n.endsWith(".markdown") || n.endsWith(".txt") ||
-                        n.endsWith(".text") || n.endsWith(".docx") || n.endsWith(".doc") || n.endsWith(".pptx")
+                        n.endsWith(".text") || n.endsWith(".docx") || n.endsWith(".doc") ||
+                        n.endsWith(".pptx") || n.endsWith(".xlsx") || n.endsWith(".csv") || n.endsWith(".tsv")
                 }
+                val isSpreadsheetSource = lower.endsWith(".xlsx") || lower.endsWith(".csv") || lower.endsWith(".tsv") ||
+                    state.pendingQueue.any {
+                        val n = it.displayName.lowercase()
+                        n.endsWith(".xlsx") || n.endsWith(".csv") || n.endsWith(".tsv")
+                    }
                 val plainTextSource = state.pendingRawText != null || queueAllNonOcr ||
                     lower.endsWith(".md") || lower.endsWith(".markdown") ||
                     lower.endsWith(".txt") || lower.endsWith(".text") ||
-                    lower.endsWith(".docx") || lower.endsWith(".doc") || lower.endsWith(".pptx")
+                    lower.endsWith(".docx") || lower.endsWith(".doc") || lower.endsWith(".pptx") ||
+                    lower.endsWith(".xlsx") || lower.endsWith(".csv") || lower.endsWith(".tsv")
+                if (isSpreadsheetSource) {
+                    PaperCard(
+                        Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        container = extra.amberSoft,
+                        borderColor = extra.amber.copy(alpha = 0.55f)
+                    ) {
+                        Text(
+                            "非常规格式，可能无法解析出题目，如遇导入问题使用“复制提示词到电脑Agent”功能尝试解决",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = extra.terracottaDeep,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                        )
+                    }
+                }
                 if (state.pendingQueue.isNotEmpty()) {
                     PaperCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -696,6 +718,30 @@ fun ImportScreen(
                                 onCheckedChange = vm::setExtractImages
                             )
                         }
+                    }
+                }
+                PaperCard(Modifier.fillMaxWidth()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "AI解析时尝试去重",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                "不确保筛除全部重复题目，且有小概率误删，请知悉",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = extra.amber
+                            )
+                        }
+                        Switch(
+                            checked = state.dedupOnImport,
+                            onCheckedChange = vm::setDedupOnImport
+                        )
                     }
                 }
                 val cacheDecisionPending =

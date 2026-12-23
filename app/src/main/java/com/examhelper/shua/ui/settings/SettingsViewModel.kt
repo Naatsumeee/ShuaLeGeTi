@@ -51,6 +51,10 @@ class SettingsViewModel(
         val hapticStrength: Int = 3,
         val hapticDuration: Int = 3,
         val streakRewardEnabled: Boolean = true,
+        val soundEnabled: Boolean = true,
+        val soundVolume: Float = 0.75f,
+        val studySoundPack: com.examhelper.shua.ui.sound.SoundPack = com.examhelper.shua.ui.sound.SoundPack.SHORT_BELL,
+        val pomodoroSoundPack: com.examhelper.shua.ui.sound.SoundPack = com.examhelper.shua.ui.sound.SoundPack.GROOVE_SYNTH,
         val darkMode: Boolean? = null,
         val uiStyle: com.examhelper.shua.ui.theme.UiStyle = com.examhelper.shua.ui.theme.UiStyle.WARM_PAPER,
         val customThemeEnabled: Boolean = false,
@@ -100,6 +104,10 @@ class SettingsViewModel(
                     hapticStrength = it.hapticStrength,
                     hapticDuration = it.hapticDuration,
                     streakRewardEnabled = it.streakRewardEnabled,
+                    soundEnabled = it.soundEnabled,
+                    soundVolume = it.soundVolume,
+                    studySoundPack = com.examhelper.shua.ui.sound.SoundPack.fromId(it.studySoundPack),
+                    pomodoroSoundPack = com.examhelper.shua.ui.sound.SoundPack.fromId(it.pomodoroSoundPack),
                     darkMode = it.darkMode,
                     uiStyle = it.uiStyle,
                     customThemeEnabled = it.customThemeEnabled,
@@ -112,6 +120,12 @@ class SettingsViewModel(
                 Haptics.setEnabled(it.hapticEnabled)
                 Haptics.setStrength(it.hapticStrength)
                 Haptics.setDuration(it.hapticDuration)
+                com.examhelper.shua.ui.sound.SoundFx.syncConfig(
+                    enabled = it.soundEnabled,
+                    volume = it.soundVolume,
+                    studyPack = com.examhelper.shua.ui.sound.SoundPack.fromId(it.studySoundPack),
+                    pomodoroPack = com.examhelper.shua.ui.sound.SoundPack.fromId(it.pomodoroSoundPack)
+                )
             }
         }
     }
@@ -160,6 +174,38 @@ class SettingsViewModel(
 
     fun setStreakRewardEnabled(v: Boolean) =
         viewModelScope.launch { settingsStore.setStreakRewardEnabled(v) }
+
+    fun setSoundEnabled(v: Boolean) = viewModelScope.launch {
+        settingsStore.setSoundEnabled(v)
+        val cur = _ui.value
+        com.examhelper.shua.ui.sound.SoundFx.syncConfig(v, cur.soundVolume, cur.studySoundPack, cur.pomodoroSoundPack)
+        if (v) com.examhelper.shua.ui.sound.SoundFx.preview(cur.studySoundPack, com.examhelper.shua.ui.sound.SoundEvent.CORRECT, cur.soundVolume)
+    }
+
+    fun setSoundVolume(v: Float) {
+        val clamped = v.coerceIn(0.1f, 1.0f)
+        val cur = _ui.value
+        com.examhelper.shua.ui.sound.SoundFx.syncConfig(cur.soundEnabled, clamped, cur.studySoundPack, cur.pomodoroSoundPack)
+        viewModelScope.launch { settingsStore.setSoundVolume(clamped) }
+    }
+
+    fun setStudySoundPack(pack: com.examhelper.shua.ui.sound.SoundPack) {
+        val cur = _ui.value
+        com.examhelper.shua.ui.sound.SoundFx.syncConfig(cur.soundEnabled, cur.soundVolume, pack, cur.pomodoroSoundPack)
+        com.examhelper.shua.ui.sound.SoundFx.preview(pack, com.examhelper.shua.ui.sound.SoundEvent.CORRECT, cur.soundVolume)
+        viewModelScope.launch { settingsStore.setStudySoundPack(pack.id) }
+    }
+
+    fun setPomodoroSoundPack(pack: com.examhelper.shua.ui.sound.SoundPack) {
+        val cur = _ui.value
+        com.examhelper.shua.ui.sound.SoundFx.syncConfig(cur.soundEnabled, cur.soundVolume, cur.studySoundPack, pack)
+        com.examhelper.shua.ui.sound.SoundFx.preview(pack, com.examhelper.shua.ui.sound.SoundEvent.POMODORO_FOCUS_END, cur.soundVolume)
+        viewModelScope.launch { settingsStore.setPomodoroSoundPack(pack.id) }
+    }
+
+    fun previewSound(pack: com.examhelper.shua.ui.sound.SoundPack, event: com.examhelper.shua.ui.sound.SoundEvent) {
+        com.examhelper.shua.ui.sound.SoundFx.preview(pack, event, _ui.value.soundVolume)
+    }
 
     /** null = 跟随系统；true/false = 强制橄榄夜读 / 暖纸 */
     fun setDarkMode(v: Boolean?) = viewModelScope.launch { settingsStore.setDarkMode(v) }

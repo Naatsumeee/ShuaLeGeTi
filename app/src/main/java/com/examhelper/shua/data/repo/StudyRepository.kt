@@ -9,7 +9,9 @@ import com.examhelper.shua.data.db.StudyMode
 import com.examhelper.shua.data.db.StudyProgress
 import com.examhelper.shua.data.db.ProgressDao
 import com.examhelper.shua.data.model.JsonCodec
+import com.examhelper.shua.data.settings.SettingsStore
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.serialization.json.Json
 import java.util.UUID
@@ -53,8 +55,11 @@ class StudyRepository(
     private val db: AppDatabase,
     private val progressDao: ProgressDao = db.progressDao(),
     private val recordDao: RecordDao = db.recordDao(),
-    private val bankRepo: BankRepository = BankRepository(db)
+    private val bankRepo: BankRepository = BankRepository(db),
+    private val settingsStore: SettingsStore? = null
 ) {
+    private suspend fun resolveMasteryThreshold(override: Int? = null): Int =
+        (override ?: settingsStore?.settings?.first()?.wrongMasteryThreshold ?: 1).coerceIn(1, 5)
     private val json = Json { ignoreUnknownKeys = true }
 
     fun observeWrongBook() = recordDao.observeWrongBook()
@@ -186,9 +191,11 @@ class StudyRepository(
         runId: String? = null,
         durationMs: Long? = null,
         deferMastered: Boolean = false,
-        isRebrush: Boolean = false
+        isRebrush: Boolean = false,
+        masteryThreshold: Int? = null
     ) {
         val existing = recordDao.getWrong(question.id)
+        val threshold = resolveMasteryThreshold(masteryThreshold)
         recordDao.submitAnswer(
             AttemptRecord(
                 // 题目自己的 bankId 才是学习记录的真实归属。题库组只是聚合入口，
@@ -205,7 +212,8 @@ class StudyRepository(
             ),
             existing,
             deferMastered = deferMastered,
-            isRebrush = isRebrush
+            isRebrush = isRebrush,
+            masteryThreshold = threshold
         )
         // AI 出题绑定知识库节点时，普通做题与测试模式作答后自动累计回写节点掌握度
         if (correctKnown && !question.knowledgeNodeIdsJson.isNullOrBlank()) {
@@ -225,10 +233,10 @@ class StudyRepository(
         }
     }
 
-    /** 本轮错题重刷全部完成后，统一将本轮最终答对的错题标注为已掌握 */
-    suspend fun finalizeRoundMastered(questionIds: List<Long>) {
+    /** 本轮错题重刷全部完成后，统一按掌握阈值推进本轮最终答对的错题连对数/已掌握状态 */
+    suspend fun finalizeRoundMastered(questionIds: List<Long>, masteryThreshold: Int? = null) {
         if (questionIds.isNotEmpty()) {
-            recordDao.markMasteredBatch(questionIds)
+            recordDao.recordRoundCorrectBatch(questionIds, resolveMasteryThreshold(masteryThreshold))
         }
     }
 
@@ -255,7 +263,8 @@ class StudyRepository(
                     existing.copy(
                         lastWrongAt = System.currentTimeMillis(),
                         mastered = false,
-                        rebrushFailed = existing.rebrushFailed || isRebrush
+                        rebrushFailed = existing.rebrushFailed || isRebrush,
+                        correctStreak = 0
                     )
                 )
             } else {
@@ -265,12 +274,13 @@ class StudyRepository(
                         bankId = question.bankId,
                         wrongCount = 1,
                         lastWrongAt = System.currentTimeMillis(),
-                        rebrushFailed = isRebrush
+                        rebrushFailed = isRebrush,
+                        correctStreak = 0
                     )
                 )
             }
-        } else if (existing != null && !isRebrush) {
-            recordDao.markMastered(question.id)
+        } else if (existing != null && !isRebrush && !existing.mastered) {
+            recordDao.recordRoundCorrectBatch(listOf(question.id), resolveMasteryThreshold())
         }
     }
 

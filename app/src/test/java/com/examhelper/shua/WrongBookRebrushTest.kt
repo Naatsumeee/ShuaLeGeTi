@@ -172,4 +172,52 @@ class WrongBookRebrushTest {
         assertEquals(1, newSession.indexInQueue)
         assertTrue(newSession.roundId != s1.roundId)
     }
+
+    @Test
+    fun masteryThresholdRequiresConsecutiveCorrectAnswersAndResetsOnWrong() = runBlocking {
+        // 阈值 = 3：答对 1 次、2 次仍未掌握；中途答错清零；再连对 3 次后进入已掌握
+        repository.submitAnswer(q1, StudyMode.SEQUENTIAL, "A", correct = true, masteryThreshold = 3)
+        db.recordDao().getWrong(q1.id)!!.let {
+            assertFalse(it.mastered)
+            assertEquals(1, it.correctStreak)
+        }
+
+        repository.submitAnswer(q1, StudyMode.SEQUENTIAL, "A", correct = true, masteryThreshold = 3)
+        db.recordDao().getWrong(q1.id)!!.let {
+            assertFalse(it.mastered)
+            assertEquals(2, it.correctStreak)
+        }
+
+        // 中途答错清零
+        repository.submitAnswer(q1, StudyMode.SEQUENTIAL, "B", correct = false, masteryThreshold = 3)
+        db.recordDao().getWrong(q1.id)!!.let {
+            assertFalse(it.mastered)
+            assertEquals(0, it.correctStreak)
+        }
+
+        repeat(2) {
+            repository.submitAnswer(q1, StudyMode.SEQUENTIAL, "A", correct = true, masteryThreshold = 3)
+            assertFalse(db.recordDao().getWrong(q1.id)!!.mastered)
+        }
+        repository.submitAnswer(q1, StudyMode.SEQUENTIAL, "A", correct = true, masteryThreshold = 3)
+        db.recordDao().getWrong(q1.id)!!.let {
+            assertTrue(it.mastered)
+            assertEquals(3, it.correctStreak)
+        }
+    }
+
+    @Test
+    fun finalizeRoundMasteredRespectsThresholdAcrossRounds() = runBlocking {
+        // 阈值 = 2：重刷一轮答对只累加连对数，两轮答对才进入已掌握
+        repository.finalizeRoundMastered(listOf(q1.id), masteryThreshold = 2)
+        db.recordDao().getWrong(q1.id)!!.let {
+            assertFalse(it.mastered)
+            assertEquals(1, it.correctStreak)
+        }
+        repository.finalizeRoundMastered(listOf(q1.id), masteryThreshold = 2)
+        db.recordDao().getWrong(q1.id)!!.let {
+            assertTrue(it.mastered)
+            assertEquals(2, it.correctStreak)
+        }
+    }
 }

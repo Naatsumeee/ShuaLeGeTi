@@ -47,6 +47,12 @@ class MainActivity : ComponentActivity() {
             Haptics.setEnabled(settings.hapticEnabled)
             Haptics.setStrength(settings.hapticStrength)
             Haptics.setDuration(settings.hapticDuration)
+            com.examhelper.shua.ui.sound.SoundFx.syncConfig(
+                enabled = settings.soundEnabled,
+                volume = settings.soundVolume,
+                studyPack = com.examhelper.shua.ui.sound.SoundPack.fromId(settings.studySoundPack),
+                pomodoroPack = com.examhelper.shua.ui.sound.SoundPack.fromId(settings.pomodoroSoundPack)
+            )
             ShuaTheme(
                 darkTheme = settings.darkMode,
                 uiStyle = settings.uiStyle,

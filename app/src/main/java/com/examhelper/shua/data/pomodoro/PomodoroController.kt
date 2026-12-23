@@ -41,6 +41,7 @@ class PomodoroController(
                     focusMinutes = s.pomodoroFocusMinutes,
                     breakMinutes = s.pomodoroBreakMinutes,
                     enhancedMode = s.pomodoroEnhancedMode,
+                    whitelistPackages = s.pomodoroWhitelistPackages,
                     totalDurationMs = s.pomodoroFocusMinutes * 60_000L,
                     remainingMs = s.pomodoroFocusMinutes * 60_000L
                 )
@@ -119,6 +120,13 @@ class PomodoroController(
         }
     }
 
+    fun updateWhitelist(packages: Set<String>) {
+        _state.value = _state.value.copy(whitelistPackages = packages)
+        scope.launch(Dispatchers.IO) {
+            runCatching { settingsStore.setPomodoroWhitelistPackages(packages) }
+        }
+    }
+
     fun startFocus() {
         val cur = _state.value
         val totalMs = cur.focusMinutes * 60_000L
@@ -130,9 +138,11 @@ class PomodoroController(
             remainingMs = totalMs,
             endEpochMs = now + totalMs,
             finishedQuote = "",
+            showBreakPrompt = false,
             showInAppPanel = false
         )
         Haptics.tap()
+        com.examhelper.shua.ui.sound.SoundFx.playPomodoro(com.examhelper.shua.ui.sound.SoundEvent.POMODORO_START)
         startTicker()
         ensureServiceRunning()
     }
@@ -148,11 +158,35 @@ class PomodoroController(
             remainingMs = totalMs,
             endEpochMs = now + totalMs,
             finishedQuote = "",
+            showBreakPrompt = false,
             showInAppPanel = false
         )
         Haptics.tap()
         startTicker()
         ensureServiceRunning()
+    }
+
+    fun dismissBreakPrompt() {
+        if (_state.value.showBreakPrompt) {
+            _state.value = _state.value.copy(showBreakPrompt = false)
+        }
+    }
+
+    fun skipBreak() {
+        timerJob?.cancel()
+        val cur = _state.value
+        val totalMs = cur.focusMinutes * 60_000L
+        _state.value = cur.copy(
+            phase = PomodoroPhase.IDLE,
+            totalDurationMs = totalMs,
+            remainingMs = totalMs,
+            endEpochMs = 0L,
+            finishedQuote = "",
+            showBreakPrompt = false,
+            showInAppPanel = false
+        )
+        Haptics.tick()
+        stopService()
     }
 
     fun togglePause() {
@@ -206,6 +240,7 @@ class PomodoroController(
             remainingMs = totalMs,
             endEpochMs = 0L,
             finishedQuote = "",
+            showBreakPrompt = false,
             showInAppPanel = false
         )
         Haptics.ng()
@@ -248,14 +283,9 @@ class PomodoroController(
         val now = System.currentTimeMillis()
         val quote = PomodoroEngine.pickEncouragingQuote(now)
         val wasFocus = cur.phase == PomodoroPhase.FOCUS_RUNNING
-        _state.value = cur.copy(
-            phase = if (wasFocus) PomodoroPhase.FINISHED_FOCUS else PomodoroPhase.FINISHED_BREAK,
-            remainingMs = 0L,
-            endEpochMs = 0L,
-            finishedQuote = quote
-        )
         Haptics.done()
         if (wasFocus) {
+            com.examhelper.shua.ui.sound.SoundFx.playPomodoro(com.examhelper.shua.ui.sound.SoundEvent.POMODORO_FOCUS_END)
             val started = if (currentSessionStartedAt > 0L) currentSessionStartedAt else (now - cur.focusMinutes * 60_000L)
             scope.launch(Dispatchers.IO) {
                 runCatching {
@@ -272,8 +302,31 @@ class PomodoroController(
                     )
                 }
             }
+            PomodoroNotification.notifyFinished(app, true, quote, cur.focusMinutes)
+            // 专注结束后直接进入强制休息并弹出大号提示框
+            val breakMs = cur.breakMinutes * 60_000L
+            currentSessionStartedAt = now
+            _state.value = cur.copy(
+                phase = PomodoroPhase.BREAK_RUNNING,
+                totalDurationMs = breakMs,
+                remainingMs = breakMs,
+                endEpochMs = now + breakMs,
+                finishedQuote = quote,
+                showBreakPrompt = true,
+                showInAppPanel = false
+            )
+            startTicker()
+        } else {
+            com.examhelper.shua.ui.sound.SoundFx.playPomodoro(com.examhelper.shua.ui.sound.SoundEvent.POMODORO_BREAK_END)
+            _state.value = cur.copy(
+                phase = PomodoroPhase.FINISHED_BREAK,
+                remainingMs = 0L,
+                endEpochMs = 0L,
+                finishedQuote = quote,
+                showBreakPrompt = false
+            )
+            PomodoroNotification.notifyFinished(app, false, quote, cur.focusMinutes)
         }
-        PomodoroNotification.notifyFinished(app, wasFocus, quote, cur.focusMinutes)
     }
 
     private fun ensureServiceRunning() {

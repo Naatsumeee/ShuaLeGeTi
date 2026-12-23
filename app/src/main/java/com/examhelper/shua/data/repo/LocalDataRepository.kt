@@ -230,8 +230,8 @@ class LocalDataRepository(
                             name = bankFile.name,
                             sourceFileName = bankFile.sourceFileName,
                             questionCount = if (bankFile.isGroup) 0 else bankFile.questions.size,
-                            createdAt = now,
-                            updatedAt = now,
+                            createdAt = bankFile.createdAt ?: bankFile.exportedAt.takeIf { it > 0L } ?: now,
+                            updatedAt = bankFile.updatedAt ?: bankFile.createdAt ?: now,
                             pinned = bankFile.pinned,
                             archived = bankFile.archived,
                             groupId = null,
@@ -257,7 +257,7 @@ class LocalDataRepository(
                         val mappedGroupId = bankFile.groupId?.let { oldBankIdToNew[it] }
                             ?: bankFile.groupName?.let { groupNameToNewId[it] }
                         if (mappedGroupId != null) {
-                            bankDao.setGroup(newBankId, mappedGroupId, now)
+                            bankDao.setGroup(newBankId, mappedGroupId)
                         }
                     }
                 }
@@ -368,7 +368,8 @@ class LocalDataRepository(
                         lastWrongAt = obj["lastWrongAt"]?.jsonPrimitive?.longOrNull ?: now,
                         mastered = obj["mastered"]?.jsonPrimitive?.booleanOrNull ?: false,
                         flagged = obj["flagged"]?.jsonPrimitive?.booleanOrNull ?: false,
-                        rebrushFailed = obj["rebrushFailed"]?.jsonPrimitive?.booleanOrNull ?: false
+                        rebrushFailed = obj["rebrushFailed"]?.jsonPrimitive?.booleanOrNull ?: false,
+                        correctStreak = (obj["correctStreak"]?.jsonPrimitive?.intOrNull ?: 0).coerceAtLeast(0)
                     )
                 }
                 if (wrongsToInsert.isNotEmpty()) {
@@ -440,7 +441,7 @@ class LocalDataRepository(
                     insertedBanks.forEach { (bankFile, newBankId) ->
                         val oldKb = bankFile.aiKbId
                         if (oldKb != null) {
-                            bankDao.setAiKbId(newBankId, oldKbIdToNew[oldKb], now)
+                            bankDao.setAiKbId(newBankId, oldKbIdToNew[oldKb])
                         }
                         if (!bankFile.isGroup && bankFile.questions.any { it.knowledgeNodeIds.isNotEmpty() }) {
                             val qs = questionDao.getByBank(newBankId)
@@ -564,7 +565,7 @@ class LocalDataRepository(
             put("wrongBook", buildJsonArray { wrong.forEach { r -> add(buildJsonObject {
                 put("questionId", r.questionId); put("bankId", r.bankId); put("bankSha256", bankShaById[r.bankId] ?: ""); put("bankName", bankNames[r.bankId] ?: "")
                 put("stem", stemOf(r.questionId)); put("wrongCount", r.wrongCount)
-                put("mastered", r.mastered); put("flagged", r.flagged); put("rebrushFailed", r.rebrushFailed); put("lastWrongAt", r.lastWrongAt)
+                put("mastered", r.mastered); put("flagged", r.flagged); put("rebrushFailed", r.rebrushFailed); put("correctStreak", r.correctStreak); put("lastWrongAt", r.lastWrongAt)
             }) } })
             put("favorites", buildJsonArray { favorites.forEach { r -> add(buildJsonObject {
                 put("questionId", r.questionId); put("bankId", r.bankId); put("bankSha256", bankShaById[r.bankId] ?: ""); put("bankName", bankNames[r.bankId] ?: "")
@@ -638,6 +639,7 @@ class LocalDataRepository(
                                 put("stem", stemOf(r.questionId))
                                 put("wrongCount", r.wrongCount)
                                 put("mastered", r.mastered)
+                                put("correctStreak", r.correctStreak)
                                 put("lastWrongAt", r.lastWrongAt)
                             })
                         }

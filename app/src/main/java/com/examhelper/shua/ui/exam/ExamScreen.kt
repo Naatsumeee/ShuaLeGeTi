@@ -198,8 +198,15 @@ fun ExamScreen(
 
                         // 判断题兜底：老题库可能没存选项（只有「答案：对」），
                         // 这里补出「正确 / 错误」两行，否则测试模式无法作答。
-                        val options = QuestionChoices.forQuestion(q)
                         val usesSharedChoices = QuestionChoices.usesShared(q)
+                        val shuffled = remember(q.id, state.optionShuffleEnabled, state.optionShuffleSeed) {
+                            com.examhelper.shua.data.model.OptionShuffler.build(
+                                question = q,
+                                enabled = state.optionShuffleEnabled,
+                                sessionSeed = state.optionShuffleSeed
+                            )
+                        }
+                        val options = shuffled.displayOptions
                         if (q.sharedOptionsJson != null && !usesSharedChoices) {
                             SharedOptionsCard(q.sharedOptionsJson)
                         }
@@ -214,7 +221,8 @@ fun ExamScreen(
                                     )
                                 }
                                 options.forEach { opt ->
-                                    val isSelected = opt.key in selected
+                                    val origKey = shuffled.toOriginalKey(opt.key)
+                                    val isSelected = origKey in selected
                                     ExamOptionRow(
                                         key = opt.key,
                                         text = opt.text,
@@ -222,7 +230,7 @@ fun ExamScreen(
                                         onClick = {
                                             // 只震一记：ViewModel 里不再重复调用
                                             com.examhelper.shua.ui.sound.Haptics.click()
-                                            vm.onOptionTap(opt.key)
+                                            vm.onOptionTap(origKey)
                                         }
                                     )
                                 }

@@ -69,6 +69,7 @@ class ImportPipelineWorker(
         const val KEY_REUSE_CACHED_OCR = "reuseCachedOcr"
         const val KEY_IMAGE_BATCH_DIR = "imageBatchDir"
         const val KEY_EXTRACT_IMAGES = "extractImages"
+        const val KEY_DEDUP_ON_IMPORT = "dedupOnImport"
         const val KEY_PAGE_START = "pageStart"
         const val KEY_PAGE_END = "pageEnd"
         const val KEY_STAGED_SOURCE_PATH = "stagedSourcePath"
@@ -107,6 +108,7 @@ class ImportPipelineWorker(
             val reuseCachedOcr: Boolean = false,
             val imageBatchDir: String? = null,
             val extractImages: Boolean = false,
+            val dedupOnImport: Boolean = false,
             val pageStart: Int = 1,
             val pageEnd: Int? = null
         )
@@ -139,6 +141,7 @@ class ImportPipelineWorker(
             reuseCachedOcr: Boolean = false,
             imageBatchDir: String? = null,
             extractImages: Boolean = false,
+            dedupOnImport: Boolean = false,
             pageStart: Int = 1,
             pageEnd: Int? = null,
             stagedSourcePath: String? = null
@@ -158,6 +161,7 @@ class ImportPipelineWorker(
                     reuseCachedOcr = reuseCachedOcr,
                     imageBatchDir = imageBatchDir,
                     extractImages = extractImages,
+                    dedupOnImport = dedupOnImport,
                     pageStart = pageStart.coerceAtLeast(1),
                     pageEnd = pageEnd
                 )
@@ -179,6 +183,7 @@ class ImportPipelineWorker(
                         KEY_REUSE_CACHED_OCR to reuseCachedOcr,
                         KEY_IMAGE_BATCH_DIR to (imageBatchDir ?: ""),
                         KEY_EXTRACT_IMAGES to extractImages,
+                        KEY_DEDUP_ON_IMPORT to dedupOnImport,
                         KEY_PAGE_START to pageStart.coerceAtLeast(1),
                         KEY_PAGE_END to (pageEnd ?: -1),
                         KEY_STAGED_SOURCE_PATH to (stagedSourcePath ?: "")
@@ -244,6 +249,7 @@ class ImportPipelineWorker(
                         reuseCachedOcr = meta?.reuseCachedOcr ?: false,
                         imageBatchDir = meta?.imageBatchDir,
                         extractImages = meta?.extractImages ?: job.extractImages,
+                        dedupOnImport = meta?.dedupOnImport ?: false,
                         pageStart = meta?.pageStart ?: 1,
                         pageEnd = meta?.pageEnd,
                         stagedSourcePath = meta?.stagedSourcePath
@@ -287,6 +293,7 @@ class ImportPipelineWorker(
         val ocrFingerprint = inputData.getString(KEY_OCR_FINGERPRINT).orEmpty()
         val reuseCachedOcr = inputData.getBoolean(KEY_REUSE_CACHED_OCR, false)
         val extractImages = inputData.getBoolean(KEY_EXTRACT_IMAGES, false)
+        val dedupOnImport = inputData.getBoolean(KEY_DEDUP_ON_IMPORT, false)
         val pageStart = inputData.getInt(KEY_PAGE_START, 1).coerceAtLeast(1)
         val rawPageEnd = inputData.getInt(KEY_PAGE_END, -1)
         val pageEnd = if (rawPageEnd > 0) rawPageEnd else null
@@ -430,6 +437,42 @@ class ImportPipelineWorker(
             val parsed = parsedFile(jobId)
             val text = raw.readText()
 
+            // 标准题库表头直出（.xlsx/.csv 命中表头时跳过 AI/正则，离线可用、零成本）
+            val structuredFromSheet = com.examhelper.shua.data.ingest.SpreadsheetQuestionParser
+                .decodeStructuredPayload(text)
+            if (structuredFromSheet != null) {
+                var sheetLines = structuredFromSheet
+                var dedupRemoved = 0
+                if (dedupOnImport) {
+                    val targetId = runCatching { jobDao().getById(jobId)?.targetBankId }.getOrNull()
+                    val existingFps = if (targetId != null) {
+                        com.examhelper.shua.data.parse.QuestionDeduplicator.fingerprintsOfQuestions(
+                            container.database.questionDao().getByBank(targetId)
+                        )
+                    } else emptySet()
+                    val (deduped, removed) = com.examhelper.shua.data.parse.QuestionDeduplicator
+                        .deduplicateLines(sheetLines, existingFps)
+                    sheetLines = deduped
+                    dedupRemoved = removed
+                }
+                parsed.writeText(JsonCodec.encodeParsedLines(sheetLines), Charsets.UTF_8)
+                val dedupSuffix = if (dedupRemoved > 0) " · 已自动去重 $dedupRemoved 题" else ""
+                updateJob(jobId) {
+                    it.copy(
+                        stage = "DONE",
+                        totalUnits = 1,
+                        doneUnits = 1,
+                        parsedCount = sheetLines.size,
+                        rawTextPath = raw.absolutePath,
+                        parsedPath = parsed.absolutePath,
+                        streamTail = null,
+                        message = "表格表头直出解析完成 · 共 ${sheetLines.size} 题$dedupSuffix"
+                    )
+                }
+                notifyDone(jobId, bankName, sheetLines.size)
+                return Result.success()
+            }
+
             if (parseMode == "offline") {
                 return runOfflineParse(jobId, bankName, text, raw, parsed)
             }
@@ -491,9 +534,15 @@ class ImportPipelineWorker(
             runCatching { setForeground(foregroundInfo("AI 解析中 ${doneChunks.size}/${chunks.size}", doneChunks.size, chunks.size)) }
 
             val customParsePrompt = container.settings.settings.first().customParsePrompt
+            val baseParsePrompt = customParsePrompt.ifBlank { com.examhelper.shua.data.llm.Prompts.PARSE_DEFAULT }
+            val effectiveParsePrompt = if (dedupOnImport) {
+                baseParsePrompt + com.examhelper.shua.data.parse.QuestionDeduplicator.DEDUP_PROMPT_SUFFIX
+            } else {
+                baseParsePrompt
+            }
             val parser = LlmQuestionParser(
                 container.llmClient,
-                customParsePrompt.ifBlank { com.examhelper.shua.data.llm.Prompts.PARSE_DEFAULT },
+                effectiveParsePrompt,
                 usageTaskId = "import:$jobId"
             )
             var okCount = doneChunks.size
@@ -724,11 +773,24 @@ class ImportPipelineWorker(
             // 给在文末的，按题号回填到前面缺答案的题目上。
             var finalLines = JsonCodec.readParsedLines(parsed)
             var totalParsed = finalLines.size
+            var dedupRemoved = 0
             var coverage = com.examhelper.shua.data.parse.AnswerCoverage.audit(
                 finalLines
             )
             if (okCount > 0) {
-                val after = LlmQuestionParser.finalizeLines(finalLines, text)
+                var after = LlmQuestionParser.finalizeLines(finalLines, text)
+                if (dedupOnImport) {
+                    val targetId = runCatching { jobDao().getById(jobId)?.targetBankId }.getOrNull()
+                    val existingFps = if (targetId != null) {
+                        com.examhelper.shua.data.parse.QuestionDeduplicator.fingerprintsOfQuestions(
+                            container.database.questionDao().getByBank(targetId)
+                        )
+                    } else emptySet()
+                    val (deduped, removed) = com.examhelper.shua.data.parse.QuestionDeduplicator
+                        .deduplicateLines(after, existingFps)
+                    after = deduped
+                    dedupRemoved = removed
+                }
                 if (after.size != finalLines.size || after.indices.any { after[it] != finalLines[it] }) {
                     runCatching {
                         parsed.writeText(after.joinToString("\n") { JsonCodec.json.encodeToString(it) } + "\n")
@@ -813,6 +875,7 @@ class ImportPipelineWorker(
                     cacheMissTokens = baseMiss + u.cacheMissTokens.toLong(),
                     outputTokens = baseOut + u.completionTokens.toLong(),
                     message = "解析完成：成功 $okCount 段 · 失败 $failCount 段 · $totalParsed 题" +
+                        (if (dedupRemoved > 0) " · 已自动去重 $dedupRemoved 题" else "") +
                         " · 答案 ${coverage.answered}/${coverage.total}" +
                         coverage.lowCoverageChapters.take(3).takeIf { it.isNotEmpty() }
                             ?.joinToString(prefix = " · 整章低覆盖：", separator = "、") { it }

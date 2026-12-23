@@ -18,6 +18,8 @@ object IngestFormatResolver {
         PPTX,
         PDF,
         LEGACY_DOC,
+        XLSX,
+        CSV,
         MARKDOWN,
         TEXT,
         IMAGE,
@@ -26,7 +28,8 @@ object IngestFormatResolver {
     }
 
     private val markdownExtensions = setOf("md", "markdown", "mdown", "mkd", "mdtext", "mdtxt")
-    private val textExtensions = setOf("txt", "text", "log", "csv", "tsv")
+    private val csvExtensions = setOf("csv", "tsv")
+    private val textExtensions = setOf("txt", "text", "log")
     private val imageExtensions = setOf("jpg", "jpeg", "png", "webp", "bmp", "gif", "heic", "heif", "avif")
 
     fun fromMetadata(displayName: String?, mime: String?): Format? {
@@ -37,6 +40,8 @@ object IngestFormatResolver {
             "pptx" -> return Format.PPTX
             "pdf" -> return Format.PDF
             "doc" -> return Format.LEGACY_DOC
+            "xlsx" -> return Format.XLSX
+            in csvExtensions -> return Format.CSV
             in markdownExtensions -> return Format.MARKDOWN
             in textExtensions -> return Format.TEXT
             in imageExtensions -> return Format.IMAGE
@@ -46,6 +51,8 @@ object IngestFormatResolver {
         return when {
             m.contains("openxmlformats-officedocument.wordprocessingml") -> Format.DOCX
             m.contains("openxmlformats-officedocument.presentationml") -> Format.PPTX
+            m.contains("openxmlformats-officedocument.spreadsheetml") -> Format.XLSX
+            m == "text/csv" || m == "text/tab-separated-values" || m == "application/csv" -> Format.CSV
             m == "application/pdf" -> Format.PDF
             m == "application/msword" -> Format.LEGACY_DOC
             m.contains("markdown") -> Format.MARKDOWN
@@ -80,6 +87,7 @@ object IngestFormatResolver {
             return when {
                 DocxTextExtractor.readDocumentXml(bytes) != null -> Format.DOCX
                 PptxTextExtractor.isPptx(bytes) -> Format.PPTX
+                XlsxTextExtractor.isXlsx(bytes) -> Format.XLSX
                 else -> Format.ZIP_UNSUPPORTED
             }
         }
@@ -138,7 +146,7 @@ object IngestFormatResolver {
 
     fun unsupportedMessage(displayName: String?): String {
         val name = displayName?.takeIf { it.isNotBlank() } ?: "该文件"
-        return "暂不支持「$name」的格式。请导入 PDF、docx、doc、pptx、Markdown（.md）、纯文本（.txt）或图片。"
+        return "暂不支持「$name」的格式。请导入 PDF、docx、doc、pptx、xlsx、csv、Markdown（.md）、纯文本（.txt）或图片。"
     }
 
     private fun isImage(b: ByteArray): Boolean {

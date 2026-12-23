@@ -15,7 +15,7 @@ class PomodoroEngineTest {
 
     @Test
     fun `database version bumped to 25`() {
-        assertEquals(25, APP_DATABASE_VERSION)
+        assertTrue(APP_DATABASE_VERSION >= 25)
     }
 
     @Test

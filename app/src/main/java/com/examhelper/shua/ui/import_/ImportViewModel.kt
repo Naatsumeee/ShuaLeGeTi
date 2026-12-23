@@ -102,6 +102,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val ocrChoiceResolved: Boolean = false,
         val reuseCachedOcr: Boolean = false,
         val extractImages: Boolean = false,
+        val dedupOnImport: Boolean = false,
         /** 当前批次队列总任务数（>1 时展示队列提示） */
         val queuedCount: Int = 0,
         /** 当前批次全部 job ID（保持原始队列顺序） */
@@ -875,6 +876,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         _state.value = _state.value.copy(extractImages = enabled)
     }
 
+    fun setDedupOnImport(enabled: Boolean) {
+        _state.value = _state.value.copy(dedupOnImport = enabled)
+    }
+
     /** 启动后台流水线（支持单文件、多文件批量队列、大 PDF 逻辑切片队列） */
     fun startPipeline(parseMode: String, ocrEngine: String = _state.value.ocrEngine) {
         val current = _state.value
@@ -954,6 +959,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                         ocrConcurrency = ocrConcurrency,
                         imageBatchDir = null,
                         extractImages = s.extractImages,
+                        dedupOnImport = s.dedupOnImport,
                         pageStart = item.pageStart,
                         pageEnd = item.pageEnd,
                         stagedSourcePath = stagedPath
@@ -1026,6 +1032,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 reuseCachedOcr = s.reuseCachedOcr && s.cachedOcrAt != null,
                 imageBatchDir = batchDir,
                 extractImages = s.extractImages,
+                dedupOnImport = s.dedupOnImport,
                 stagedSourcePath = stagedPath
             )
             _state.value = _state.value.copy(
@@ -1248,6 +1255,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 reuseCachedOcr = meta?.reuseCachedOcr ?: false,
                 imageBatchDir = meta?.imageBatchDir,
                 extractImages = meta?.extractImages ?: s.extractImages,
+                dedupOnImport = meta?.dedupOnImport ?: s.dedupOnImport,
                 pageStart = meta?.pageStart ?: 1,
                 pageEnd = meta?.pageEnd,
                 stagedSourcePath = meta?.stagedSourcePath
@@ -1293,8 +1301,14 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                             )
                         }
                         val targetId = bJob.targetBankId ?: s.targetBankId
+                        val metaDedup = ImportPipelineWorker.loadMeta(getApplication(), bJob.id)?.dedupOnImport == true
                         if (targetId != null) {
-                            bankRepo.appendQuestions(targetId, parsed)
+                            val toAppend = if (metaDedup) {
+                                val existing = container.database.questionDao().getByBank(targetId)
+                                com.examhelper.shua.data.parse.QuestionDeduplicator
+                                    .deduplicateQuestions(parsed, existing).first
+                            } else parsed
+                            if (toAppend.isNotEmpty()) bankRepo.appendQuestions(targetId, toAppend)
                         } else {
                             bankRepo.createBank(
                                 bJob.bankName.ifBlank { "导入题库" },

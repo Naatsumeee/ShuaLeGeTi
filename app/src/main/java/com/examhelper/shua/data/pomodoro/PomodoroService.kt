@@ -18,13 +18,15 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
  * 番茄钟前台服务：
  * - 零轮询原生 Chronometer 常驻通知（仅在阶段状态变化时更新）；
  * - 有悬浮窗权限时渲染圆形悬浮球 / 配置卡 / 结束庆祝卡；
- * - 增强模式开启时监听 AppForegroundTracker 切出事件，双保险拉回 + 全屏拦截罩。
+ * - 增强模式开启时监听 AppForegroundTracker 切出事件；若先切到桌面或白名单应用，
+ *   保持低频后台看门狗监听，一旦再打开非白名单应用立即拉回并触发全屏拦截罩。
  */
 class PomodoroService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -35,6 +37,8 @@ class PomodoroService : Service() {
     private var lastNotifiedEnhanced: Boolean? = null
     private var lastNotifiedSecond: Long = -1L
     private var lastPullBackAt = 0L
+    private var lastObservedTopPkg: String? = null
+    private var lastEventScanTs = 0L
     private var guardJob: Job? = null
 
     override fun onCreate() {
@@ -68,13 +72,18 @@ class PomodoroService : Service() {
                         PomodoroNotification.notifyOngoing(this@PomodoroService, state)
                     }
                 }
-                overlayManager.render(state, controller.foregroundTracker.isForeground.value)
+                val inFg = controller.foregroundTracker.isForeground.value
+                overlayManager.render(state, inFg)
                 if (state.phase == PomodoroPhase.IDLE) {
+                    guardJob?.cancel()
                     overlayManager.removeAll()
                     stopForeground(STOP_FOREGROUND_REMOVE)
                     stopSelf()
                 } else if (state.phase != PomodoroPhase.FOCUS_RUNNING || !state.enhancedMode) {
+                    guardJob?.cancel()
                     overlayManager.hideShield()
+                } else if (!inFg && guardJob?.isActive != true) {
+                    startEnhancedGuardWatchdog()
                 }
             }
         }
@@ -84,9 +93,13 @@ class PomodoroService : Service() {
                 overlayManager.render(controller.state.value, inFg)
                 if (inFg) {
                     guardJob?.cancel()
+                    lastObservedTopPkg = packageName
+                    lastEventScanTs = System.currentTimeMillis()
                     overlayManager.hideShield()
                 } else {
-                    scheduleEnhancedGuard()
+                    lastObservedTopPkg = null
+                    lastEventScanTs = 0L
+                    startEnhancedGuardWatchdog()
                 }
             }
         }
@@ -94,38 +107,68 @@ class PomodoroService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int = START_STICKY
 
-    private fun scheduleEnhancedGuard() {
+    private fun startEnhancedGuardWatchdog() {
         val state = controller.state.value
         if (!state.enhancedMode || state.phase != PomodoroPhase.FOCUS_RUNNING) return
-        guardJob?.cancel()
+        if (guardJob?.isActive == true) return
         guardJob = serviceScope.launch {
+            // 首次切出略作缓冲，等待桌面/目标应用完成 ACTIVITY_RESUMED 上报
             delay(450L)
-            if (controller.foregroundTracker.isForeground.value) return@launch
-            val cur = controller.state.value
-            if (!cur.enhancedMode || cur.phase != PomodoroPhase.FOCUS_RUNNING) return@launch
-            if (!isScreenInteractive()) return@launch
-            if (PomodoroPermissionHelper.hasUsageStatsPermission(this@PomodoroService)) {
-                val topPkg = queryRecentForegroundPackage()
-                if (topPkg == packageName || topPkg == "com.android.systemui") return@launch
-            }
-            val now = System.currentTimeMillis()
-            if (now - lastPullBackAt < 1500L) return@launch
-            lastPullBackAt = now
-
-            Toast.makeText(
-                this@PomodoroService,
-                "专注模式已开启，已为你切回刷了个题",
-                Toast.LENGTH_SHORT
-            ).show()
-            runCatching {
-                startActivity(PomodoroPermissionHelper.bringAppToFrontIntent(this@PomodoroService))
-            }
-            delay(600L)
-            if (!controller.foregroundTracker.isForeground.value) {
-                val latest = controller.state.value
-                if (latest.enhancedMode && latest.phase == PomodoroPhase.FOCUS_RUNNING) {
-                    overlayManager.showShield(latest)
+            while (isActive) {
+                if (controller.foregroundTracker.isForeground.value) break
+                val cur = controller.state.value
+                if (!cur.enhancedMode || cur.phase != PomodoroPhase.FOCUS_RUNNING) {
+                    overlayManager.hideShield()
+                    break
                 }
+                if (!isScreenInteractive()) {
+                    delay(1500L)
+                    continue
+                }
+
+                val hasUsage = PomodoroPermissionHelper.hasUsageStatsPermission(this@PomodoroService)
+                if (hasUsage) {
+                    val topPkg = queryObservedForegroundPackage()
+                    if (PomodoroEngine.shouldBypassEnhancedGuard(topPkg, packageName, cur.whitelistPackages)) {
+                        overlayManager.hideShield()
+                        // 停留在桌面或白名单应用期间持续低频监听，切换进非白名单应用即可立即捕获
+                        delay(700L)
+                        continue
+                    }
+                }
+
+                // 拦截罩已在前台挡住非白名单应用时，不再反复弹 Toast / 抢焦点
+                if (overlayManager.isShieldShowing()) {
+                    delay(800L)
+                    continue
+                }
+
+                val now = System.currentTimeMillis()
+                if (now - lastPullBackAt >= 1500L) {
+                    lastPullBackAt = now
+                    Toast.makeText(
+                        this@PomodoroService,
+                        "专注模式已开启，已为你切回刷了个题",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    runCatching {
+                        startActivity(PomodoroPermissionHelper.bringAppToFrontIntent(this@PomodoroService))
+                    }
+                    delay(600L)
+                    if (controller.foregroundTracker.isForeground.value) break
+                    val latest = controller.state.value
+                    if (latest.enhancedMode && latest.phase == PomodoroPhase.FOCUS_RUNNING) {
+                        val stillBypassed = hasUsage && PomodoroEngine.shouldBypassEnhancedGuard(
+                            queryObservedForegroundPackage(),
+                            packageName,
+                            latest.whitelistPackages
+                        )
+                        if (!stillBypassed) {
+                            overlayManager.showShield(latest)
+                        }
+                    }
+                }
+                delay(700L)
             }
         }
     }
@@ -135,11 +178,26 @@ class PomodoroService : Service() {
         return pm.isInteractive
     }
 
-    private fun queryRecentForegroundPackage(): String? {
+    private fun queryObservedForegroundPackage(): String? {
+        val now = System.currentTimeMillis()
+        val windowStart = if (lastEventScanTs > 0L) {
+            (lastEventScanTs - 1_000L).coerceAtLeast(now - 60_000L)
+        } else {
+            now - 30_000L
+        }
+        var latestEventPkg = scanLatestResumedPackage(windowStart, now)
+        if (latestEventPkg == null && lastObservedTopPkg == null) {
+            latestEventPkg = scanLatestResumedPackage(now - 300_000L, now)
+        }
+        lastEventScanTs = now
+        val resolved = PomodoroEngine.resolveObservedForegroundPackage(lastObservedTopPkg, latestEventPkg)
+        lastObservedTopPkg = resolved
+        return resolved
+    }
+
+    private fun scanLatestResumedPackage(begin: Long, end: Long): String? {
         return runCatching {
             val usm = getSystemService(Context.USAGE_STATS_SERVICE) as UsageStatsManager
-            val end = System.currentTimeMillis()
-            val begin = end - 10_000L
             val events = usm.queryEvents(begin, end) ?: return@runCatching null
             val ev = UsageEvents.Event()
             var latestPkg: String? = null

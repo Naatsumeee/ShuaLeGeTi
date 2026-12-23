@@ -80,8 +80,11 @@ import com.examhelper.shua.ui.theme.SemanticChip
 import com.examhelper.shua.ui.theme.serifTitle
 import com.examhelper.shua.ui.theme.shuaColors
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 class LibraryViewModel(application: Application) : AndroidViewModel(application) {
@@ -113,6 +116,15 @@ class LibraryViewModel(application: Application) : AndroidViewModel(application)
     /** 题库筛选（null = 全部） */
     private val _selectedBank = MutableStateFlow<Long?>(null)
     val selectedBank: StateFlow<Long?> = _selectedBank
+
+    /** 错题本掌握阈值：连续做对 N 遍自动进入「已掌握」（1..5） */
+    val masteryThreshold: StateFlow<Int> = container.settings.settings
+        .map { it.wrongMasteryThreshold }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 1)
+
+    fun setMasteryThreshold(v: Int) = viewModelScope.launch {
+        container.settings.setWrongMasteryThreshold(v)
+    }
 
     fun selectBank(id: Long?) {
         _selectedBank.value = id
@@ -224,6 +236,7 @@ fun WrongBookScreen(
     val vm: LibraryViewModel = viewModel()
     val lists by vm.lists.collectAsState()
     val selectedBank by vm.selectedBank.collectAsState()
+    val masteryThreshold by vm.masteryThreshold.collectAsState()
     var tab by remember { mutableIntStateOf(0) }
     var detail by remember { mutableStateOf<Question?>(null) }
     /** 章节筛选（null = 该题库全部章节） */
@@ -232,6 +245,8 @@ fun WrongBookScreen(
     var ignoreConfirm by remember { mutableStateOf(false) }
     /** 「随机抽检」题数选择弹窗 */
     var showSampleDialog by remember { mutableStateOf(false) }
+    var topMenuOpen by remember { mutableStateOf(false) }
+    var showThresholdDialog by remember { mutableStateOf(false) }
     val extra = shuaColors
 
     // 切 tab / 切题库时章节选择失效，避免停在上一组不存在的章节上
@@ -256,21 +271,45 @@ fun WrongBookScreen(
         CompactTopBar(
             title = "错题本",
         ) {
-            GlassIconButton(
-                icon = Icons.Filled.PictureAsPdf,
-                contentDescription = "输出错题 PDF",
-                onClick = {
-                    onExportPdf(
-                        when (tab) {
-                            0 -> PdfExportSource.UNMASTERED
-                            1 -> PdfExportSource.MASTERED
-                            2 -> PdfExportSource.FLAGGED
-                            3 -> PdfExportSource.FAVORITES
-                            else -> PdfExportSource.KILLED
-                        }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                GlassIconButton(
+                    icon = Icons.Filled.PictureAsPdf,
+                    contentDescription = "输出错题 PDF",
+                    onClick = {
+                        onExportPdf(
+                            when (tab) {
+                                0 -> PdfExportSource.UNMASTERED
+                                1 -> PdfExportSource.MASTERED
+                                2 -> PdfExportSource.FLAGGED
+                                3 -> PdfExportSource.FAVORITES
+                                else -> PdfExportSource.KILLED
+                            }
+                        )
+                    }
+                )
+                Box {
+                    GlassIconButton(
+                        icon = Icons.Filled.MoreVert,
+                        contentDescription = "错题本选项",
+                        onClick = { topMenuOpen = true }
                     )
+                    DropdownMenu(
+                        expanded = topMenuOpen,
+                        onDismissRequest = { topMenuOpen = false }
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("掌握阈值设置（当前 $masteryThreshold 遍）") },
+                            onClick = {
+                                topMenuOpen = false
+                                showThresholdDialog = true
+                            }
+                        )
+                    }
                 }
-            )
+            }
         }
 
         // 数字 + 小字标签的分段控件
@@ -474,7 +513,16 @@ fun WrongBookScreen(
                                     else -> {}
                                 }
                                 when (meta) {
-                                    is WrongRecord -> SemanticChip("错 ${meta.wrongCount} 次", ChipTone.Sage)
+                                    is WrongRecord -> {
+                                        if (!meta.mastered && masteryThreshold > 1) {
+                                            SemanticChip(
+                                                "连对 ${meta.correctStreak}/$masteryThreshold",
+                                                if (meta.correctStreak > 0) ChipTone.Verdant else ChipTone.Neutral
+                                            )
+                                            Spacer(Modifier.width(4.dp))
+                                        }
+                                        SemanticChip("错 ${meta.wrongCount} 次", ChipTone.Sage)
+                                    }
                                     is FavoriteRecord -> SemanticChip("收藏", ChipTone.Amber)
                                     is com.examhelper.shua.data.db.KillRecord -> SemanticChip("已斩", ChipTone.Neutral)
                                 }
@@ -580,6 +628,61 @@ fun WrongBookScreen(
                     sampleSeed = System.currentTimeMillis()
                 ).fingerprint()
                 onStartStudy(scopeBank, StudyMode.RANDOM, sampleFilter)
+            }
+        )
+    }
+
+    if (showThresholdDialog) {
+        AlertDialog(
+            onDismissRequest = { showThresholdDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("掌握阈值设置", style = serifTitle(17.sp, FontWeight.Medium)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        "连续做对 N 遍自动进入「已掌握」，中途做错重新计数；修改仅影响后续作答，不改动已掌握的旧记录。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        (1..5).forEach { n ->
+                            val selected = masteryThreshold == n
+                            Box(
+                                Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (selected) extra.terracotta
+                                        else MaterialTheme.colorScheme.surfaceVariant
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (selected) extra.terracotta else extra.creamLineStrong,
+                                        RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable {
+                                        vm.setMasteryThreshold(n)
+                                        showThresholdDialog = false
+                                    }
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    "${n}遍",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (selected) androidx.compose.ui.graphics.Color.White
+                                    else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showThresholdDialog = false }) { Text("关闭") }
             }
         )
     }

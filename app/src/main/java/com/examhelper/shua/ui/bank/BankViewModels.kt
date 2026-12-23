@@ -38,7 +38,7 @@ class BankListViewModel @JvmOverloads constructor(
     fun setPinned(bankId: Long, pinned: Boolean) {
         viewModelScope.launch {
             ShuaApp.instance.container.database.bankDao()
-                .setPinned(bankId, pinned, System.currentTimeMillis())
+                .setPinned(bankId, pinned)
         }
     }
 
@@ -64,7 +64,7 @@ class BankListViewModel @JvmOverloads constructor(
     fun setArchived(bankId: Long, archived: Boolean) {
         viewModelScope.launch {
             ShuaApp.instance.container.database.bankDao()
-                .setArchived(bankId, archived, System.currentTimeMillis())
+                .setArchived(bankId, archived)
         }
     }
 
@@ -81,20 +81,19 @@ class BankListViewModel @JvmOverloads constructor(
 
     fun moveBank(bankId: Long, targetIndex: Int, visibleIds: List<Long>) {
         viewModelScope.launch {
-            val now = System.currentTimeMillis()
             val dao = ShuaApp.instance.container.database.bankDao()
             val ordered = visibleIds.toMutableList().apply {
                 remove(bankId)
                 add(targetIndex.coerceIn(0, size), bankId)
             }
-            dao.setSortOrders(ordered, now)
+            dao.setSortOrders(ordered)
         }
     }
 
     fun reorderBanks(orderedIds: List<Long>) {
         viewModelScope.launch {
             ShuaApp.instance.container.database.bankDao()
-                .setSortOrders(orderedIds, System.currentTimeMillis())
+                .setSortOrders(orderedIds)
         }
     }
 
@@ -129,7 +128,7 @@ class BankListViewModel @JvmOverloads constructor(
     fun batchArchive(ids: List<Long>, archived: Boolean) {
         viewModelScope.launch {
             val dao = ShuaApp.instance.container.database.bankDao()
-            ids.forEach { dao.setArchived(it, archived, System.currentTimeMillis()) }
+            ids.forEach { dao.setArchived(it, archived) }
         }
     }
 
@@ -251,6 +250,58 @@ class BankDetailViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             bankRepo.deleteBank(bankId)
             onDone()
+        }
+    }
+
+    /** 返回 (有笔记题数, 笔记总条数) */
+    suspend fun noteSummary(bankId: Long): Pair<Int, Int> {
+        val bank = bankRepo.getBank(bankId) ?: return 0 to 0
+        val qs = if (bank.isGroup) bankRepo.getQuestionsForCard(bank) else bankRepo.getQuestions(bankId)
+        var qCount = 0
+        var nCount = 0
+        qs.forEach { q ->
+            val cnt = com.examhelper.shua.data.model.JsonCodec.decodeNotes(q.notesJson).size
+            if (cnt > 0) {
+                qCount++
+                nCount += cnt
+            }
+        }
+        return qCount to nCount
+    }
+
+    fun renameChildBank(childId: Long, newName: String, onDone: () -> Unit) {
+        val trimmed = newName.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            ShuaApp.instance.container.database.bankDao()
+                .rename(childId, trimmed, System.currentTimeMillis())
+            onDone()
+        }
+    }
+
+    fun removeChildFromGroup(groupId: Long, childId: Long, onDone: (dissolved: Boolean) -> Unit) {
+        viewModelScope.launch {
+            val dissolved = bankRepo.removeBankFromGroup(groupId, childId)
+            onDone(dissolved)
+        }
+    }
+
+    fun deleteChildBank(groupId: Long, childId: Long, onDone: (dissolved: Boolean) -> Unit) {
+        viewModelScope.launch {
+            val dissolved = bankRepo.deleteChildInGroup(groupId, childId)
+            onDone(dissolved)
+        }
+    }
+
+    fun reorderGroupChildren(orderedChildIds: List<Long>) {
+        viewModelScope.launch {
+            ShuaApp.instance.container.database.bankDao().setSortOrders(orderedChildIds)
+        }
+    }
+
+    fun setOptionShuffleModes(bankId: Long, modes: Set<com.examhelper.shua.data.db.StudyMode>) {
+        viewModelScope.launch {
+            ShuaApp.instance.container.settings.setOptionShuffleModes(bankId, modes)
         }
     }
 
