@@ -124,6 +124,16 @@ object PomodoroEngine {
         topPackage == "com.android.systemui" ||
         (topPackage != null && topPackage in whitelist)
 
+    /**
+     * 结合上一次观测到的前台包名与本轮 UsageEvents 采样，解析当前前台包名。
+     * 若近期窗口内没有新的 ACTIVITY_RESUMED 事件（例如用户一直停留在系统桌面或白名单应用），
+     * 保留上一次观测值，避免因窗口过期变成 null 而误触发拉回。
+     */
+    fun resolveObservedForegroundPackage(
+        previousPkg: String?,
+        latestEventPkg: String?
+    ): String? = latestEventPkg?.takeIf { it.isNotBlank() } ?: previousPkg
+
     /** 增强模式白名单候选应用筛选与排序：始终包含已选与系统桌面，搜索时全量检索系统应用 */
     fun filterAndSortWhitelistApps(
         apps: List<WhitelistAppEntry>,

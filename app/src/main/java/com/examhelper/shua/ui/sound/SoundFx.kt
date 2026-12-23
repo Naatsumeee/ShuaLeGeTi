@@ -4,75 +4,46 @@ import android.content.Context
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.media.SoundPool
-import com.examhelper.shua.data.storage.AppStorage
+import android.os.SystemClock
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.io.File
+import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * 全局音效播放器（SoundPool 媒体流 + 内存 AudioTrack 兜底）。
+ * 全局音效播放器（纯内存 PCM + AudioTrack MODE_STATIC，走媒体音量流）。
  *
- * 走 AudioAttributes.USAGE_MEDIA（媒体音量流），避免设备静音/震动模式下
- * STREAM_SYSTEM 被系统静音导致完全无声；缓存写入加锁并原子重命名，
- * 若 SoundPool 解码或播放异常则自动回退到纯内存 PCM AudioTrack 播放。
+ * 相比 SoundPool + 磁盘 WAV：
+ * - 无磁盘读写、无异步解码/OnLoadComplete 竞态，不会因长时间静置或切页导致 SoundPool 会话失效丢音；
+ * - 走 AudioAttributes.USAGE_MEDIA + CONTENT_TYPE_MUSIC，静音/震动模式下按媒体音量稳定发声；
+ * - 超过 12s 未发声时自动前置 65ms 静音唤醒功放/Audio HAL，避免首音被硬件冷启动吞掉；
+ * - 并发声道数上限 3，超限时回收最早的 AudioTrack，既支持快答叠音又不泄漏轨数。
  */
 object SoundFx {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val loadLock = Any()
+    private const val MAX_CONCURRENT_TRACKS = 3
+    private const val IDLE_WAKEUP_THRESHOLD_MS = 12_000L
+    private const val WAKEUP_SILENCE_SAMPLES = (SoundSynthesizer.SAMPLE_RATE * 65) / 1000
 
-    @Volatile private var appContext: Context? = null
-    @Volatile private var pool: SoundPool? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val trackLock = Any()
+    private val activeTracks = ArrayDeque<AudioTrack>()
+    private val pcmCache = ConcurrentHashMap<String, ShortArray>()
+
     @Volatile private var enabled: Boolean = true
     @Volatile private var volume: Float = 0.75f
     @Volatile private var studyPack: SoundPack = SoundPack.SHORT_BELL
     @Volatile private var pomodoroPack: SoundPack = SoundPack.GROOVE_SYNTH
-
-    private val sampleIds = ConcurrentHashMap<String, Int>()
-    private val sampleKeyById = ConcurrentHashMap<Int, Pair<SoundPack, SoundEvent>>()
-    private val loadedIds = ConcurrentHashMap.newKeySet<Int>()
-    private val pendingPlays = ConcurrentHashMap<Int, Float>()
-    private val pcmCache = ConcurrentHashMap<String, ShortArray>()
+    @Volatile private var lastPlayElapsedMs: Long = 0L
 
     private fun mediaAttributes(): AudioAttributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_MEDIA)
-        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+        .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
         .build()
 
-    fun init(context: Context) {
-        if (pool != null) return
-        val ctx = context.applicationContext
-        appContext = ctx
-        val sp = SoundPool.Builder()
-            .setMaxStreams(4)
-            .setAudioAttributes(mediaAttributes())
-            .build()
-        sp.setOnLoadCompleteListener { soundPool, sampleId, status ->
-            val vol = pendingPlays.remove(sampleId)
-            val pair = sampleKeyById[sampleId]
-            if (status == 0) {
-                loadedIds.add(sampleId)
-                if (vol != null) {
-                    val streamId = runCatching { soundPool.play(sampleId, vol, vol, 1, 0, 1f) }.getOrDefault(0)
-                    if (streamId == 0 && pair != null) {
-                        scope.launch { playWithAudioTrack(pair.first, pair.second, vol) }
-                    }
-                }
-            } else {
-                // 加载失败时清理脏映射，允许后续重试并立即用 AudioTrack 兜底播放
-                if (pair != null) {
-                    sampleIds.remove(cacheKey(pair.first, pair.second), sampleId)
-                    sampleKeyById.remove(sampleId)
-                    if (vol != null) {
-                        scope.launch { playWithAudioTrack(pair.first, pair.second, vol) }
-                    }
-                }
-            }
-        }
-        pool = sp
+    fun init(@Suppress("UNUSED_PARAMETER") context: Context) {
         preload(studyPack, SoundEvent.CORRECT)
         preload(studyPack, SoundEvent.WRONG)
         preload(pomodoroPack, SoundEvent.POMODORO_START)
@@ -84,10 +55,21 @@ object SoundFx {
         studyPack: SoundPack,
         pomodoroPack: SoundPack
     ) {
+        val studyChanged = this.studyPack != studyPack
+        val pomoChanged = this.pomodoroPack != pomodoroPack
         this.enabled = enabled
         this.volume = volume.coerceIn(0.1f, 1.0f)
         this.studyPack = studyPack
         this.pomodoroPack = pomodoroPack
+        if (enabled && studyChanged) {
+            preload(studyPack, SoundEvent.CORRECT)
+            preload(studyPack, SoundEvent.WRONG)
+        }
+        if (enabled && pomoChanged) {
+            preload(pomodoroPack, SoundEvent.POMODORO_START)
+            preload(pomodoroPack, SoundEvent.POMODORO_FOCUS_END)
+            preload(pomodoroPack, SoundEvent.POMODORO_BREAK_END)
+        }
     }
 
     fun playStudy(event: SoundEvent) {
@@ -104,125 +86,93 @@ object SoundFx {
         playInternal(pack, event, volumeOverride.coerceIn(0.1f, 1.0f))
     }
 
-    private fun cacheKey(pack: SoundPack, event: SoundEvent): String = "sfx_v2_${pack.id}_${event.id}"
+    private fun cacheKey(pack: SoundPack, event: SoundEvent): String = "${pack.id}_${event.id}"
 
     private fun preload(pack: SoundPack, event: SoundEvent) {
-        scope.launch { ensureLoaded(pack, event, playVolume = null) }
+        val key = cacheKey(pack, event)
+        if (pcmCache.containsKey(key)) return
+        scope.launch {
+            runCatching { pcmCache.getOrPut(key) { SoundSynthesizer.synthesizePcm(pack, event) } }
+        }
     }
 
     private fun playInternal(pack: SoundPack, event: SoundEvent, vol: Float) {
-        val sp = pool
-        if (sp == null) {
-            scope.launch { playWithAudioTrack(pack, event, vol) }
-            return
-        }
-        val key = cacheKey(pack, event)
-        val existingId = sampleIds[key]
-        if (existingId != null && existingId in loadedIds) {
-            val streamId = runCatching { sp.play(existingId, vol, vol, 1, 0, 1f) }.getOrDefault(0)
-            if (streamId == 0) {
-                scope.launch { playWithAudioTrack(pack, event, vol) }
-            }
-            return
-        }
-        if (existingId != null) {
-            pendingPlays[existingId] = vol
-            return
-        }
-        scope.launch { ensureLoaded(pack, event, playVolume = vol) }
-    }
-
-    private fun ensureLoaded(pack: SoundPack, event: SoundEvent, playVolume: Float?) {
-        val ctx = appContext
-        val sp = pool
-        if (ctx == null || sp == null) {
-            if (playVolume != null) playWithAudioTrack(pack, event, playVolume)
-            return
-        }
-        val key = cacheKey(pack, event)
-        var loadSuccess = false
-        synchronized(loadLock) {
-            val existing = sampleIds[key]
-            if (existing != null) {
-                if (playVolume != null) {
-                    if (existing in loadedIds) {
-                        val sid = runCatching { sp.play(existing, playVolume, playVolume, 1, 0, 1f) }.getOrDefault(0)
-                        loadSuccess = sid != 0
-                    } else {
-                        pendingPlays[existing] = playVolume
-                        loadSuccess = true
-                    }
-                } else {
-                    loadSuccess = true
-                }
-                if (loadSuccess) return
-            }
-
-            val file = AppStorage.sfxFile(ctx, key)
+        val clampedVol = vol.coerceIn(0.1f, 1.0f)
+        scope.launch {
             runCatching {
-                if (!file.isFile || file.length() < 44L) {
-                    val wav = SoundSynthesizer.synthesizeWav(pack, event)
-                    file.parentFile?.mkdirs()
-                    val tmp = File(file.parentFile, "${file.name}.tmp")
-                    tmp.writeBytes(wav)
-                    if (!tmp.renameTo(file)) {
-                        file.writeBytes(wav)
-                        tmp.delete()
-                    }
-                }
-                val id = sp.load(file.absolutePath, 1)
-                if (id > 0) {
-                    sampleKeyById[id] = pack to event
-                    sampleIds[key] = id
-                    loadSuccess = true
-                    if (playVolume != null) {
-                        if (id in loadedIds) {
-                            val sid = sp.play(id, playVolume, playVolume, 1, 0, 1f)
-                            if (sid == 0) loadSuccess = false
-                        } else {
-                            pendingPlays[id] = playVolume
-                        }
-                    }
-                }
-            }
-        }
-        if (!loadSuccess && playVolume != null) {
-            playWithAudioTrack(pack, event, playVolume)
-        }
-    }
+                val key = cacheKey(pack, event)
+                val basePcm = pcmCache.getOrPut(key) { SoundSynthesizer.synthesizePcm(pack, event) }
+                val nowElapsed = SystemClock.elapsedRealtime()
+                val needsWakeup = lastPlayElapsedMs == 0L || (nowElapsed - lastPlayElapsedMs) > IDLE_WAKEUP_THRESHOLD_MS
+                lastPlayElapsedMs = nowElapsed
 
-    private fun playWithAudioTrack(pack: SoundPack, event: SoundEvent, vol: Float) {
-        runCatching {
-            val key = cacheKey(pack, event)
-            val pcm = pcmCache.getOrPut(key) { SoundSynthesizer.synthesizePcm(pack, event) }
-            val byteSize = (pcm.size * 2).coerceAtLeast(
-                AudioTrack.getMinBufferSize(
+                val minBufBytes = AudioTrack.getMinBufferSize(
                     SoundSynthesizer.SAMPLE_RATE,
                     AudioFormat.CHANNEL_OUT_MONO,
                     AudioFormat.ENCODING_PCM_16BIT
-                )
-            )
-            val track = AudioTrack.Builder()
-                .setAudioAttributes(mediaAttributes())
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(SoundSynthesizer.SAMPLE_RATE)
-                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                        .build()
-                )
-                .setBufferSizeInBytes(byteSize)
-                .setTransferMode(AudioTrack.MODE_STATIC)
-                .build()
-            try {
-                track.write(pcm, 0, pcm.size)
-                track.setVolume(vol.coerceIn(0.1f, 1.0f))
+                ).coerceAtLeast(4096)
+                val minSamples = (minBufBytes + 1) / 2
+                val leadIn = if (needsWakeup) WAKEUP_SILENCE_SAMPLES else 0
+                val totalSamples = (leadIn + basePcm.size).coerceAtLeast(minSamples)
+                val pcm = if (leadIn == 0 && totalSamples == basePcm.size) {
+                    basePcm
+                } else {
+                    ShortArray(totalSamples).also { buf ->
+                        basePcm.copyInto(buf, destinationOffset = leadIn)
+                    }
+                }
+
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(mediaAttributes())
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(SoundSynthesizer.SAMPLE_RATE)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(pcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+
+                if (track.state != AudioTrack.STATE_INITIALIZED) {
+                    runCatching { track.release() }
+                    return@runCatching
+                }
+
+                var written = 0
+                while (written < pcm.size) {
+                    val n = track.write(pcm, written, pcm.size - written)
+                    if (n <= 0) break
+                    written += n
+                }
+                if (written <= 0) {
+                    runCatching { track.release() }
+                    return@runCatching
+                }
+
+                val evicted = mutableListOf<AudioTrack>()
+                synchronized(trackLock) {
+                    while (activeTracks.size >= MAX_CONCURRENT_TRACKS) {
+                        activeTracks.pollFirst()?.let { evicted.add(it) }
+                    }
+                    activeTracks.addLast(track)
+                }
+                evicted.forEach { old ->
+                    runCatching { old.stop() }
+                    runCatching { old.release() }
+                }
+
+                track.setVolume(clampedVol)
                 track.play()
-                val durationMs = (pcm.size * 1000L / SoundSynthesizer.SAMPLE_RATE) + 80L
-                Thread.sleep(durationMs)
-                track.stop()
-            } finally {
-                track.release()
+
+                val durationMs = (pcm.size * 1000L / SoundSynthesizer.SAMPLE_RATE) + 220L
+                delay(durationMs)
+                val shouldRelease = synchronized(trackLock) { activeTracks.remove(track) }
+                if (shouldRelease) {
+                    runCatching { track.stop() }
+                    runCatching { track.release() }
+                }
             }
         }
     }

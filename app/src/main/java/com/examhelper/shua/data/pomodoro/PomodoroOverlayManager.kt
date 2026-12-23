@@ -291,6 +291,8 @@ class PomodoroOverlayManager(
         }
     }
 
+    fun isShieldShowing(): Boolean = shieldView != null
+
     fun hideShield() {
         shieldView?.let { runCatching { wm.removeView(it) } }
         shieldView = null

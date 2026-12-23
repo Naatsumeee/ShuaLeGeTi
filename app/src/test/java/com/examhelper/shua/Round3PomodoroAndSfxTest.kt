@@ -92,4 +92,25 @@ class Round3PomodoroAndSfxTest {
         assertEquals("com.android.settings", allSys.first().packageName)
         assertEquals("com.miui.home", allSys[1].packageName)
     }
+
+    @Test
+    fun `enhanced guard watchdog tracks home to non-whitelisted app transition without losing state`() {
+        val self = "com.examhelper.shua"
+        val wl = setOf("com.miui.home")
+
+        // 1. 切回系统桌面 -> 命中白名单，放行
+        var observed = PomodoroEngine.resolveObservedForegroundPackage(null, "com.miui.home")
+        assertEquals("com.miui.home", observed)
+        assertTrue(PomodoroEngine.shouldBypassEnhancedGuard(observed, self, wl))
+
+        // 2. 在桌面停留较久，窗口内无新 ACTIVITY_RESUMED 事件 -> 沿用上一次包名，不误拉回
+        observed = PomodoroEngine.resolveObservedForegroundPackage(observed, null)
+        assertEquals("com.miui.home", observed)
+        assertTrue(PomodoroEngine.shouldBypassEnhancedGuard(observed, self, wl))
+
+        // 3. 从桌面打开未在白名单的 App -> 立即识别为非白名单并触发拉回
+        observed = PomodoroEngine.resolveObservedForegroundPackage(observed, "com.ss.android.ugc.aweme")
+        assertEquals("com.ss.android.ugc.aweme", observed)
+        assertFalse(PomodoroEngine.shouldBypassEnhancedGuard(observed, self, wl))
+    }
 }
