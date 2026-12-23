@@ -135,7 +135,8 @@ object SoundFx {
                     .setTransferMode(AudioTrack.MODE_STATIC)
                     .build()
 
-                if (track.state != AudioTrack.STATE_INITIALIZED) {
+                // MODE_STATIC 构造成功后初始状态为 STATE_NO_STATIC_DATA，写入 PCM 后才转为 STATE_INITIALIZED
+                if (track.state == AudioTrack.STATE_UNINITIALIZED) {
                     runCatching { track.release() }
                     return@runCatching
                 }
@@ -146,7 +147,7 @@ object SoundFx {
                     if (n <= 0) break
                     written += n
                 }
-                if (written <= 0) {
+                if (written <= 0 || track.state != AudioTrack.STATE_INITIALIZED) {
                     runCatching { track.release() }
                     return@runCatching
                 }
