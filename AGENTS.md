@@ -261,6 +261,10 @@ M0 环境/仓库 → M1 骨架+四模式 → M2 OCR 导入流水线 → M3 AI �
 → **v1.2.0**（题库组/合并与撤销、大型扫描件章节/答案恢复、错题 PDF 与后台解析维护、`.shua` 完整数据导出、AI 用量账本、自动 versionCode、检查更新，以及编辑模式/问 AI/Tab/按钮动效优化；DB v15）。
 → **v1.5.0**（独立知识库系统与多批次并发提炼/断点续传、Obsidian 风格物理惯性/视口裁剪/LOD 神经图谱、AI 定制出题 1–200 题与「AI出题→知识库名→批次」两级文件夹、复用正常刷题 UI + 自动回写节点掌握度与数据报告、PDF 表格边框/行内行间 LaTeX 矢量公式/缺字回退/分场景命名、`.shua` 全量备份升级、设置页第 5 Dock Tab 开关、关于页赞赏入口；DB v22，正式发布 `versionCode 1153`）。
 → **v1.6.0**（5 套新日/夜多材质 UI 主题、神经图谱 Obsidian 风格调节面板与同级标签避让/56dp 热区、应用内 CameraX 连拍扫描导入与 OpenCV 边界纠偏/滤镜锐化/导出 PDF、章节划分多选批量移动与单题拖拽调序、错题本随机抽检与随机巩固回看、未分章连续归并/补号、1200+ 大型题库章节修正、判断题 AI 答案等价识别、主观题双展示、做题页连点零丢步及主页/章节拖拽闪烁修复；DB v22，正式发布 `versionCode 1164`）。
+→ **v1.7.0**（带图片题目全链路支撑、`.qbk` 图文题库包、AI 定制出题自定义风格、RapidOCR 零损提速与《快速上手》配 2K 双版示意图；DB v23，正式发布 `versionCode 1173`）。
+→ **v1.7.1**（编辑器题间/章末新增与批量插题、删题与配图预览防误触、模型自定义请求参数与 Kimi 兼容、知识库 `.kbk`/Markdown 配图与大纲滚动条、关于页官网入口；DB v24，正式发布 `versionCode 1185`）。
+→ **v1.8.0**（番茄钟专注模式与 Android 16/17 实况通知倒计时、「樱雪透粉」「奶芙布丁」及二级外观工作台、内置 6 款 KaTeX 数学字体、连对 3/5/5n 彩花与 10+ 护盾、`.doc`/`.pptx` 批量串行导入与 >120p 扫描 PDF 自动切分、归档隔离与问 AI 抽屉修复；DB v25，正式发布 `versionCode 1197`）。
+→ **v1.9.0**（番茄钟刷题常驻条/权限自动隐藏/系统应用白名单与桌面跳板拉回/大号休息倒计时、5 套纯本地合成音效自由混搭（纯内存 `AudioTrack MODE_STATIC` 媒体流 + 设置页折叠垂直展开）、选项乱序设置与按顺序测试、连对可叠加火花保护卡与 10/20/30 火苗演化、笔记与知识库专栏与快滑条、错题本掌握阈值 1–5 遍、编辑多选批量删除、`.xlsx`/`.csv` 导入与 AI 解析去重、题库组独立卡片拖拽及统计归档口径/时间戳/重刷未掌握修复；DB v26，正式发布 `versionCode 1207`）。
 
 ## 首页题库列表（`ui/bank/BankListScreen.kt` + `BankViewModels.kt`，v1.0.11）
 
@@ -564,3 +568,21 @@ M0 环境/仓库 → M1 骨架+四模式 → M2 OCR 导入流水线 → M3 AI �
   - 错题本与统计页通过双 `LEFT JOIN` 同时排除已归档题库及其归档题库组内子题库；开启底部「知识库」Tab 时自动隐藏主页顶栏重复知识库图标。
   - `AskAiSheetHost` 上提至 `AppRoot` `LocalRootOverlayHost` 解决长回答后 IME 遮挡并支持拖动调高。
   - **发包铁律**：必须先 `git commit` 再运行 `assembleRelease`，否则 `versionCode = 1000 + git rev-list --count HEAD` 不会递增。
+
+### 17. v1.9.0 关键决策与踩坑记录（2026-12-24）
+
+- **纯本地合成音效（`SoundSynthesizer.kt` + `SoundFx.kt`）**：
+  - 5 套风格（`GROOVE_SYNTH` / `SHORT_BELL` / `WIND_CHIME` / `SOFT_PIANO` / `CHIP_ARCADE`，已彻底移除 `CRISP_MARIMBA`），做题与番茄钟支持自由混搭。
+  - **踩坑 1（静音模式无声）**：`SoundPool` + `USAGE_ASSISTANCE_SONIFICATION` 走 `STREAM_SYSTEM`，设备静音/震动时被系统强制静音（`volume=0`）。改为 `USAGE_MEDIA` + `CONTENT_TYPE_MUSIC` 媒体流。
+  - **踩坑 2（`SoundPool` 静置偶发丢音）**：替换为**纯内存 PCM + `AudioTrack (MODE_STATIC)`**，无磁盘/异步解码竞态；静置超 12s 自动前置 65ms 静音唤醒功放；并发轨数上限 3。
+  - **踩坑 3（`MODE_STATIC` 初始状态误释放）**：`AudioTrack` 在 `MODE_STATIC` 构造后初始状态是 `STATE_NO_STATIC_DATA`，**不是** `STATE_INITIALIZED`；必须先判 `== STATE_UNINITIALIZED`，`write()` 完成后再判 `== STATE_INITIALIZED`。
+  - **UI 展开动画**：非 `ColumnScope` 扩展的 `AnimatedVisibility` 默认 `expandIn(BottomEnd)` 会往右下缩放展开，必须显式传 `expandVertically(expandFrom = Alignment.Top) + fadeIn()` / `shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut()`。
+- **番茄钟增强模式白名单与桌面跳板拉回**：
+  - `AndroidManifest.xml` 声明 `QUERY_ALL_PACKAGES` 与 `CATEGORY_HOME` 查询，否则系统桌面（如 `com.miui.home`）与非启动器系统应用不可见；`PomodoroWhitelistDialog` 默认置顶展示桌面（带「桌面」标签），搜索时自动检索全部系统应用，排序以打开弹窗时的 `selected` 为准避免勾选时列表跳动。
+  - `PomodoroService` 后台看门狗：离开应用且处于增强专注时维持 700ms 低频监听（回前台即停、息屏放缓到 1500ms），并用 `PomodoroEngine.resolveObservedForegroundPackage` 保留上次观测包名，解决「先回桌面（白名单放行）→ 再打开非白名单 App 不再触发拉回」与窗口过期误判。
+  - 专注完成大号休息倒计时卡片去掉「强制休息中」文案，仅显示「专注完成」。
+- **Room v26 与其他核心特性**：
+  - `MIGRATION_25_26` 为 `wrong_records` 新增 `correctStreak`（错题本掌握阈值 1–5 遍，随 `.shua` 迁移；同步补齐了旧迁移测试 `DatabaseMigration20To21Test` 缺失的 `MIGRATION_25_26` 注册）。
+  - `OptionShuffle` 仅做 UI 展示映射与提交前反映射回原始字母，严禁修改数据库选项顺序与编辑页展示；测试模式新增 `StudyFilter.orderedExam`。
+  - 统计总览（今日/累计、热力图、每日数据）包含已归档题库历史，仅底部单库列表与错题本隐藏归档；主页卡片显示 `createdAt` 且非内容 DAO 操作不再刷新 `updatedAt`。
+  - 零依赖 `.xlsx` / `.csv` 解析与 `QuestionDeduplicator` 精确去重；题库详情新增「笔记与知识库」专栏与 `BankNotesScreen` 快滑条；题库组内子题库拆为独立卡片支持菜单与拖拽排序；修复「重刷仍未掌握」误合入原题库分章。

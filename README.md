@@ -129,7 +129,7 @@ Kotlin · Jetpack Compose (Material 3) · Room · DataStore · WorkManager · Ok
 ```
 app/src/main/java/com/examhelper/shua/
 ├── data/
-│   ├── db/          # Room：实体、DAO、迁移（v1→v25）
+│   ├── db/          # Room：实体、DAO、迁移（v1→v26）
 │   ├── knowledge/   # 知识库并发提炼、风格多选、力导向图谱引擎、AI 定制出题 Worker
 │   ├── pdf/         # A4 PDF 排版引擎（字形兜底、Markdown 表格、行内/行间 LaTeX）
 │   ├── ocr/         # 双 OCR 引擎 + 版面分析 + 双栏阅读顺序重排
@@ -159,7 +159,7 @@ AGENTS.md           # 项目完整记忆（供任何模型/Agent 接手开发）
 git clone https://github.com/Naatsumeee/ShuaLeGeTi.git
 cd ShuaLeGeTi
 ./gradlew assembleDebug          # 需 JDK 17 与 Android SDK（compileSdk 35）
-./gradlew testDebugUnitTest      # 单元测试（543 项）
+./gradlew testDebugUnitTest      # 单元测试（563 项）
 ./gradlew assembleRelease        # 出正式包 → Shualegeti-arm64-v8a-<版本>.apk
 ```
 
@@ -196,7 +196,7 @@ keyPassword=<你的密码>
 - [ ] 应用商店分发
 - [ ] ML Kit 16KB 对齐版本跟进
 - [ ] 拍照搜题功能（AI API 驱动）
-- [ ] 题目配图支持（docx 内嵌图片 / 公式）
+- [x] 题目配图支持（docx 内嵌图片 / PDF 版面裁切，v1.7.0 起）
 - [ ] 超大题库分页加载优化
 
 ## 🙏 致谢与参考
