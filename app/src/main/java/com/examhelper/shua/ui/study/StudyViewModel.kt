@@ -145,6 +145,28 @@ internal fun restoreStudyAnswer(
     )
 }
 
+internal fun restoreStudyCard(
+    mode: StudyMode,
+    question: Question,
+    answer: RoundAnswer?,
+    shuffleEnabled: Boolean,
+    shuffleSeed: Long
+): StudyUiState {
+    val restored = restoreStudyAnswer(question.type, answer)
+    return StudyUiState(
+        loading = false,
+        mode = mode,
+        selected = restored.selected,
+        textInput = restored.textInput,
+        answered = restored.answered,
+        correct = restored.correct,
+        revealed = restored.answered || mode == StudyMode.RECITE,
+        deepSolved = question.deepSolved,
+        optionShuffleEnabled = shuffleEnabled,
+        optionShuffleSeed = shuffleSeed
+    )
+}
+
 internal fun stepQueueIndex(
     currentIndex: Int,
     delta: Int,
@@ -220,7 +242,14 @@ class StudyViewModel(
             filter?.chapters?.contains(StudyRepository.REBRUSH_UNMASTERED_CHAPTER) == true
 
     /** 当前轮次内答过的题，由 roundId 对应的数据库记录恢复。 */
-    private val roundAnswers: MutableMap<Long, Pair<String, Boolean?>> = mutableMapOf()
+    private val roundAnswers = mutableMapOf<Long, RoundAnswer>()
+
+    internal fun neighborCardState(question: Question, state: StudyUiState): StudyUiState {
+        return restoreStudyCard(
+            state.mode, question, roundAnswers[question.id],
+            state.optionShuffleEnabled, state.optionShuffleSeed
+        ).copy(chat = studyRepo.loadChat(question))
+    }
 
     /** 当前轮次的连对状态（含 ≥10 题一次容错护盾） */
     private var streakState: StreakState = StreakState()
@@ -241,7 +270,7 @@ class StudyViewModel(
                     studyRepo.seek(bankId, mode, task.targetIndex)
                     if (task.finished && sessionQueue.isNotEmpty()) {
                         if (isWrongRebrushRound) {
-                            val masteredIds = roundAnswers.filterValues { it.second == true }.keys.toList()
+                            val masteredIds = roundAnswers.filterValues { it.correct == true }.keys.toList()
                             runCatching { studyRepo.finalizeRoundMastered(masteredIds) }
                         }
                         runCatching { studyRepo.clearRound(bankId, mode) }
@@ -288,9 +317,9 @@ class StudyViewModel(
             runCatching { studyRepo.clearRound(bankId, mode) }
         }
         roundAnswers.clear()
+        roundAnswers.putAll(dbAnswers)
         roundWrongIds.clear()
         dbAnswers.forEach { (questionId, answer) ->
-            roundAnswers[questionId] = answer.userAnswer to answer.correct
             if (answer.correct == false) roundWrongIds.add(questionId)
         }
         streakState = StreakState()
@@ -377,7 +406,7 @@ class StudyViewModel(
             selected = selected
         )
         // 先更新内存，再立即落库；翻页会等待这条写入，避免刚答完就被 reload 覆盖。
-        roundAnswers[q.id] = answerStr to correct
+        roundAnswers[q.id] = RoundAnswer(answerStr, correct, System.currentTimeMillis(), 0L)
         val (nextStreakState, milestone) = advanceStreak(streakState, correct)
         streakState = nextStreakState
         val emitMilestone = if (appSettings.streakRewardEnabled && mode != StudyMode.RECITE) milestone else null
@@ -440,7 +469,7 @@ class StudyViewModel(
         if (s.answered) return
         val duration = elapsedMs()
         _state.value = s.copy(answered = true, correct = correct, revealed = true)
-        roundAnswers[q.id] = s.textInput.trim().take(2000) to correct
+        roundAnswers[q.id] = RoundAnswer(s.textInput.trim().take(2000), correct, System.currentTimeMillis(), 0L)
         if (!correct) roundWrongIds.add(q.id)
         val (nextStreakState, milestone) = advanceStreak(streakState, correct)
         streakState = nextStreakState
@@ -522,9 +551,7 @@ class StudyViewModel(
             nextQuestion = sessionQueue.getOrNull(target + 1),
             queueQuestions = sessionQueue
         )
-        val roundAns = newQ?.let { q ->
-            roundAnswers[q.id]?.let { (ans, cor) -> RoundAnswer(ans, cor, 0L, 0L) }
-        }
+        val roundAns = newQ?.let { roundAnswers[it.id] }
         val restored = restoreStudyAnswer(newQ?.type, roundAns)
         _state.value = _state.value.copy(
             session = nextSession,
@@ -544,8 +571,6 @@ class StudyViewModel(
             askStream = "",
             countdown = null,
             roundWrongCount = roundWrongIds.size,
-            answeredQuestionIds = roundAnswers.keys.toSet(),
-            queueQuestionIds = sessionQueue.map { it.id },
             streakMilestone = null
         )
         navChannel.trySend(PersistNavTask(curSession.roundId, target, finished))
@@ -685,7 +710,8 @@ class StudyViewModel(
             updated.type == QuestionType.MULTIPLE ||
             updated.type == QuestionType.JUDGE
         val shouldRejudge = stillHere && _state.value.answered && isObjective
-        val userAns = roundAnswers[updated.id]?.first ?: if (_state.value.selected.isNotEmpty()) {
+        val previousAnswer = roundAnswers[updated.id]
+        val userAns = previousAnswer?.userAnswer ?: if (_state.value.selected.isNotEmpty()) {
             _state.value.selected.sorted().joinToString("")
         } else {
             _state.value.textInput.take(200)
@@ -693,7 +719,8 @@ class StudyViewModel(
         if (shouldRejudge) {
             val hasAnswer = !updated.answer.isNullOrBlank()
             nextCorrect = if (hasAnswer) studyRepo.judge(updated, userAns) else null
-            roundAnswers[updated.id] = userAns to nextCorrect
+            roundAnswers[updated.id] = previousAnswer?.copy(correct = nextCorrect)
+                ?: RoundAnswer(userAns, nextCorrect, System.currentTimeMillis(), 0L)
             if (nextCorrect == false) roundWrongIds.add(updated.id) else roundWrongIds.remove(updated.id)
         }
         _state.value = _state.value.copy(

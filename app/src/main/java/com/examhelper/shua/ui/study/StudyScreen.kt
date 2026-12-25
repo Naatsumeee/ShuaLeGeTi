@@ -30,6 +30,7 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -44,6 +45,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -86,7 +88,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -109,6 +110,9 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -257,56 +261,8 @@ fun StudyScreen(
                     val livePrev = if (frozen) snapPrev else session?.prevQuestion
                     val liveNext = if (frozen) snapNext else session?.nextQuestion
 
-                    // 每道题的作答快照。
-                    //
-                    // 为什么需要它：翻页动画中途会把「当前卡片」换成相邻题，
-                    // 如果那时用的是统一清空过的「未作答态」，那么滑回一道已经做过的题时
-                    // 解析会先消失、等 reload() 回来再突然出现 —— 用户看到的
-                    // 「上一题已经显示的解答在动画中会丢失」就是这个。
-                    // 这里按题目 id 记住作答结果，动画期间按 id 还原。
-                    val answerMemo = remember { mutableStateMapOf<Long, StudyUiState>() }
-                    val liveQ = session?.question
-                    LaunchedEffect(
-                        liveQ?.id, state.answered, state.revealed, state.selected,
-                        state.textInput, state.correct, state.deepSolved, state.deepStream
-                    ) {
-                        if (liveQ != null && (state.answered || state.revealed)) {
-                            answerMemo[liveQ.id] = state
-                        }
-                    }
-
-                    // 为某道题构造渲染用的状态：有快照就按快照还原，没有才是干净态
-                    fun stateFor(target: Question?): StudyUiState {
-                        val memo = target?.let { answerMemo[it.id] }
-                        return if (memo != null) state.copy(
-                            answered = memo.answered,
-                            correct = memo.correct,
-                            selected = memo.selected,
-                            textInput = memo.textInput,
-                            revealed = memo.revealed,
-                            deepSolved = memo.deepSolved,
-                            deepStream = memo.deepStream,
-                            deepError = memo.deepError,
-                            deepSolving = false,
-                            chat = memo.chat,
-                            asking = false,
-                            askError = null
-                        ) else state.copy(
-                            answered = false,
-                            correct = null,
-                            selected = emptySet(),
-                            textInput = "",
-                            revealed = state.mode == StudyMode.RECITE,
-                            deepSolved = target?.deepSolved ?: false,
-                            deepSolving = false,
-                            deepError = null,
-                            deepStream = "",
-                            chat = emptyList(),
-                            asking = false,
-                            askError = null
-                        )
-                    }
-                    val bodyState = if (frozen) stateFor(q) else state
+                    // 邻卡直接读取本轮作答记录，刚恢复轮次时也能显示自己的答案和解析。
+                    val bodyState = if (frozen) studyCardState(q, state, vm) else state
 
                     // ---- 细进度条 + 题号 ----
                     val pomodoroCtrl = remember { com.examhelper.shua.ShuaApp.instance.container.pomodoroController }
@@ -315,55 +271,7 @@ fun StudyScreen(
                         pomodoroCtrl.setStudyDocked(true)
                         onDispose { pomodoroCtrl.setStudyDocked(false) }
                     }
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "${session?.indexInQueue ?: 0} / ${session?.total ?: 0}",
-                            style = monoStyle(12.sp, FontWeight.Medium),
-                            color = extra.terracotta
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        var showShieldSaved by remember { mutableStateOf(false) }
-                        LaunchedEffect(state.streakShieldSavedTick) {
-                            if (state.streakShieldSavedTick > 0) {
-                                showShieldSaved = true
-                                kotlinx.coroutines.delay(2200)
-                                showShieldSaved = false
-                            }
-                        }
-                        val activeStreak = if (state.streakRewardEnabled) state.correctStreak else 0
-                        ProgressThin(
-                            progress = {
-                                val total = session?.total ?: 0
-                                if (total == 0) 0f else (session?.doneCount ?: 0).toFloat() / total
-                            },
-                            modifier = Modifier.weight(1f),
-                            streak = activeStreak
-                        )
-                        if (state.streakRewardEnabled && state.correctStreak >= 3) {
-                            Spacer(Modifier.width(8.dp))
-                            StreakHotPill(
-                                streak = state.correctStreak,
-                                shieldCount = state.streakShieldCount,
-                                shieldSavedActive = showShieldSaved
-                            )
-                        } else if (state.streakRewardEnabled && showShieldSaved) {
-                            Spacer(Modifier.width(8.dp))
-                            StreakShieldSavedPill()
-                        }
-                        state.filterSummary?.let {
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                it,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    StudyProgressHeader(state)
                     // ---- 番茄钟常驻小条（22dp，待机态和谐柔和可一键开启，运行态展示倒计时进度）----
                     val pomoActive = pomodoroState.phase.isActive
                     val remProgress = com.examhelper.shua.data.pomodoro.PomodoroEngine
@@ -681,21 +589,21 @@ fun StudyScreen(
                             val oq = outgoingQ!!
                             key("outgoing", oq.id) {
                                 PeekSlot(offsetX = { -transitionDir * w * (1f - btnProgress.value) }) {
-                                    PeekPage(oq, state.mode, vm, compact, outgoingState ?: stateFor(oq))
+                                    PeekPage(oq, vm, compact, outgoingState ?: studyCardState(oq, state, vm))
                                 }
                             }
                         } else {
                             if (canPrev && livePrev != null) {
                                 key("prev", livePrev.id) {
                                     PeekSlot(offsetX = { drag - w }) {
-                                        PeekPage(livePrev, state.mode, vm, compact, stateFor(livePrev))
+                                        PeekPage(livePrev, vm, compact, studyCardState(livePrev, state, vm))
                                     }
                                 }
                             }
                             if (liveNext != null) {
                                 key("next", liveNext.id) {
                                     PeekSlot(offsetX = { drag + w }) {
-                                        PeekPage(liveNext, state.mode, vm, compact, stateFor(liveNext))
+                                        PeekPage(liveNext, vm, compact, studyCardState(liveNext, state, vm))
                                     }
                                 }
                             }
@@ -946,13 +854,16 @@ private fun PeekSlot(offsetX: () -> Float, content: @Composable () -> Unit) {
     ) { content() }
 }
 
-/** 邻卡用的"未作答"干净态：只借 QuestionBody 的排版，任何作答痕迹都不带过去 */
-private fun peekState(mode: StudyMode, q: Question?): StudyUiState = StudyUiState(
-    loading = false,
-    mode = mode,
-    revealed = mode == StudyMode.RECITE,
-    deepSolved = q?.deepSolved ?: false
-)
+@Composable
+private fun studyCardState(question: Question?, state: StudyUiState, vm: StudyViewModel): StudyUiState {
+    if (question == null || question.id == state.session?.question?.id) return state
+    return remember(
+        question, state.session?.roundId, question.id in state.answeredQuestionIds, state.mode,
+        state.optionShuffleEnabled, state.optionShuffleSeed
+    ) {
+        vm.neighborCardState(question, state)
+    }
+}
 
 /**
  * 邻卡：与真卡同构 —— 直接用 [QuestionBody] 渲染（interactive = false 关掉交互）。
@@ -962,14 +873,11 @@ private fun peekState(mode: StudyMode, q: Question?): StudyUiState = StudyUiStat
 @Composable
 private fun PeekPage(
     q: Question,
-    mode: StudyMode,
     vm: StudyViewModel,
     compact: Boolean,
-    // 邻卡要还原成"这道题自己的作答态"（做过就有答案和解析），
-    // 而不是统一抹干净的未作答态，否则滑过去会看到解析凭空消失又出现
-    state: StudyUiState = peekState(mode, q)
+    state: StudyUiState
 ) {
-    val clean = remember(q.id, state.answered, state.revealed, state.selected, state.textInput, state.deepSolved, state.deepStream, mode) {
+    val clean = remember(state) {
         state.copy(deepSolving = false, asking = false, askError = null)
     }
     // 修饰符顺序与真卡严格一致：先 verticalScroll 再 padding（内边距属于滚动内容），
@@ -989,15 +897,96 @@ private fun PeekPage(
 }
 
 @Composable
+private fun StudyProgressHeader(state: StudyUiState) {
+    val session = state.session
+    val total = session?.total ?: 0
+    val progress = if (total > 0) (session?.doneCount ?: 0).toFloat() / total else 0f
+    var showShieldSaved by remember { mutableStateOf(false) }
+    LaunchedEffect(state.streakShieldSavedTick) {
+        showShieldSaved = state.streakShieldSavedTick > 0
+        if (showShieldSaved) {
+            kotlinx.coroutines.delay(2200)
+            showShieldSaved = false
+        }
+    }
+    val activeStreak = if (state.streakRewardEnabled) state.correctStreak else 0
+    val shieldSaved = state.streakRewardEnabled && showShieldSaved
+    val filterSummary = state.filterSummary?.takeIf { it.isNotBlank() }
+    val density = LocalDensity.current
+    val labelStyle = MaterialTheme.typography.labelSmall
+    // 预留同样的行高，连对徽标或保护卡提示的出现和消失不会挤动题干。
+    val rowHeight = maxOf(18.dp, with(density) { labelStyle.lineHeight.toDp() } + 4.dp)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp)) {
+        val compactLabels = maxWidth / density.fontScale < 300.dp
+        val inlineFilter = filterSummary != null && !compactLabels
+        val labelBudget = (maxWidth - 24.dp - 32.dp).coerceAtLeast(0.dp)
+        val counterWidth = labelBudget * 0.33f
+        val pillWidth = labelBudget * if (inlineFilter) 0.43f else 0.67f
+        val filterWidth = labelBudget * 0.24f
+        Column {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = rowHeight),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    "${session?.indexInQueue ?: 0} / $total",
+                    modifier = Modifier.widthIn(max = counterWidth),
+                    style = monoStyle(12.sp, FontWeight.Medium),
+                    color = shuaColors.terracotta,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                ProgressThin(progress = progress, modifier = Modifier.weight(1f), streak = activeStreak)
+                if (activeStreak >= 3) {
+                    StreakHotPill(
+                        streak = activeStreak,
+                        shieldCount = state.streakShieldCount,
+                        shieldSavedActive = shieldSaved,
+                        compact = compactLabels,
+                        modifier = Modifier.widthIn(max = pillWidth)
+                    )
+                } else if (shieldSaved) {
+                    StreakShieldSavedPill(Modifier.widthIn(max = pillWidth), compactLabels)
+                }
+                if (inlineFilter && filterSummary != null) {
+                    StudyFilterSummary(filterSummary, Modifier.widthIn(max = filterWidth))
+                }
+            }
+            if (!inlineFilter && filterSummary != null) {
+                StudyFilterSummary(filterSummary, Modifier.fillMaxWidth())
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudyFilterSummary(summary: String, modifier: Modifier) {
+    Text(
+        summary,
+        modifier = modifier,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+internal fun studyFlameCenter(widthPx: Float, progress: Float, preferredInsetPx: Float): Float {
+    val inset = preferredInsetPx.coerceAtMost(widthPx / 2f)
+    return (widthPx * progress).coerceIn(inset, widthPx - inset)
+}
+
+@Composable
 private fun ProgressThin(
-    progress: () -> Float,
+    progress: Float,
     modifier: Modifier = Modifier,
     streak: Int = 0
 ) {
     val extra = shuaColors
     val tier = StudyViewModel.resolveStreakTier(streak)
     val showFlame = tier != StudyViewModel.Companion.StreakTier.NONE
-    val pct = progress().coerceIn(0f, 1f)
+    val pct = progress.coerceIn(0f, 1f)
     val barBrush = when (tier) {
         StudyViewModel.Companion.StreakTier.NONE -> androidx.compose.ui.graphics.SolidColor(extra.terracotta)
         StudyViewModel.Companion.StreakTier.TIER_1 -> androidx.compose.ui.graphics.Brush.horizontalGradient(
@@ -1021,7 +1010,7 @@ private fun ProgressThin(
     }
     Box(
         modifier
-            .height(if (showFlame) 18.dp else 4.dp),
+            .height(18.dp),
         contentAlignment = Alignment.CenterStart
     ) {
         val barHeight = if (tier == StudyViewModel.Companion.StreakTier.TIER_4) 5.dp else 4.dp
@@ -1064,7 +1053,8 @@ private fun ProgressThin(
             val innerColor = coreColor as Color
             val rDp = baseRadiusDp as Float
             androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-                val fx = (size.width * pct).coerceIn(7.dp.toPx(), size.width - 7.dp.toPx())
+                if (size.width <= 0f) return@Canvas
+                val fx = studyFlameCenter(size.width, pct, 7.dp.toPx())
                 val fy = size.height * 0.5f
                 val r = rDp.dp.toPx() * pulse
                 if (tier == StudyViewModel.Companion.StreakTier.TIER_4) {
@@ -1109,8 +1099,10 @@ private fun ProgressThin(
 @Composable
 private fun StreakHotPill(
     streak: Int,
-    shieldCount: Int = 0,
-    shieldSavedActive: Boolean = false
+    shieldCount: Int,
+    shieldSavedActive: Boolean,
+    compact: Boolean,
+    modifier: Modifier
 ) {
     val tier = StudyViewModel.resolveStreakTier(streak)
     val bg = when (tier) {
@@ -1128,7 +1120,10 @@ private fun StreakHotPill(
         )
     }
     Row(
-        Modifier
+        modifier
+            .semantics {
+                if (shieldSavedActive) stateDescription = "保护卡生效，消耗一张"
+            }
             .clip(CircleShape)
             .background(bg)
             .then(
@@ -1141,11 +1136,17 @@ private fun StreakHotPill(
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
-            if (shieldSavedActive) "保护卡生效 -1 · ×$streak" else "${tier.label} ×$streak",
+            when {
+                shieldSavedActive && compact -> "🛡 -1 · ×$streak"
+                shieldSavedActive -> "保护卡生效 -1 · ×$streak"
+                compact -> "🔥×$streak"
+                else -> "${tier.label} ×$streak"
+            },
+            modifier = Modifier.weight(1f, fill = false),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
             color = Color.White,
             maxLines = 1,
-            softWrap = false
+            overflow = TextOverflow.Ellipsis
         )
         if (shieldCount > 0) {
             Text(
@@ -1153,16 +1154,17 @@ private fun StreakHotPill(
                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                 color = Color(0xFFFFF3BF),
                 maxLines = 1,
-                softWrap = false
+                overflow = TextOverflow.Ellipsis
             )
         }
     }
 }
 
 @Composable
-private fun StreakShieldSavedPill() {
+private fun StreakShieldSavedPill(modifier: Modifier, compact: Boolean) {
     Row(
-        Modifier
+        modifier
+            .semantics { stateDescription = "保护卡生效，消耗一张" }
             .clip(CircleShape)
             .background(Color(0xFFFFE066).copy(alpha = 0.22f))
             .border(0.75.dp, Color(0xFFF08C00).copy(alpha = 0.6f), CircleShape)
@@ -1170,11 +1172,11 @@ private fun StreakShieldSavedPill() {
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            "🛡 保护卡生效 -1",
+            if (compact) "🛡 -1" else "🛡 保护卡生效 -1",
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
             color = Color(0xFFD9480F),
             maxLines = 1,
-            softWrap = false
+            overflow = TextOverflow.Ellipsis
         )
     }
 }
