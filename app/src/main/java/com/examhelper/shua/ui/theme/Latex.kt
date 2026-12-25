@@ -39,19 +39,17 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
-import androidx.compose.foundation.text.InlineTextContent
-import androidx.compose.foundation.text.appendInlineContent
-import androidx.compose.ui.text.Placeholder
-import androidx.compose.ui.text.PlaceholderVerticalAlign
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
@@ -105,25 +103,37 @@ object Latex {
         "oplus" to "⊕", "ominus" to "⊖", "otimes" to "⊗", "odot" to "⊙",
         // 关系
         "ge" to "≥", "geq" to "≥", "le" to "≤", "leq" to "≤", "ne" to "≠", "neq" to "≠",
+        "geqslant" to "⩾", "leqslant" to "⩽", "geqq" to "≧", "leqq" to "≦",
+        "lt" to "<", "gt" to ">", "lesssim" to "≲", "gtrsim" to "≳",
+        "prec" to "≺", "succ" to "≻", "preceq" to "⪯", "succeq" to "⪰",
         "approx" to "≈", "equiv" to "≡", "sim" to "∼", "simeq" to "≃", "cong" to "≅",
         "propto" to "∝", "ll" to "≪", "gg" to "≫", "doteq" to "≐",
         // 希腊字母
-        "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ", "epsilon" to "ε",
+        "alpha" to "α", "beta" to "β", "gamma" to "γ", "delta" to "δ", "epsilon" to "ϵ",
         "varepsilon" to "ε", "zeta" to "ζ", "eta" to "η", "theta" to "θ", "vartheta" to "ϑ",
         "iota" to "ι", "kappa" to "κ", "lambda" to "λ", "mu" to "μ", "nu" to "ν", "xi" to "ξ",
         "pi" to "π", "varpi" to "ϖ", "rho" to "ρ", "varrho" to "ϱ", "sigma" to "σ",
-        "varsigma" to "ς", "tau" to "τ", "upsilon" to "υ", "phi" to "φ", "varphi" to "φ",
-        "chi" to "χ", "psi" to "ψ", "omega" to "ω",
+        "varsigma" to "ς", "tau" to "τ", "upsilon" to "υ", "phi" to "ϕ", "varphi" to "φ",
+        "chi" to "χ", "psi" to "ψ", "omega" to "ω", "omicron" to "ο",
+        "varkappa" to "ϰ", "digamma" to "ϝ",
+        "Alpha" to "Α", "Beta" to "Β", "Epsilon" to "Ε", "Zeta" to "Ζ", "Eta" to "Η",
+        "Iota" to "Ι", "Kappa" to "Κ", "Mu" to "Μ", "Nu" to "Ν", "Omicron" to "Ο",
+        "Rho" to "Ρ", "Tau" to "Τ", "Chi" to "Χ",
         "Gamma" to "Γ", "Delta" to "Δ", "Theta" to "Θ", "Lambda" to "Λ", "Xi" to "Ξ",
         "Pi" to "Π", "Sigma" to "Σ", "Upsilon" to "Υ", "Phi" to "Φ", "Psi" to "Ψ", "Omega" to "Ω",
         // 箭头
         "to" to "→", "rightarrow" to "→", "leftarrow" to "←", "gets" to "←",
         "Rightarrow" to "⇒", "Leftarrow" to "⇐", "leftrightarrow" to "↔",
         "Leftrightarrow" to "⇔", "mapsto" to "↦", "uparrow" to "↑", "downarrow" to "↓",
-        "longrightarrow" to "⟶", "Longrightarrow" to "⟹",
+        "longrightarrow" to "⟶", "Longrightarrow" to "⟹", "longleftarrow" to "⟵",
+        "Longleftarrow" to "⟸", "longleftrightarrow" to "⟷", "Longleftrightarrow" to "⟺",
+        "updownarrow" to "↕", "Uparrow" to "⇑", "Downarrow" to "⇓",
+        "Updownarrow" to "⇕", "hookrightarrow" to "↪", "hookleftarrow" to "↩",
         // 集合与逻辑
         "in" to "∈", "notin" to "∉", "ni" to "∋", "subset" to "⊂", "supset" to "⊃",
         "subseteq" to "⊆", "supseteq" to "⊇", "cup" to "∪", "cap" to "∩",
+        "subsetneq" to "⊊", "supsetneq" to "⊋", "nsubseteq" to "⊈", "nsupseteq" to "⊉",
+        "nexists" to "∄", "wedge" to "∧", "vee" to "∨", "lnot" to "¬",
         "emptyset" to "∅", "varnothing" to "∅", "forall" to "∀", "exists" to "∃",
         "neg" to "¬", "land" to "∧", "lor" to "∨", "therefore" to "∴", "because" to "∵",
         // 杂项
@@ -140,7 +150,10 @@ object Latex {
         "colon" to ":", "mid" to "∣", "nmid" to "∤", "backslash" to "\\",
         "langle" to "⟨", "rangle" to "⟩", "lfloor" to "⌊", "rfloor" to "⌋",
         "lceil" to "⌈", "rceil" to "⌉", "vert" to "|", "Vert" to "‖",
-        "implies" to "⟹", "iff" to "⟺", "setminus" to "∖"
+        "implies" to "⟹", "iff" to "⟺", "setminus" to "∖", "smallsetminus" to "∖",
+        "lvert" to "|", "rvert" to "|", "lVert" to "‖", "rVert" to "‖",
+        "lbrace" to "{", "rbrace" to "}", "dotsb" to "⋯", "dotsc" to "…",
+        "checkmark" to "✓", "blacksquare" to "■"
     )
 
     private fun toBlackboardBold(s: String): String = buildString(s.length) {
@@ -178,23 +191,24 @@ object Latex {
 
     private fun readDelimiter(c: Cursor): String {
         c.skipSpaces()
-        if (c.eof()) return ""
+        if (c.eof()) {
+            c.valid = false
+            return ""
+        }
         val d = c.take()
         if (d == '\\') {
             val dn = buildString { while (!c.eof() && c.peek()!!.isLetter()) append(c.take()) }
             return if (dn.isEmpty()) {
                 if (c.eof()) "" else c.take().toString()
             } else {
+                if (dn !in symbols) c.valid = false
                 symbol(dn)
             }
         }
         return if (d == '.') "" else d.toString()
     }
 
-    internal data class InlineMathContent(
-        val text: AnnotatedString,
-        val inlineContent: Map<String, InlineTextContent>
-    )
+    internal const val ACCENT_TAG = "math-accent"
 
     /** 函数名：正体排布，不斜体 */
     private val functions: Set<String> = setOf(
@@ -210,7 +224,13 @@ object Latex {
         "bigoplus", "bigotimes", "bigvee", "bigwedge"
     )
 
-    private fun symbol(name: String): String = symbols[name] ?: name
+    private fun symbol(name: String): String = symbols[name] ?: "\\$name"
+
+    private fun isMathVariable(ch: Char): Boolean =
+        ch in 'a'..'z' || ch in 'A'..'Z' || ch in 'α'..'ω' || ch in "ϑϕϖϱϰϵϝ"
+
+    private val mathItalic = SpanStyle(fontFamily = KatexFonts.MathItalic, fontStyle = FontStyle.Italic)
+    private val amsRelations = "⩽⩾≦≧≲≳⪯⪰⊊⊋⊈⊉"
 
     // ------------------------------------------------------------------
     // 行内：压平成 AnnotatedString
@@ -225,24 +245,59 @@ object Latex {
 
     internal sealed interface TextPiece {
         data class Inline(val text: String) : TextPiece
-        data class Display(val math: String) : TextPiece
+        data class Display(val math: String, val original: String = math) : TextPiece
     }
 
     internal fun symbolText(name: String): String = symbol(name)
 
-    internal fun parseNodes(source: String): List<Node> =
-        parseSeq(Cursor(normalizeSource(source)), stopAtBrace = false, stopAtEnvEnd = null)
+    private fun checkedNodes(source: String): List<Node>? {
+        // 命令也可能出现在按纯文本处理的分组里，统一在渲染前检查。
+        var braces = 0
+        var delimiters = 0
+        for (token in syntaxTokens.findAll(source)) {
+            when (token.value) {
+                "{" -> if (++braces > 48) return null
+                "}" -> if (--braces < 0) return null
+                "\\left" -> delimiters++
+                "\\right" -> if (--delimiters < 0) return null
+                else -> {
+                    val name = token.groupValues[1]
+                    if (name.isNotEmpty() && name !in symbols && name !in functions && name !in layoutCommands) return null
+                }
+            }
+        }
+        if (braces != 0 || delimiters != 0) return null
+        val cursor = Cursor(source)
+        val nodes = parseSeq(cursor, stopAtBrace = false, stopAtEnvEnd = null)
+        return nodes.takeIf { cursor.valid }
+    }
 
-    internal fun splitTextAndMath(source: String, allowDisplay: Boolean = true): List<TextPiece> =
-        splitSegments(source, allowDisplay).map { seg ->
+    internal fun parseNodes(source: String): List<Node> =
+        checkedNodes(source) ?: listOf(Node.Txt(source, roman = true))
+
+    private val layoutCommands = setOf(
+        "frac", "dfrac", "tfrac", "binom", "tbinom", "dbinom", "sqrt",
+        "text", "mathrm", "mbox", "operatorname", "textbf", "mathbf", "mathbb", "mathit", "mathcal",
+        "overline", "underline", "vec", "dot", "ddot", "bar", "hat", "widehat", "tilde", "widetilde",
+        "left", "right", "middle", "big", "Big", "bigg", "Bigg", "quad", "qquad", "space",
+        "begin", "end", "displaystyle", "textstyle", "limits", "nolimits", "color"
+    )
+
+    internal fun splitTextAndMath(
+        source: String,
+        allowDisplay: Boolean = true,
+        promoteComplex: Boolean = true
+    ): List<TextPiece> =
+        splitSegments(source, allowDisplay, promoteComplex).map { seg ->
             when (seg) {
                 is Seg.Plain -> TextPiece.Inline(seg.text)
-                is Seg.Display -> TextPiece.Display(seg.math)
+                is Seg.Display -> TextPiece.Display(seg.math, seg.original)
             }
         }
 
     /** 将一段纯 LaTeX 源码压平为带上下标偏移信息的 FlatSpan 列表，供 PDF 行内混排使用。 */
-    internal fun flattenToSpans(source: String): List<FlatSpan> {
+    internal fun flattenToSpans(source: String, original: String = source): List<FlatSpan> {
+        if (checkedNodes(source) == null) return listOf(FlatSpan(original))
         val out = mutableListOf<FlatSpan>()
         emitFlatSpans(Cursor(source), offset = 0f, scale = 1f, out = out)
         return out
@@ -250,7 +305,7 @@ object Latex {
 
     /** 将含行内 `$...$` / `\(...\)`（及零散裸 LaTeX 命令）的混排文本转为 FlatSpan 列表。 */
     internal fun parseInlineMixed(raw: String): List<FlatSpan> {
-        val text = normalizeSource(raw).replace("$$", "$")
+        val text = raw
         val out = mutableListOf<FlatSpan>()
         var i = 0
         val plainBuf = StringBuilder()
@@ -270,28 +325,29 @@ object Latex {
                 i += 2
                 continue
             }
-            if (ch != '$') {
+            if (!mathOpeningAt(text, i)) {
                 plainBuf.append(ch)
                 i++
                 continue
             }
-            val close = text.indexOf('$', i + 1)
-            if (close < 0) {
-                plainBuf.append(text.substring(i))
+            val match = mathAt(text, i)
+            if (match == null) {
+                flushPlain()
+                out += FlatSpan(text.substring(i))
                 break
             }
             flushPlain()
-            val math = text.substring(i + 1, close)
-            if (math.isNotBlank()) {
-                out += flattenToSpans(math)
+            if (match.source.isNotBlank()) {
+                out += flattenToSpans(match.source, text.substring(i, match.end))
             }
-            i = close + 1
+            i = match.end
         }
         flushPlain()
         return out
     }
 
     private val bareLatexCmdRe = Regex("""\\([A-Za-z]+)""")
+    private val syntaxTokens = Regex("""\\(?:([A-Za-z]+)|[\s\S])|[{}]""")
 
     private fun convertBareLatexCommands(s: String): String {
         if ('\\' !in s) return s
@@ -444,13 +500,22 @@ object Latex {
         source: String,
         baseSp: Float,
         italic: Boolean = true,
-        mathFontFamily: FontFamily = KatexFonts.Main
+        mathFontFamily: FontFamily = KatexFonts.Main,
+        original: String = source
     ): AnnotatedString = buildAnnotatedString {
-        emitFlat(Cursor(source), baseSp, italic, mathFontFamily)
+        if (checkedNodes(source) == null) {
+            append(original)
+        } else {
+            withStyle(SpanStyle(fontSize = baseSp.sp, fontFamily = mathFontFamily, fontStyle = FontStyle.Normal)) {
+                emitFlat(Cursor(source), baseSp, italic, mathFontFamily)
+            }
+        }
     }
 
     private class Cursor(val s: String) {
         var i = 0
+        var valid = true
+        var atomDepth = 0
         fun eof(): Boolean = i >= s.length
         fun peek(): Char? = if (eof()) null else s[i]
         fun peekAt(offset: Int): Char? {
@@ -498,15 +563,105 @@ object Latex {
                 }
                 else -> {
                     c.take()
-                    if (italic && ch.isLetter() && ch.code < 128) {
-                        withStyle(SpanStyle(fontStyle = FontStyle.Italic, fontFamily = mathFont)) {
-                            append(ch)
-                        }
+                    if (italic && isMathVariable(ch)) {
+                        withStyle(mathItalic) { append(ch) }
                     } else {
                         withStyle(SpanStyle(fontFamily = mathFont)) { append(ch) }
                     }
                 }
             }
+        }
+    }
+
+    @Composable
+    internal fun MathText(
+        text: AnnotatedString,
+        style: TextStyle,
+        color: Color,
+        modifier: Modifier = Modifier,
+        maxLines: Int = Int.MAX_VALUE,
+        overflow: TextOverflow = TextOverflow.Clip,
+        textAlign: TextAlign? = null
+    ) {
+        val accents = remember(text) { text.getStringAnnotations(ACCENT_TAG, 0, text.length) }
+        var layout by remember(text) { androidx.compose.runtime.mutableStateOf<TextLayoutResult?>(null) }
+        Text(
+            text = text,
+            modifier = if (accents.isEmpty()) modifier else modifier.drawWithContent {
+                drawContent()
+                val result = layout ?: return@drawWithContent
+                accents.forEach { accent ->
+                    val firstLine = result.getLineForOffset(accent.start)
+                    val lastLine = result.getLineForOffset(accent.end - 1)
+                    val kind = accent.item.toInt()
+                    for (line in firstLine..lastLine) {
+                        if (line >= result.lineCount) break
+                        val start = maxOf(accent.start, result.getLineStart(line))
+                        val end = minOf(accent.end, result.getLineEnd(line, visibleEnd = true))
+                        if (end <= start) continue
+                        val first = result.getBoundingBox(start)
+                        val last = result.getBoundingBox(end - 1)
+                        val left = minOf(first.left, last.left)
+                        val right = maxOf(first.right, last.right)
+                        val fontSize = text.spanStyles.lastOrNull {
+                            it.start <= start && it.end > start && it.item.fontSize.isSp
+                        }?.item?.fontSize ?: style.fontSize
+                        val em = if (fontSize.isSp) fontSize.toPx() else first.height
+                        val shift = text.spanStyles.lastOrNull {
+                            it.start <= start && it.end > start && it.item.baselineShift != null
+                        }?.item?.baselineShift?.multiplier ?: 0f
+                        val baseline = result.getLineBaseline(line) - shift * em * 0.8f
+                        val tall = (start until end).any { text.text[it] in "ABCDEFGHIJKLMNOPQRSTUVWXYZbdhklft" }
+                        val y = when {
+                            kind == 1 -> baseline + 0.15f * em
+                            tall || kind == 0 -> baseline - 0.82f * em
+                            else -> baseline - 0.63f * em
+                        }
+                        drawMathAccent(color, kind, left, right, y, em)
+                    }
+                }
+            },
+            style = style,
+            color = color,
+            maxLines = maxLines,
+            overflow = overflow,
+            textAlign = textAlign,
+            onTextLayout = { if (accents.isNotEmpty()) layout = it }
+        )
+    }
+
+    private fun DrawScope.drawMathAccent(color: Color, kind: Int, left: Float, right: Float, y: Float, em: Float) {
+        val stroke = (em * 0.06f).coerceAtLeast(1f)
+        val center = (left + right) / 2f
+        val width = right - left
+        if (width <= 0f) return
+        val accentHeight = minOf(em * 0.14f, width * 0.35f)
+        when (kind) {
+            3 -> drawCircle(color, stroke, Offset(center, y))
+            7 -> {
+                drawCircle(color, stroke * 0.8f, Offset(center - stroke * 1.6f, y))
+                drawCircle(color, stroke * 0.8f, Offset(center + stroke * 1.6f, y))
+            }
+            2, 5, 6 -> {
+                val path = Path().apply {
+                    moveTo(left, y)
+                    when (kind) {
+                        2 -> {
+                            lineTo(right, y)
+                            moveTo(right - accentHeight, y - accentHeight)
+                            lineTo(right, y)
+                            lineTo(right - accentHeight, y + accentHeight)
+                        }
+                        5 -> {
+                            lineTo(center, y - accentHeight)
+                            lineTo(right, y)
+                        }
+                        else -> cubicTo(left + width * 0.3f, y - accentHeight, right - width * 0.3f, y + accentHeight, right, y)
+                    }
+                }
+                drawPath(path, color, style = Stroke(stroke, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            }
+            else -> drawLine(color, Offset(left, y), Offset(right, y), stroke, StrokeCap.Round)
         }
     }
 
@@ -542,16 +697,23 @@ object Latex {
         }
         when {
             name == "frac" || name == "dfrac" || name == "tfrac" -> {
-                val a = plain(readGroup(c), italic)
-                val b = plain(readGroup(c), italic)
-                append(wrapOperand(a))
+                fun AnnotatedString.Builder.operand(source: String) {
+                    val flat = plain(source, italic)
+                    val grouped = wrapOperand(flat) != flat
+                    if (grouped) append('(')
+                    emitFlat(Cursor(source), baseSp, italic, mathFont)
+                    if (grouped) append(')')
+                }
+                operand(readGroup(c))
                 append('/')
-                append(wrapOperand(b))
+                operand(readGroup(c))
             }
             name == "binom" || name == "tbinom" || name == "dbinom" -> {
-                val top = plain(readGroup(c), italic)
-                val bottom = plain(readGroup(c), italic)
-                append("C($top,$bottom)")
+                append("C(")
+                emitFlat(Cursor(readGroup(c)), baseSp, italic, mathFont)
+                append(',')
+                emitFlat(Cursor(readGroup(c)), baseSp, italic, mathFont)
+                append(')')
             }
             name == "sqrt" -> {
                 var index = ""
@@ -562,10 +724,13 @@ object Latex {
                     if (!c.eof()) c.take()
                     index = plain(sb.toString(), italic)
                 }
-                val body = plain(readGroup(c), italic)
+                val body = readGroup(c)
                 if (index.isNotEmpty()) append(index)
                 append('√')
-                append(if (body.length > 1) "($body)" else body)
+                val grouped = plain(body, italic).length > 1
+                if (grouped) append('(')
+                emitFlat(Cursor(body), baseSp, italic, mathFont)
+                if (grouped) append(')')
             }
             name == "text" || name == "mathrm" || name == "mbox" || name == "operatorname" -> {
                 withStyle(SpanStyle(fontFamily = mathFont, fontStyle = FontStyle.Normal)) {
@@ -590,19 +755,12 @@ object Latex {
             name == "overline" || name == "bar" || name == "vec" || name == "hat" ||
                 name == "dot" || name == "ddot" || name == "tilde" || name == "widetilde" ||
                 name == "underline" || name == "widehat" -> {
-                val body = plain(readGroup(c), italic)
-                val suffix = accentCombiningSuffix(name)
-                withStyle(SpanStyle(fontFamily = KatexFonts.MathItalic, fontStyle = if (italic) FontStyle.Italic else FontStyle.Normal)) {
-                    append(body)
-                }
-                if (suffix.isNotEmpty()) {
-                    withStyle(SpanStyle(fontFamily = KatexFonts.Main, fontStyle = FontStyle.Normal)) {
-                        append(suffix)
-                    }
-                }
+                val start = length
+                emitFlat(Cursor(readGroup(c)), baseSp, italic, mathFont)
+                if (length > start) addStringAnnotation(ACCENT_TAG, accentKindOf(name).toString(), start, length)
             }
             name == "left" || name == "right" || name == "big" || name == "Big" ||
-                name == "bigg" || name == "Bigg" -> {
+                name == "bigg" || name == "Bigg" || name == "middle" -> {
                 val d = readDelimiter(c)
                 if (d.isNotEmpty()) {
                     withStyle(SpanStyle(fontFamily = mathFont, fontStyle = FontStyle.Normal)) {
@@ -627,8 +785,15 @@ object Latex {
                     append(name)
                 }
             }
-            else -> withStyle(SpanStyle(fontFamily = mathFont, fontStyle = FontStyle.Normal)) {
-                append(symbol(name))
+            else -> {
+                val glyph = symbol(name)
+                val variable = italic && glyph.length == 1 && isMathVariable(glyph[0])
+                val span = when {
+                    variable -> mathItalic
+                    glyph.length == 1 && glyph[0] in amsRelations -> SpanStyle(fontFamily = KatexFonts.Ams)
+                    else -> SpanStyle(fontFamily = mathFont)
+                }
+                withStyle(span) { append(glyph) }
             }
         }
     }
@@ -643,7 +808,7 @@ object Latex {
         val body = readGroup(c)
         val small = (baseSp * 0.72f).coerceAtLeast(7f)
         // BaselineShift 入参是相对字号的倍数，不是 TextUnit
-        val shift = if (up) 0.34f else -0.28f
+        val shift = (if (up) 0.42f else -0.20f) * baseSp / small
         withStyle(
             SpanStyle(
                 fontSize = small.sp,
@@ -651,7 +816,7 @@ object Latex {
                 fontFamily = mathFont
             )
         ) {
-            append(annotate(body, small, italic, mathFont))
+            emitFlat(Cursor(body), small, italic, mathFont)
         }
     }
 
@@ -659,10 +824,20 @@ object Latex {
     private fun readGroup(c: Cursor): String {
         c.skipSpaces()
         if (c.peek() != '{') {
-            if (c.eof()) return ""
+            if (c.eof() || c.peek() in listOf('}', '^', '_')) {
+                c.valid = false
+                return ""
+            }
             val ch = c.take()
             return if (ch == '\\') {
-                buildString { while (!c.eof() && c.peek()!!.isLetter()) append(c.take()) }
+                buildString {
+                    append(ch)
+                    if (!c.eof() && !c.peek()!!.isLetter()) {
+                        append(c.take())
+                    } else {
+                        while (!c.eof() && c.peek()!!.isLetter()) append(c.take())
+                    }
+                }
             } else ch.toString()
         }
         c.take()
@@ -671,11 +846,16 @@ object Latex {
         while (!c.eof()) {
             val ch = c.take()
             when (ch) {
+                '\\' -> {
+                    sb.append(ch)
+                    if (!c.eof()) sb.append(c.take())
+                }
                 '{' -> { depth++; sb.append(ch) }
                 '}' -> { depth--; if (depth == 0) break else sb.append(ch) }
                 else -> sb.append(ch)
             }
         }
+        if (depth != 0) c.valid = false
         return sb.toString()
     }
 
@@ -791,8 +971,10 @@ object Latex {
         data class Env(val kind: Int, val rows: List<List<List<Node>>>) : Node
     }
 
-    private fun parseSeq(c: Cursor, stopAtBrace: Boolean, stopAtEnvEnd: String?): List<Node> {        val out = mutableListOf<Node>()
+    private fun parseSeq(c: Cursor, stopAtBrace: Boolean, stopAtEnvEnd: String?): List<Node> {
+        val out = mutableListOf<Node>()
         val text = StringBuilder()
+        var closed = !stopAtBrace
 
         fun flushText() {
             if (text.isNotEmpty()) {
@@ -810,6 +992,7 @@ object Latex {
             val ch = c.peek()!!
             if (stopAtBrace && ch == '}') {
                 c.take()
+                closed = true
                 break
             }
             if (stopAtEnvEnd != null && ch == '\\') {
@@ -829,7 +1012,10 @@ object Latex {
                     c.take()
                     val name = buildString { while (!c.eof() && c.peek()!!.isLetter()) append(c.take()) }
                     if (name.isEmpty()) {
-                        val raw = if (c.eof()) "" else c.take().toString()
+                        val raw = if (c.eof()) {
+                            c.valid = false
+                            ""
+                        } else c.take().toString()
                         when (raw) {
                             "," -> push(Node.Gap(0.17f))
                             ":" -> push(Node.Gap(0.22f))
@@ -866,7 +1052,7 @@ object Latex {
                 }
                 '}' -> {
                     c.take()
-                    if (stopAtBrace) break
+                    c.valid = false
                 }
                 '&' -> {
                     c.take()
@@ -888,6 +1074,7 @@ object Latex {
             }
         }
         flushText()
+        if (!closed) c.valid = false
         return out
     }
 
@@ -930,8 +1117,24 @@ object Latex {
 
     /** 解析一个原子作为上下标的内容（`{}` 分组或单个字符） */
     private fun parseAtom(c: Cursor): List<Node> {
+        if (c.atomDepth >= 48) {
+            c.valid = false
+            return emptyList()
+        }
+        c.atomDepth++
+        return try {
+            readAtom(c)
+        } finally {
+            c.atomDepth--
+        }
+    }
+
+    private fun readAtom(c: Cursor): List<Node> {
         c.skipSpaces()
-        if (c.eof()) return emptyList()
+        if (c.eof() || c.peek() in listOf('}', '^', '_', '&')) {
+            c.valid = false
+            return emptyList()
+        }
         if (c.peek() == '{') {
             c.take()
             return parseSeq(c, stopAtBrace = true, stopAtEnvEnd = null)
@@ -939,7 +1142,10 @@ object Latex {
         val ch = c.take()
         if (ch == '\\') {
             val name = buildString { while (!c.eof() && c.peek()!!.isLetter()) append(c.take()) }
-            if (name.isEmpty()) return listOf(Node.Txt(if (c.eof()) "" else c.take().toString()))
+            if (name.isEmpty()) {
+                if (c.eof()) { c.valid = false; return emptyList() }
+                return listOf(Node.Txt(c.take().toString()))
+            }
             val tmp = mutableListOf<Node>()
             parseCommandInto(tmp, c, name)
             return tmp
@@ -970,8 +1176,10 @@ object Latex {
                     c.take()
                     val sb = StringBuilder()
                     while (!c.eof() && c.peek() != ']') sb.append(c.take())
-                    if (!c.eof()) c.take()
-                    index = parseSeq(Cursor(sb.toString()), stopAtBrace = false, stopAtEnvEnd = null)
+                    if (!c.eof()) c.take() else c.valid = false
+                    val indexCursor = Cursor(sb.toString())
+                    index = parseSeq(indexCursor, stopAtBrace = false, stopAtEnvEnd = null)
+                    c.valid = c.valid && indexCursor.valid
                 }
                 Node.Root(index, groupNodes(c))
             }
@@ -1002,6 +1210,7 @@ object Latex {
             name == "begin" -> parseEnv(c)
             name == "end" -> {
                 readGroup(c)
+                c.valid = false
                 null
             }
             name == "displaystyle" || name == "textstyle" || name == "limits" ||
@@ -1012,7 +1221,10 @@ object Latex {
             }
             bigOps.contains(name) -> Node.BigOp(name, null, null)
             functions.contains(name) -> Node.Txt(name, roman = true)
-            else -> Node.Txt(symbol(name), roman = true)
+            else -> {
+                val glyph = symbol(name)
+                Node.Txt(glyph, roman = !(glyph.length == 1 && isMathVariable(glyph[0])))
+            }
         }
     }
 
@@ -1034,7 +1246,10 @@ object Latex {
             "pmatrix" -> 3
             "vmatrix" -> 4
             "bmatrix" -> 5
-            else -> 1
+            else -> {
+                c.valid = false
+                1
+            }
         }
         // 收集到 \end{env} 为止的原始源码
         val start = c.i
@@ -1052,6 +1267,7 @@ object Latex {
             c.i = end + marker.length
             c.s.substring(start, end)
         } else {
+            c.valid = false
             c.i = c.s.length
             c.s.substring(start)
         }
@@ -1063,7 +1279,9 @@ object Latex {
             .map { row ->
                 row.split('&').map { cell ->
                     val cp = Cursor(cell.trim())
-                    parseSeq(cp, stopAtBrace = false, stopAtEnvEnd = null)
+                    parseSeq(cp, stopAtBrace = false, stopAtEnvEnd = null).also {
+                        c.valid = c.valid && cp.valid
+                    }
                 }
             }
         return Node.Env(kind, rows)
@@ -1129,13 +1347,11 @@ object Latex {
         style: TextStyle = MaterialTheme.typography.bodyLarge,
         color: Color = MaterialTheme.colorScheme.onSurface,
         mathFontFamily: FontFamily = KatexFonts.Main,
-        center: Boolean = true
+        center: Boolean = true,
+        original: String = source
     ) {
-        val baseSp = if (style.fontSize.isSp) style.fontSize.value else 16f
-        val nodes = remember(source) {
-            val c = Cursor(normalizeSource(source))
-            parseSeq(c, stopAtBrace = false, stopAtEnvEnd = null)
-        }
+        val baseSp = (if (style.fontSize.isSp) style.fontSize.value else 16f) + 2f
+        val nodes = remember(source) { checkedNodes(source) }
         val scrollState = rememberScrollState()
         var viewportPx by remember { mutableIntStateOf(0) }
         val scope = rememberCoroutineScope()
@@ -1152,7 +1368,11 @@ object Latex {
                     .horizontalScroll(scrollState),
                 contentAlignment = if (center && !canScroll) Alignment.Center else Alignment.CenterStart
             ) {
-                RenderNodes(nodes, baseSp, style, color, mathFontFamily)
+                if (nodes == null) {
+                    Text(original, style = style, color = color)
+                } else {
+                    RenderNodes(nodes, baseSp, style.copy(lineHeight = androidx.compose.ui.unit.TextUnit.Unspecified), color, mathFontFamily)
+                }
             }
             if (canScroll && viewportPx > 0) {
                 LatexScrollBar(
@@ -1243,15 +1463,14 @@ object Latex {
         when (node) {
             is Node.Txt -> {
                 val annotated = buildAnnotatedString {
-                    val binaryOps = setOf('=', '+', '-', '±', '∓', '×', '÷', '⋅', '≤', '≥', '≠', '≈', '≡', '→', '⇒', '↔', '⇔')
+                    val binaryOps = "=+-±∓×÷⋅≤≥⩽⩾≦≧≠≈≡→⇒↔⇔"
                     node.text.forEachIndexed { idx, ch ->
-                        val isAsciiLetter = ch.code in 0x41..0x5A || ch.code in 0x61..0x7A
                         val isOp = ch in binaryOps
                         if (isOp && idx > 0 && node.text[idx - 1] != ' ') append("\u2009")
                         when {
-                            node.blackboard -> withStyle(SpanStyle(fontFamily = KatexFonts.Ams, fontStyle = FontStyle.Normal)) { append(ch) }
+                            node.blackboard || ch in amsRelations -> withStyle(SpanStyle(fontFamily = KatexFonts.Ams, fontStyle = FontStyle.Normal)) { append(ch) }
                             node.bold -> withStyle(SpanStyle(fontFamily = mathFont, fontStyle = FontStyle.Normal, fontWeight = FontWeight.Bold)) { append(ch) }
-                            !node.roman && isAsciiLetter -> withStyle(SpanStyle(fontFamily = KatexFonts.MathItalic, fontStyle = FontStyle.Italic)) { append(ch) }
+                            !node.roman && isMathVariable(ch) -> withStyle(mathItalic) { append(ch) }
                             else -> withStyle(SpanStyle(fontFamily = mathFont, fontStyle = FontStyle.Normal)) { append(ch) }
                         }
                         if (isOp && idx + 1 < node.text.length && node.text[idx + 1] != ' ') append("\u2009")
@@ -1291,21 +1510,22 @@ object Latex {
             is Node.Root -> RenderRoot(node, baseSp, style, color, mathFont)
 
             is Node.Script -> Row(verticalAlignment = Alignment.CenterVertically) {
+                val em = with(LocalDensity.current) { baseSp.sp.toDp() }
                 if (node.base.isNotEmpty()) {
                     RenderNodes(node.base, baseSp, style, color, mathFont)
                 }
                 Column(
-                    verticalArrangement = Arrangement.spacedBy((baseSp * 0.12f).dp)
+                    verticalArrangement = Arrangement.spacedBy(em * 0.12f)
                 ) {
                     if (node.sup != null) {
                         RenderNodes(node.sup, baseSp * 0.68f, style, color, mathFont)
                     } else if (node.sub != null) {
-                        Spacer(Modifier.height((baseSp * 0.52f).dp))
+                        Spacer(Modifier.height(em * 0.52f))
                     }
                     if (node.sub != null) {
                         RenderNodes(node.sub, baseSp * 0.68f, style, color, mathFont)
                     } else if (node.sup != null) {
-                        Spacer(Modifier.height((baseSp * 0.48f).dp))
+                        Spacer(Modifier.height(em * 0.48f))
                     }
                 }
             }
@@ -1356,56 +1576,37 @@ object Latex {
             }
 
             is Node.Accent -> {
-                val topPad = if (node.kind == 1) 0.dp else (baseSp * 0.24f).dp
-                val botPad = if (node.kind == 1) (baseSp * 0.14f).dp else 0.dp
+                val em = with(LocalDensity.current) { baseSp.sp.toDp() }
+                val simple = (node.body.singleOrNull() as? Node.Txt)
+                    ?.takeIf { !it.blackboard && !it.bold && it.text.length == 1 }
+                if (simple != null) {
+                    val annotated = buildAnnotatedString {
+                        if (!simple.roman && isMathVariable(simple.text[0])) {
+                            withStyle(mathItalic) { append(simple.text) }
+                        } else {
+                            append(simple.text)
+                        }
+                        addStringAnnotation(ACCENT_TAG, node.kind.toString(), 0, length)
+                    }
+                    MathText(
+                        text = annotated,
+                        style = style.copy(fontSize = baseSp.sp, fontFamily = mathFont),
+                        color = color,
+                        modifier = Modifier.padding(top = if (node.kind == 1) 0.dp else em * 0.16f),
+                        maxLines = 1
+                    )
+                    return
+                }
+                val topPad = if (node.kind == 1) 0.dp else em * 0.28f
+                val botPad = if (node.kind == 1) em * 0.14f else 0.dp
                 Box(
                     modifier = Modifier
                         .padding(top = topPad, bottom = botPad, start = 0.5.dp, end = 0.5.dp)
                         .drawWithContent {
                             drawContent()
-                            val sw = (baseSp * 0.068f).dp.toPx().coerceAtLeast(1.4f)
-                            val w = size.width
-                            val h = size.height
-                            val yTop = -sw * 0.8f
-                            val yBot = h + sw * 0.6f
-                            val cx = w * 0.5f
-                            when (node.kind) {
-                                0, 4 -> drawLine(color, Offset(0f, yTop), Offset(w, yTop), strokeWidth = sw, cap = StrokeCap.Round)
-                                1 -> drawLine(color, Offset(0f, yBot), Offset(w, yBot), strokeWidth = sw, cap = StrokeCap.Round)
-                                2 -> {
-                                    drawLine(color, Offset(0f, yTop), Offset(w, yTop), strokeWidth = sw, cap = StrokeCap.Round)
-                                    val ah = sw * 2.2f
-                                    val p = Path().apply {
-                                        moveTo(w - ah, yTop - ah * 0.7f)
-                                        lineTo(w, yTop)
-                                        lineTo(w - ah, yTop + ah * 0.7f)
-                                    }
-                                    drawPath(p, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                                }
-                                3 -> drawCircle(color, radius = sw * 0.95f, center = Offset(cx, yTop))
-                                7 -> {
-                                    val gap = sw * 2.1f
-                                    drawCircle(color, radius = sw * 0.8f, center = Offset(cx - gap, yTop))
-                                    drawCircle(color, radius = sw * 0.8f, center = Offset(cx + gap, yTop))
-                                }
-                                5 -> {
-                                    val peak = sw * 2.6f
-                                    val p = Path().apply {
-                                        moveTo(0.5f, yTop + peak * 0.25f)
-                                        lineTo(cx, yTop - peak * 0.75f)
-                                        lineTo(w - 0.5f, yTop + peak * 0.25f)
-                                    }
-                                    drawPath(p, color, style = Stroke(sw, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                                }
-                                6 -> {
-                                    val amp = sw * 1.4f
-                                    val p = Path().apply {
-                                        moveTo(0f, yTop)
-                                        cubicTo(w * 0.30f, yTop - amp * 2f, w * 0.70f, yTop + amp * 2f, w, yTop)
-                                    }
-                                    drawPath(p, color, style = Stroke(sw, cap = StrokeCap.Round))
-                                }
-                            }
+                            val emPx = em.toPx()
+                            val y = if (node.kind == 1) size.height + emPx * 0.05f else -emPx * 0.07f
+                            drawMathAccent(color, node.kind, 0f, size.width, y, emPx)
                         }
                 ) {
                     RenderNodes(node.body, baseSp, style, color, mathFont)
@@ -1569,15 +1770,40 @@ object Latex {
 
     private sealed interface Seg {
         data class Plain(val text: String) : Seg
-        data class Display(val math: String) : Seg
+        data class Display(val math: String, val original: String) : Seg
     }
 
-    private fun splitSegments(source: String, allowDisplay: Boolean): List<Seg> {
-        var s = normalizeSource(source)
-        // 不允许行间公式时，`$$x$$` 退化成行内 `$x$`——否则两个 `$` 会被当成空公式，
-        // 后面的公式体反而变成裸露的源码显示出来。
-        if (!allowDisplay) s = s.replace("$$", "$")
-        if ('$' !in s) return listOf(Seg.Plain(s))
+    internal data class MathMatch(val source: String, val end: Int, val display: Boolean)
+
+    internal fun mathOpeningAt(text: String, index: Int): Boolean =
+        text[index] == '$' || text.startsWith("\\(", index) || text.startsWith("\\[", index)
+
+    internal fun mathAt(text: String, index: Int): MathMatch? {
+        val opening = when {
+            text.startsWith("$$", index) -> "$$"
+            text[index] == '$' -> "$"
+            text.startsWith("\\(", index) -> "\\("
+            text.startsWith("\\[", index) -> "\\["
+            else -> return null
+        }
+        val closing = when (opening) {
+            "\\(" -> "\\)"
+            "\\[" -> "\\]"
+            else -> opening
+        }
+        val start = index + opening.length
+        var scan = start
+        while (scan < text.length) {
+            if (text.startsWith(closing, scan)) {
+                if (closing == "$" && text.startsWith("$$", scan)) return null
+                return MathMatch(text.substring(start, scan), scan + closing.length, opening in setOf("$$", "\\["))
+            }
+            scan += if (text[scan] == '\\') 2 else 1
+        }
+        return null
+    }
+
+    private fun splitSegments(s: String, allowDisplay: Boolean, promoteComplex: Boolean = true): List<Seg> {
         val out = mutableListOf<Seg>()
         val plain = StringBuilder()
         var i = 0
@@ -1590,36 +1816,23 @@ object Latex {
         }
 
         while (i < s.length) {
-            val ch = s[i]
-            if (ch == '\\' && i + 1 < s.length && s[i + 1] == '$') {
-                plain.append('$')
-                i += 2
-                continue
-            }
-            if (ch != '$') {
-                plain.append(ch)
-                i++
-                continue
-            }
-            val display = allowDisplay && i + 1 < s.length && s[i + 1] == '$'
-            val open = if (display) i + 2 else i + 1
-            val closeToken = if (display) "$$" else "$"
-            val close = s.indexOf(closeToken, open)
-            if (close < 0) {
-                // 未闭合：原样当文字，避免吞掉后半段
-                plain.append(s.substring(i))
-                i = s.length
-                continue
-            }
-            val math = s.substring(open, close)
-            if (display || (allowDisplay && isLongOrComplexFormula(math))) {
+            val match = mathAt(s, i)
+            if (match == null) {
+                if (mathOpeningAt(s, i)) {
+                    plain.append(s.substring(i))
+                    break
+                }
+                val end = if (s[i] == '\\' && i + 1 < s.length) i + 2 else i + 1
+                plain.append(s, i, end)
+                i = end
+            } else if (allowDisplay && (match.display || promoteComplex && isLongOrComplexFormula(match.source))) {
                 flush()
-                out += Seg.Display(math)
+                out += Seg.Display(match.source, s.substring(i, match.end))
+                i = match.end
             } else {
-                // 行内公式保持在段落文字里，用 `$..$` 包回去，稍后由 annotateMixed 处理
-                plain.append('$').append(math).append('$')
+                plain.append(s, i, match.end)
+                i = match.end
             }
-            i = close + closeToken.length
         }
         flush()
         return out
@@ -1663,18 +1876,18 @@ object Latex {
 
         while (i < text.length) {
             val ch = text[i]
-            if (ch == '\\' && i + 1 < text.length && text[i + 1] == '$') {
-                buf.append('$')
+            if (ch == '\\' && i + 1 < text.length && text[i + 1] in "\\$") {
+                buf.append(text[i + 1])
                 i += 2
                 continue
             }
-            if (ch != '$') {
+            if (!mathOpeningAt(text, i)) {
                 buf.append(ch)
                 i++
                 continue
             }
-            val close = text.indexOf('$', i + 1)
-            if (close < 0) {
+            val match = mathAt(text, i)
+            if (match == null) {
                 buf.append(text.substring(i))
                 break
             }
@@ -1683,14 +1896,14 @@ object Latex {
             if (prev != null && ChineseTypography.isNoLineEnd(prev)) {
                 append(ChineseTypography.WJ)
             }
-            val mathAnnotated = annotate(text.substring(i + 1, close), baseSp, true, mathFont)
+            val mathAnnotated = annotate(match.source, baseSp + 1f, true, mathFont, text.substring(i, match.end))
             pushStyle(SpanStyle(color = mathColor))
             append(mathAnnotated)
             pop()
             if (mathAnnotated.isNotEmpty()) {
                 lastAppended = mathAnnotated.last()
             }
-            i = close + 1
+            i = match.end
         }
         flushBuf()
     }
@@ -1722,7 +1935,7 @@ object Latex {
         // 行数受限的预览场景：保持单 Text 渲染以确保 maxLines 截断生效
         if (maxLines < Int.MAX_VALUE && segs.size == 1 && segs[0] is Seg.Plain) {
             val body = (segs[0] as Seg.Plain).text
-            if ('$' !in body) {
+            if (!hasMathMarkers(body)) {
                 val safe = remember(body) { ChineseTypography.applyKinsoku(body) }
                 Text(
                     text = safe,
@@ -1734,8 +1947,8 @@ object Latex {
                     textAlign = textAlign
                 )
             } else {
-                Text(
-                    text = remember(body, baseSp) {
+                MathText(
+                    text = remember(body, baseSp, mathFontFamily, color) {
                         annotateMixed(body, baseSp, mathFontFamily, color)
                     },
                     modifier = modifier,
@@ -1770,7 +1983,7 @@ object Latex {
 
         if (items.size == 1 && items[0] is Seg.Plain) {
             val body = (items[0] as Seg.Plain).text
-            if ('$' !in body) {
+            if (!hasMathMarkers(body)) {
                 val safe = remember(body) { ChineseTypography.applyKinsoku(body) }
                 Text(
                     text = safe,
@@ -1783,8 +1996,8 @@ object Latex {
                 )
                 return
             }
-            Text(
-                text = remember(body, baseSp) {
+            MathText(
+                text = remember(body, baseSp, mathFontFamily, color) {
                     annotateMixed(body, baseSp, mathFontFamily, color)
                 },
                 modifier = modifier,
@@ -1812,7 +2025,7 @@ object Latex {
             items.forEach { seg ->
                 when (seg) {
                     is Seg.Plain -> {
-                        if ('$' !in seg.text) {
+                        if (!hasMathMarkers(seg.text)) {
                             val safe = remember(seg.text) { ChineseTypography.applyKinsoku(seg.text) }
                             Text(
                                 text = safe,
@@ -1823,8 +2036,8 @@ object Latex {
                                 textAlign = textAlign
                             )
                         } else {
-                            Text(
-                                text = remember(seg.text, baseSp) {
+                            MathText(
+                                text = remember(seg.text, baseSp, mathFontFamily, color) {
                                     annotateMixed(seg.text, baseSp, mathFontFamily, color)
                                 },
                                 style = resolvedStyle,
@@ -1837,6 +2050,7 @@ object Latex {
                     }
                     is Seg.Display -> LatexView(
                         source = seg.math,
+                        original = seg.original,
                         style = resolvedStyle,
                         color = color,
                         mathFontFamily = mathFontFamily
@@ -1845,4 +2059,6 @@ object Latex {
             }
         }
     }
+
+    private fun hasMathMarkers(text: String): Boolean = '$' in text || "\\(" in text || "\\[" in text
 }

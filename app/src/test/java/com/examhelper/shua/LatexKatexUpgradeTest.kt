@@ -1,6 +1,9 @@
 package com.examhelper.shua
 
 import com.examhelper.shua.ui.theme.Latex
+import com.examhelper.shua.ui.theme.KatexFonts
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.unit.sp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -17,14 +20,52 @@ class LatexKatexUpgradeTest {
 
     @Test
     fun `inline accents keep combining marks and nested frac bar never prints literal bar`() {
-        val inlineBar = Latex.annotate("""\bar{x}""", baseSp = 15f).text
-        assertTrue(inlineBar.contains("x"))
-        assertTrue(inlineBar.contains('\u0304'))
+        val inlineBar = Latex.annotate("""\bar{x}^{2}""", baseSp = 15f)
+        assertEquals("x2", inlineBar.text)
+        assertEquals(0, inlineBar.getStringAnnotations(Latex.ACCENT_TAG, 0, 2).single().start)
+        assertEquals(1, inlineBar.getStringAnnotations(Latex.ACCENT_TAG, 0, 2).single().end)
+        assertTrue(inlineBar.spanStyles.any {
+            it.start == 0 && it.end == 1 && it.item.fontFamily == KatexFonts.MathItalic &&
+                it.item.fontStyle == FontStyle.Italic
+        })
+        assertTrue(inlineBar.spanStyles.any { it.start == 1 && (it.item.baselineShift?.multiplier ?: 0f) > 0f })
 
         val fracBar = Latex.annotate("""\frac{\bar{x}}{n}""", baseSp = 15f).text
         assertFalse("Should not leak literal command name 'bar'", fracBar.contains("bar"))
         assertTrue(fracBar.contains('x'))
         assertTrue(fracBar.contains('n'))
+    }
+
+    @Test
+    fun slantedRelationsAndGreekVariantsResolveInAppAndPdf() {
+        val math = """\alpha \geqslant \epsilon \leqslant \varphi"""
+        val condensed = "α⩾ϵ⩽φ"
+        assertEquals(condensed, Latex.annotate(math, 16f).text.replace(" ", ""))
+        assertEquals(condensed, Latex.debugTree(math))
+        val wrapped = "$" + math + "$"
+        assertEquals(condensed, Latex.parseInlineMixed(wrapped).joinToString("") { it.text }.replace(" ", ""))
+        assertTrue(Latex.annotate("x", 16f).spanStyles.any { it.item.fontSize == 16.sp })
+    }
+
+    @Test
+    fun unsupportedOrIncompleteFormulaKeepsWholeOriginal() {
+        for (math in listOf("""x+\unknown{y}""", """\frac{x}""", "x^{2", "x^", """\sqrt[3{x}""")) {
+            val original = "$" + math + "$"
+            assertEquals(original, Latex.annotate(math, 16f, original = original).text)
+            assertEquals(original, Latex.parseInlineMixed(original).joinToString("") { it.text })
+        }
+        assertEquals("α", Latex.annotate("""x^\alpha""", 16f).text.substring(1))
+    }
+
+    @Test
+    fun allDelimiterStylesRetainSourceAndSkipEscapedDollar() {
+        val inline = """\(\bar{x}\)"""
+        assertEquals("""\bar{x}""", Latex.mathAt(inline, 0)?.source)
+        val display = """\[\hat{x}\]"""
+        assertEquals(display, (Latex.splitTextAndMath(display).single() as Latex.TextPiece.Display).original)
+        val withDollar = "\\text{a\\\$b}+x"
+        assertEquals(withDollar, Latex.mathAt("$" + withDollar + "$", 0)?.source)
+        assertEquals(null, Latex.mathAt("\\(x+1$", 0))
     }
 
     @Test
