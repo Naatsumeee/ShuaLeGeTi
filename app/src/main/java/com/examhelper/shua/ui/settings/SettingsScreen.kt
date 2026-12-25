@@ -112,7 +112,8 @@ internal val SPONSOR_ALIPAY_RES = R.drawable.sponsor_alipay
 @Composable
 fun SettingsScreen(
     contentPadding: PaddingValues = PaddingValues(0.dp),
-    onOpenAppearance: () -> Unit = {}
+    onOpenAppearance: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {}
 ) {
     val vm: SettingsViewModel = viewModel()
     val providers by vm.providers.collectAsState()
@@ -815,7 +816,8 @@ fun SettingsScreen(
                     checkingUpdate = update.checking,
                     updateInfo = update.info,
                     onCheckUpdate = vm::checkUpdate,
-                    onDismissUpdate = vm::dismissUpdate
+                    onDismissUpdate = vm::dismissUpdate,
+                    onOpenDiagnostics = onOpenDiagnostics
                 )
             }
             }
@@ -1490,7 +1492,8 @@ private fun AboutCard(
     checkingUpdate: Boolean,
     updateInfo: com.examhelper.shua.data.update.UpdateInfo?,
     onCheckUpdate: () -> Unit,
-    onDismissUpdate: () -> Unit
+    onDismissUpdate: () -> Unit,
+    onOpenDiagnostics: () -> Unit
 ) {
     val extra = shuaColors
     var showChangelog by remember { mutableStateOf(false) }
@@ -1526,6 +1529,7 @@ private fun AboutCard(
             AboutLine("官网", WEBSITE_URL, onClick = { onOpen(WEBSITE_URL) })
             AboutLine("项目地址", PROJECT_URL, onClick = { onOpen(PROJECT_URL) })
             AboutLine("版本", "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", onClick = null)
+            AboutLine("诊断日志", "查看、记录与导出故障信息", onClick = onOpenDiagnostics)
             AboutLine(
                 "检查更新",
                 if (checkingUpdate) "正在查询 GitHub Release…" else "检查是否有新版本",

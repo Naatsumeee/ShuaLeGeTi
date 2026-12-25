@@ -4,6 +4,8 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.examhelper.shua.ShuaApp
+import com.examhelper.shua.data.diagnostics.DiagnosticEvent
+import com.examhelper.shua.data.diagnostics.LocalDiagnostics
 import com.examhelper.shua.data.db.Question
 import com.examhelper.shua.data.db.QuestionType
 import com.examhelper.shua.data.db.StudyMode
@@ -275,7 +277,7 @@ class StudyViewModel(
                         }
                         runCatching { studyRepo.clearRound(bankId, mode) }
                     }
-                }
+                }.onFailure { LocalDiagnostics.record(DiagnosticEvent.STUDY_WRITE_FAILED) }
             }
         }
         viewModelScope.launch {
@@ -307,6 +309,7 @@ class StudyViewModel(
         // 只恢复当前 roundId 的记录；历史轮次仍用于统计/错题本，但不能混进本轮。
         val q = session.question
         val dbAnswers = studyRepo.latestAnswersByRound(session.roundId)
+        LocalDiagnostics.record(DiagnosticEvent.STUDY_SESSION_READY)
         // 这轮已经刷完（游标推到队尾）：若为错题重刷轮次，此时统一把本轮答对的错题标为「已掌握」，
         // 然后再清掉这条进度，保证作答途中队列不缩水、不跳题漏刷。
         if (session.finished && questions.isNotEmpty()) {
@@ -391,6 +394,18 @@ class StudyViewModel(
         submitChoice(s.selected)
     }
 
+    private fun recordAnswer(correct: Boolean?, streak: StreakState) {
+        val event = when (correct) {
+            true -> DiagnosticEvent.STUDY_CORRECT
+            false -> DiagnosticEvent.STUDY_WRONG
+            null -> DiagnosticEvent.STUDY_REVEALED
+        }
+        LocalDiagnostics.record(event)
+        if (streak.lastShieldSaved && appSettings.streakRewardEnabled && mode != StudyMode.RECITE) {
+            LocalDiagnostics.record(DiagnosticEvent.STUDY_SHIELD_USED)
+        }
+    }
+
     private fun submitChoice(selected: Set<String>) {
         val s = _state.value
         val q = s.session?.question ?: return
@@ -409,6 +424,7 @@ class StudyViewModel(
         roundAnswers[q.id] = RoundAnswer(answerStr, correct, System.currentTimeMillis(), 0L)
         val (nextStreakState, milestone) = advanceStreak(streakState, correct)
         streakState = nextStreakState
+        recordAnswer(correct, nextStreakState)
         val emitMilestone = if (appSettings.streakRewardEnabled && mode != StudyMode.RECITE) milestone else null
         when {
             emitMilestone != null -> Haptics.streak(emitMilestone)
@@ -448,7 +464,8 @@ class StudyViewModel(
                 )
                 // 作答即刷新进度时间戳：即便用户直接杀进程，下次也能看到准确时间
                 studyRepo.touchProgress(bankId, mode)
-            }
+            }.onSuccess { LocalDiagnostics.record(DiagnosticEvent.STUDY_ANSWER_SAVED) }
+                .onFailure { LocalDiagnostics.record(DiagnosticEvent.STUDY_ANSWER_FAILED) }
         }
         if (mode == StudyMode.SPEED) beginCountdown(appSettings.speedModeSeconds)
     }
@@ -460,6 +477,7 @@ class StudyViewModel(
     fun revealReference() {
         val s = _state.value
         if (s.session?.question == null || s.revealed) return
+        LocalDiagnostics.record(DiagnosticEvent.STUDY_REVEALED)
         _state.value = s.copy(revealed = true)
     }
 
@@ -473,6 +491,7 @@ class StudyViewModel(
         if (!correct) roundWrongIds.add(q.id)
         val (nextStreakState, milestone) = advanceStreak(streakState, correct)
         streakState = nextStreakState
+        recordAnswer(correct, nextStreakState)
         val emitMilestone = if (appSettings.streakRewardEnabled && mode != StudyMode.RECITE) milestone else null
         _state.value = _state.value.copy(
             answeredQuestionIds = roundAnswers.keys.toSet(),
@@ -507,7 +526,8 @@ class StudyViewModel(
                     isRebrush = isWrongRebrushRound
                 )
                 studyRepo.touchProgress(bankId, mode)
-            }
+            }.onSuccess { LocalDiagnostics.record(DiagnosticEvent.STUDY_ANSWER_SAVED) }
+                .onFailure { LocalDiagnostics.record(DiagnosticEvent.STUDY_ANSWER_FAILED) }
         }
         if (mode == StudyMode.SPEED) beginCountdown(appSettings.speedModeSeconds)
     }
@@ -535,6 +555,13 @@ class StudyViewModel(
 
     private fun navigateToCursor(target: Int) {
         if (target == currentCursor) return
+        val event = when {
+            target >= sessionQueue.size -> DiagnosticEvent.STUDY_FINISHED
+            target == currentCursor + 1 -> DiagnosticEvent.STUDY_NEXT
+            target == currentCursor - 1 -> DiagnosticEvent.STUDY_PREV
+            else -> DiagnosticEvent.STUDY_NAVIGATION
+        }
+        LocalDiagnostics.record(event)
         countdownJob?.cancel()
         currentCursor = target
         questionShownAt = System.currentTimeMillis()

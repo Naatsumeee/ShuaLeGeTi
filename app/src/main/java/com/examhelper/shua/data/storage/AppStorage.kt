@@ -26,6 +26,7 @@ import java.util.concurrent.TimeUnit
  *   temp/          一次性临时文件（PDF 落地、OCR 中间图），用完即删
  *   temp/camera/   相机输出（唯一对 FileProvider 暴露的目录）
  *   sfx/           合成音效 wav
+ *   diagnostics/   有大小和保留期限制的本机诊断报告
  * ```
  */
 object AppStorage {
@@ -35,6 +36,7 @@ object AppStorage {
     private const val DIR_TEMP = "temp"
     private const val DIR_CAMERA = "camera"
     private const val DIR_SFX = "sfx"
+    private const val DIR_DIAGNOSTICS = "diagnostics"
     private const val DIR_QUESTION_IMAGES = "question_images"
     private const val DIR_THEMES = "themes"
     private const val DIR_THEME_BACKGROUNDS = "backgrounds"
@@ -82,6 +84,19 @@ object AppStorage {
         ensureDir(File(File(context.filesDir, DIR_THEMES), DIR_THEME_FONTS))
 
     // ---------- 具体文件 ----------
+
+    fun diagnosticCrashFile(context: Context): File = diagnosticFile(context, "crash.txt")
+
+    fun diagnosticPendingCrashFile(context: Context): File = diagnosticFile(context, "crash.pending")
+
+    fun diagnosticDetailFile(context: Context): File = diagnosticFile(context, "detail.txt")
+
+    fun diagnosticPendingDetailFile(context: Context): File = diagnosticFile(context, "detail.pending")
+
+    fun diagnosticClearMarker(context: Context): File = diagnosticFile(context, "cleared.txt")
+
+    private fun diagnosticFile(context: Context, name: String): File =
+        File(ensureDir(File(context.cacheDir, DIR_DIAGNOSTICS)), name)
 
     /** 导入任务的 OCR 原文（断点续跑依据：已落盘即不再重复 OCR） */
     fun importRawFile(context: Context, jobId: String): File =

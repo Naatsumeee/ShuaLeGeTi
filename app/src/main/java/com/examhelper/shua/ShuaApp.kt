@@ -2,6 +2,7 @@ package com.examhelper.shua
 
 import android.app.Application
 import com.examhelper.shua.data.db.AppDatabase
+import com.examhelper.shua.data.diagnostics.LocalDiagnostics
 import com.examhelper.shua.data.llm.BalanceClient
 import com.examhelper.shua.data.llm.AiUsageRecorder
 import com.examhelper.shua.data.llm.LlmClient
@@ -42,6 +43,7 @@ class ShuaApp : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        runCatching { LocalDiagnostics.install(this) }
         container = AppContainer(this)
         com.examhelper.shua.ui.sound.SoundFx.init(this)
         registerActivityLifecycleCallbacks(container.foregroundTracker)

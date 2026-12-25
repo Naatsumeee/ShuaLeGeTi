@@ -48,6 +48,10 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import com.examhelper.shua.data.diagnostics.DiagnosticEvent
+import com.examhelper.shua.data.diagnostics.LocalDiagnostics
+import com.examhelper.shua.ui.settings.DiagnosticsScreen
 import coil.compose.AsyncImage
 import com.examhelper.shua.data.storage.ThemeAssetStore
 import com.examhelper.shua.ui.pomodoro.PomodoroDialog
@@ -89,6 +93,7 @@ object Routes {
     const val STATS = "stats"
     const val SETTINGS = "settings"
     const val APPEARANCE = "appearance"
+    const val DIAGNOSTICS = "diagnostics"
     const val IMPORT_TEXT = "import_text"
     const val IMPORT_FILE = "import_file?jobId={jobId}&targetBankId={targetBankId}&insertAt={insertAt}&insertChapter={insertChapter}"
     const val GENERATE = "generate/{bankId}"
@@ -220,6 +225,20 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
         val navController = rememberNavController()
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
+        val configuration = LocalConfiguration.current
+        androidx.compose.runtime.LaunchedEffect(configuration, effectiveScale, fontScale) {
+            LocalDiagnostics.recordLayout(
+                (configuration.screenWidthDp / effectiveScale).toInt(),
+                (configuration.screenHeightDp / effectiveScale).toInt(),
+                fontScale
+            )
+        }
+        if (currentRoute == Routes.STUDY) {
+            androidx.compose.runtime.DisposableEffect(backStackEntry?.id) {
+                LocalDiagnostics.record(DiagnosticEvent.STUDY_SCREEN_OPENED)
+                onDispose { LocalDiagnostics.record(DiagnosticEvent.STUDY_SCREEN_CLOSED) }
+            }
+        }
         val showBottomBar = currentRoute in activeRoutes
         val lastNavEntryId = remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
         val lastNavRoute = remember { androidx.compose.runtime.mutableStateOf<String?>(null) }
@@ -437,11 +456,15 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
                     composable(Routes.SETTINGS) {
                         SettingsScreen(
                             contentPadding = PaddingValues(top = topInset),
-                            onOpenAppearance = { navController.navigate(Routes.APPEARANCE) }
+                            onOpenAppearance = { navController.navigate(Routes.APPEARANCE) },
+                            onOpenDiagnostics = { navController.navigate(Routes.DIAGNOSTICS) }
                         )
                     }
                     composable(Routes.APPEARANCE) {
                         AppearanceScreen(onBack = { navController.popBackStack() })
+                    }
+                    composable(Routes.DIAGNOSTICS) {
+                        DiagnosticsScreen(onBack = { navController.popBackStack() })
                     }
                     composable(Routes.SEARCH) {
                         SearchScreen(onBack = { navController.popBackStack() })
