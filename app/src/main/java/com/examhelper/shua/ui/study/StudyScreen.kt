@@ -877,6 +877,8 @@ private fun StudyPomodoroStrip() {
     }
 }
 
+private const val SHIELD_SPEND_HINT_MS = 850
+
 @Composable
 private fun StudyProgressHeader(state: StudyUiState) {
     val session = state.session
@@ -886,7 +888,7 @@ private fun StudyProgressHeader(state: StudyUiState) {
     LaunchedEffect(state.streakShieldSavedTick) {
         showShieldSaved = state.streakShieldSavedTick > 0
         if (showShieldSaved) {
-            kotlinx.coroutines.delay(2200)
+            kotlinx.coroutines.delay(SHIELD_SPEND_HINT_MS.toLong())
             showShieldSaved = false
         }
     }
@@ -898,41 +900,36 @@ private fun StudyProgressHeader(state: StudyUiState) {
     // 预留同样的行高，连对徽标或保护卡提示的出现和消失不会挤动题干。
     val rowHeight = maxOf(18.dp, with(density) { labelStyle.lineHeight.toDp() } + 4.dp)
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp)) {
-        val inlineFilter = filterSummary != null && maxWidth / density.fontScale >= 420.dp
+        // 先留出进度条和间距，再在同一行分配题号、连对提示和筛选摘要。
         val labelBudget = (maxWidth - 24.dp - 32.dp).coerceAtLeast(0.dp)
         val counterWidth = minOf(labelBudget * 0.55f, with(density) { 84.sp.toDp() })
         val remainingWidth = labelBudget - counterWidth
-        val pillWidth = remainingWidth * if (inlineFilter) 0.67f else 1f
-        val filterWidth = remainingWidth - pillWidth
-        Column {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = rowHeight),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    "${session?.indexInQueue ?: 0}/$total",
-                    modifier = Modifier.widthIn(max = counterWidth),
-                    style = monoStyle(12.sp, FontWeight.Medium),
-                    color = shuaColors.terracotta,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+        val filterWidth = if (filterSummary != null) minOf(remainingWidth * 0.30f, 120.dp) else 0.dp
+        val pillWidth = remainingWidth - filterWidth
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = rowHeight),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "${session?.indexInQueue ?: 0}/$total",
+                modifier = Modifier.widthIn(max = counterWidth),
+                style = monoStyle(12.sp, FontWeight.Medium),
+                color = shuaColors.terracotta,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            ProgressThin(progress = progress, modifier = Modifier.weight(1f), streak = activeStreak)
+            if (activeStreak >= 3) {
+                StreakHotPill(
+                    streak = activeStreak,
+                    shieldCount = state.streakShieldCount,
+                    shieldSavedTick = if (shieldSaved) state.streakShieldSavedTick else 0,
+                    modifier = Modifier.widthIn(max = pillWidth)
                 )
-                ProgressThin(progress = progress, modifier = Modifier.weight(1f), streak = activeStreak)
-                if (activeStreak >= 3) {
-                    StreakHotPill(
-                        streak = activeStreak,
-                        shieldCount = state.streakShieldCount,
-                        shieldSavedTick = if (shieldSaved) state.streakShieldSavedTick else 0,
-                        modifier = Modifier.widthIn(max = pillWidth)
-                    )
-                }
-                if (inlineFilter) {
-                    StudyFilterSummary(filterSummary, Modifier.widthIn(max = filterWidth))
-                }
             }
-            if (!inlineFilter && filterSummary != null) {
-                StudyFilterSummary(filterSummary, Modifier.fillMaxWidth())
+            if (filterSummary != null) {
+                StudyFilterSummary(filterSummary, Modifier.widthIn(max = filterWidth))
             }
         }
     }
@@ -1130,13 +1127,16 @@ private fun StreakHotPill(
                 if (shieldSavedTick > 0) {
                     key(shieldSavedTick) {
                         val rise = remember { Animatable(0f) }
-                        LaunchedEffect(Unit) { rise.animateTo(1f, tween(650)) }
+                        LaunchedEffect(Unit) {
+                            rise.animateTo(1f, tween(SHIELD_SPEND_HINT_MS, easing = LinearEasing))
+                        }
                         Text(
                             "−1",
                             modifier = Modifier.matchParentSize()
                                 .wrapContentSize(Alignment.TopEnd, unbounded = true)
                                 .graphicsLayer {
                                     translationY = -(5f + 4f * rise.value).dp.toPx()
+                                    alpha = 1f - ((rise.value - 0.6f) / 0.4f).coerceIn(0f, 1f)
                                 }
                                 .offset(x = 6.dp)
                                 .background(Color(0xFF8C351D), CircleShape)
