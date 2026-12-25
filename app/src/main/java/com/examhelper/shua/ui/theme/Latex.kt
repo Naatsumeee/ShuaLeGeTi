@@ -1,6 +1,7 @@
 package com.examhelper.shua.ui.theme
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +12,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
@@ -19,6 +21,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.InlineTextContent
+import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -47,10 +51,14 @@ import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.Placeholder
+import androidx.compose.ui.text.PlaceholderVerticalAlign
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -59,6 +67,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -209,6 +218,7 @@ object Latex {
     }
 
     internal const val ACCENT_TAG = "math-accent"
+    internal const val SCRIPT_PAIR_TAG = "math-script-pair"
 
     /** 函数名：正体排布，不斜体 */
     private val functions: Set<String> = setOf(
@@ -583,43 +593,16 @@ object Latex {
         overflow: TextOverflow = TextOverflow.Clip,
         textAlign: TextAlign? = null
     ) {
-        val accents = remember(text) { text.getStringAnnotations(ACCENT_TAG, 0, text.length) }
-        var layout by remember(text) { androidx.compose.runtime.mutableStateOf<TextLayoutResult?>(null) }
+        val paired = stackScriptPairs(text, style, color)
+        val rendered = paired?.first ?: text
+        val accents = remember(rendered) { rendered.getStringAnnotations(ACCENT_TAG, 0, rendered.length) }
+        var layout by remember(rendered) { androidx.compose.runtime.mutableStateOf<TextLayoutResult?>(null) }
         Text(
-            text = text,
+            text = rendered,
+            inlineContent = paired?.second.orEmpty(),
             modifier = if (accents.isEmpty()) modifier else modifier.drawWithContent {
                 drawContent()
-                val result = layout ?: return@drawWithContent
-                accents.forEach { accent ->
-                    val firstLine = result.getLineForOffset(accent.start)
-                    val lastLine = result.getLineForOffset(accent.end - 1)
-                    val kind = accent.item.toInt()
-                    for (line in firstLine..lastLine) {
-                        if (line >= result.lineCount) break
-                        val start = maxOf(accent.start, result.getLineStart(line))
-                        val end = minOf(accent.end, result.getLineEnd(line, visibleEnd = true))
-                        if (end <= start) continue
-                        val first = result.getBoundingBox(start)
-                        val last = result.getBoundingBox(end - 1)
-                        val left = minOf(first.left, last.left)
-                        val right = maxOf(first.right, last.right)
-                        val fontSize = text.spanStyles.lastOrNull {
-                            it.start <= start && it.end > start && it.item.fontSize.isSp
-                        }?.item?.fontSize ?: style.fontSize
-                        val em = if (fontSize.isSp) fontSize.toPx() else first.height
-                        val shift = text.spanStyles.lastOrNull {
-                            it.start <= start && it.end > start && it.item.baselineShift != null
-                        }?.item?.baselineShift?.multiplier ?: 0f
-                        val baseline = result.getLineBaseline(line) - shift * em * 0.8f
-                        val tall = (start until end).any { text.text[it] in "ABCDEFGHIJKLMNOPQRSTUVWXYZbdhklft" }
-                        val y = when {
-                            kind == 1 -> baseline + 0.15f * em
-                            tall || kind == 0 -> baseline - 0.82f * em
-                            else -> baseline - 0.63f * em
-                        }
-                        drawMathAccent(color, kind, left, right, y, em)
-                    }
-                }
+                layout?.let { drawInlineAccents(it, color, accents) }
             },
             style = style,
             color = color,
@@ -628,6 +611,109 @@ object Latex {
             textAlign = textAlign,
             onTextLayout = { if (accents.isNotEmpty()) layout = it }
         )
+    }
+
+    private fun DrawScope.drawInlineAccents(
+        layout: TextLayoutResult,
+        color: Color,
+        accents: List<AnnotatedString.Range<String>>,
+        dy: Float = 0f
+    ) {
+        val text = layout.layoutInput.text
+        accents.forEach { accent ->
+            val firstLine = layout.getLineForOffset(accent.start)
+            val lastLine = layout.getLineForOffset(accent.end - 1)
+            val kind = accent.item.toInt()
+            for (line in firstLine..lastLine) {
+                if (line >= layout.lineCount) break
+                val start = maxOf(accent.start, layout.getLineStart(line))
+                val end = minOf(accent.end, layout.getLineEnd(line, visibleEnd = true))
+                if (end <= start) continue
+                val first = layout.getBoundingBox(start)
+                val last = layout.getBoundingBox(end - 1)
+                val left = minOf(first.left, last.left)
+                val right = maxOf(first.right, last.right)
+                val fontSize = text.spanStyles.lastOrNull {
+                    it.start <= start && it.end > start && it.item.fontSize.isSp
+                }?.item?.fontSize ?: layout.layoutInput.style.fontSize
+                val em = if (fontSize.isSp) fontSize.toPx() else first.height
+                val shift = text.spanStyles.lastOrNull {
+                    it.start <= start && it.end > start && it.item.baselineShift != null
+                }?.item?.baselineShift?.multiplier ?: 0f
+                val baseline = layout.getLineBaseline(line) - shift * em * 0.8f
+                val tall = (start until end).any { text.text[it] in "ABCDEFGHIJKLMNOPQRSTUVWXYZbdhklft" }
+                val y = when {
+                    kind == 1 -> baseline + 0.15f * em
+                    tall || kind == 0 -> baseline - 0.82f * em
+                    else -> baseline - 0.63f * em
+                }
+                drawMathAccent(color, kind, left, right, y + dy, em)
+            }
+        }
+    }
+
+    @Composable
+    private fun stackScriptPairs(
+        text: AnnotatedString,
+        style: TextStyle,
+        color: Color
+    ): Pair<AnnotatedString, Map<String, InlineTextContent>>? {
+        val pairs = remember(text) {
+            text.getStringAnnotations(SCRIPT_PAIR_TAG, 0, text.length)
+                .sortedWith(compareBy({ it.start }, { -it.end }))
+        }
+        if (pairs.isEmpty()) return null
+        val measurer = rememberTextMeasurer()
+        val density = LocalDensity.current
+        return remember(text, style, color, measurer, density) {
+            val inline = mutableMapOf<String, InlineTextContent>()
+            // 小字保留原有基线偏移。占位符宽度取两者的较大值，左边缘共用同一个锚点。
+            val scriptStyle = style.copy(lineHeight = TextUnit.Unspecified, textAlign = TextAlign.Start)
+            val annotated = buildAnnotatedString {
+                var previous = 0
+                for (pair in pairs) {
+                    if (pair.start < previous) continue // 内层脚标由外层测量，保留其原有排版
+                    val split = pair.start + pair.item.toInt()
+                    val upperText = text.subSequence(pair.start, split)
+                    val lowerText = text.subSequence(split, pair.end)
+                    val upper = measurer.measure(upperText, scriptStyle, softWrap = false)
+                    val lower = measurer.measure(lowerText, scriptStyle, softWrap = false)
+                    val upperAccents = upperText.getStringAnnotations(ACCENT_TAG, 0, upperText.length)
+                    val lowerAccents = lowerText.getStringAnnotations(ACCENT_TAG, 0, lowerText.length)
+                    val baseStart = text.text.offsetByCodePoints(pair.start, -1)
+                    val base = measurer.measure(text.subSequence(baseStart, pair.start), scriptStyle, softWrap = false)
+                    val center = base.size.height / 2f - base.firstBaseline
+                    val halfHeight = maxOf(
+                        center + maxOf(upper.firstBaseline, lower.firstBaseline),
+                        maxOf(upper.size.height - upper.firstBaseline, lower.size.height - lower.firstBaseline) - center
+                    )
+                    val baseline = halfHeight - center
+                    val width = maxOf(upper.size.width, lower.size.width, 1)
+                    val id = "math-scripts-" + pair.start
+                    inline[id] = InlineTextContent(
+                        Placeholder(
+                            width = with(density) { width.toSp() },
+                            height = with(density) { (2 * halfHeight).coerceAtLeast(1f).toSp() },
+                            placeholderVerticalAlign = PlaceholderVerticalAlign.TextCenter
+                        )
+                    ) {
+                        Canvas(Modifier.fillMaxSize()) {
+                            val upperY = baseline - upper.firstBaseline
+                            val lowerY = baseline - lower.firstBaseline
+                            drawText(upper, color = color, topLeft = Offset(0f, upperY))
+                            drawText(lower, color = color, topLeft = Offset(0f, lowerY))
+                            drawInlineAccents(upper, color, upperAccents, dy = upperY)
+                            drawInlineAccents(lower, color, lowerAccents, dy = lowerY)
+                        }
+                    }
+                    append(text.subSequence(previous, pair.start))
+                    appendInlineContent(id, text.text.substring(pair.start, pair.end))
+                    previous = pair.end
+                }
+                append(text.subSequence(previous, text.length))
+            }
+            annotated to inline
+        }
     }
 
     private fun DrawScope.drawMathAccent(color: Color, kind: Int, left: Float, right: Float, y: Float, em: Float) {
@@ -806,6 +892,32 @@ object Latex {
         mathFont: FontFamily
     ) {
         val body = readGroup(c)
+        val afterBody = c.i
+        c.skipSpaces()
+        val opposite = if (up) '_' else '^'
+        if (c.peek() == opposite) {
+            c.take()
+            val other = readGroup(c)
+            val start = length
+            appendScript(if (up) body else other, true, baseSp, italic, mathFont)
+            val split = length
+            appendScript(if (up) other else body, false, baseSp, italic, mathFont)
+            if (start > 0 && split > start && length > split) {
+                addStringAnnotation(SCRIPT_PAIR_TAG, (split - start).toString(), start, length)
+            }
+        } else {
+            c.i = afterBody
+            appendScript(body, up, baseSp, italic, mathFont)
+        }
+    }
+
+    private fun AnnotatedString.Builder.appendScript(
+        body: String,
+        up: Boolean,
+        baseSp: Float,
+        italic: Boolean,
+        mathFont: FontFamily
+    ) {
         val small = (baseSp * 0.72f).coerceAtLeast(7f)
         // BaselineShift 入参是相对字号的倍数，不是 TextUnit
         val shift = (if (up) 0.42f else -0.20f) * baseSp / small

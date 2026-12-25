@@ -12,6 +12,23 @@ import org.junit.Test
 class LatexKatexUpgradeTest {
 
     @Test
+    fun inlinePairedScriptsHaveOneColumnRegardlessOfInputOrder() {
+        for (source in listOf("x_i^2", "x^2_i", """\bar{x}_i^2""", """\bar{x}^2_i""")) {
+            val formula = Latex.annotate(source, 13f)
+            assertEquals("x2i", formula.text)
+            val pair = formula.getStringAnnotations(Latex.SCRIPT_PAIR_TAG, 0, formula.length).single()
+            assertEquals(1, pair.start)
+            assertEquals(3, pair.end)
+            assertEquals("1", pair.item)
+            val accent = formula.getStringAnnotations(Latex.ACCENT_TAG, 0, formula.length)
+            assertEquals(source.contains("bar"), accent.isNotEmpty())
+            if (accent.isNotEmpty()) assertEquals(1, accent.single().end)
+        }
+        val single = Latex.annotate("x_i", 13f)
+        assertTrue(single.getStringAnnotations(Latex.SCRIPT_PAIR_TAG, 0, single.length).isEmpty())
+    }
+
+    @Test
     fun `cdot maps to mathematical dot operator instead of latin middle dot`() {
         val annotated = Latex.annotate("""a \cdot b""", baseSp = 15f)
         assertTrue(annotated.text.contains('⋅'))
