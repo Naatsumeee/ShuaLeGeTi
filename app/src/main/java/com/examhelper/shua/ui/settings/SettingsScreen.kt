@@ -1902,7 +1902,6 @@ private fun AboutLine(label: String, value: String, onClick: (() -> Unit)?) {
                     .clickable(onClick = onClick)
                 else Modifier
             )
-            .heightIn(min = if (onClick == null) 28.dp else 44.dp)
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

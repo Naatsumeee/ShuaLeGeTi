@@ -341,11 +341,13 @@ private fun ResumeCard(
                             if (isCurrent) extra.terracotta.copy(alpha = 0.6f) else extra.creamLine,
                             RoundedCornerShape(13.dp)
                         )
-                        .clickable { onResume(item) }
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column(
+                        Modifier.weight(1f).clickable { onResume(item) },
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
                                 modeLabel(item.mode),
@@ -384,12 +386,29 @@ private fun ResumeCard(
                             color = extra.inkFaint
                         )
                     }
-                    Column(horizontalAlignment = Alignment.End) {
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable { onForget(item.mode) }
+                                .heightIn(min = 44.dp)
+                                .padding(horizontal = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("忽略", style = MaterialTheme.typography.labelMedium, color = extra.inkFaint)
+                        }
                         Box(
                             Modifier
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(extra.terracotta)
-                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .clickable { onResume(item) }
+                                .heightIn(min = 44.dp)
+                                .padding(horizontal = 10.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 "继续",
@@ -398,16 +417,6 @@ private fun ResumeCard(
                                 color = androidx.compose.ui.graphics.Color.White
                             )
                         }
-                        Text(
-                            "忽略",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = extra.inkFaint,
-                            modifier = Modifier
-                                .padding(top = 4.dp)
-                                .clip(RoundedCornerShape(6.dp))
-                                .clickable { onForget(item.mode) }
-                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                        )
                     }
                 }
             }

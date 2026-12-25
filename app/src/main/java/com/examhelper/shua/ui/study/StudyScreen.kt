@@ -46,6 +46,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -897,8 +898,7 @@ private fun StudyProgressHeader(state: StudyUiState) {
     // 预留同样的行高，连对徽标或保护卡提示的出现和消失不会挤动题干。
     val rowHeight = maxOf(18.dp, with(density) { labelStyle.lineHeight.toDp() } + 4.dp)
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp)) {
-        val compactLabels = maxWidth / density.fontScale < 300.dp
-        val inlineFilter = filterSummary != null && !compactLabels
+        val inlineFilter = filterSummary != null && maxWidth / density.fontScale >= 420.dp
         val labelBudget = (maxWidth - 24.dp - 32.dp).coerceAtLeast(0.dp)
         val counterWidth = minOf(labelBudget * 0.55f, with(density) { 84.sp.toDp() })
         val remainingWidth = labelBudget - counterWidth
@@ -923,12 +923,9 @@ private fun StudyProgressHeader(state: StudyUiState) {
                     StreakHotPill(
                         streak = activeStreak,
                         shieldCount = state.streakShieldCount,
-                        shieldSavedActive = shieldSaved,
-                        compact = compactLabels || pillWidth / density.fontScale < 150.dp,
+                        shieldSavedTick = if (shieldSaved) state.streakShieldSavedTick else 0,
                         modifier = Modifier.widthIn(max = pillWidth)
                     )
-                } else if (shieldSaved) {
-                    StreakShieldSavedPill(Modifier.widthIn(max = pillWidth), compactLabels)
                 }
                 if (inlineFilter) {
                     StudyFilterSummary(filterSummary, Modifier.widthIn(max = filterWidth))
@@ -1081,11 +1078,12 @@ private fun ProgressThin(
 private fun StreakHotPill(
     streak: Int,
     shieldCount: Int,
-    shieldSavedActive: Boolean,
-    compact: Boolean,
+    shieldSavedTick: Int,
     modifier: Modifier
 ) {
     val tier = StudyViewModel.resolveStreakTier(streak)
+    // 消耗最后一张卡时保留护盾计数的位置，浮字出现和消失不改变胶囊宽度。
+    val showShield = streak >= 5
     val bg = when (tier) {
         StudyViewModel.Companion.StreakTier.TIER_2 -> androidx.compose.ui.graphics.Brush.horizontalGradient(
             listOf(Color(0xFFE0523B), Color(0xFFFF922B))
@@ -1102,13 +1100,9 @@ private fun StreakHotPill(
     }
     Row(
         modifier
-            .semantics {
-                if (shieldSavedActive) stateDescription = "保护卡生效，消耗一张"
-            }
-            .clip(CircleShape)
-            .background(bg)
+            .background(bg, CircleShape)
             .then(
-                if (shieldCount > 0 || shieldSavedActive) {
+                if (showShield) {
                     Modifier.border(1.dp, Color(0xFFFFD873), CircleShape)
                 } else Modifier
             )
@@ -1117,48 +1111,47 @@ private fun StreakHotPill(
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
-            when {
-                shieldSavedActive && compact -> "🛡 -1 · ×$streak"
-                shieldSavedActive -> "保护卡生效 -1 · ×$streak"
-                compact -> "🔥×$streak"
-                else -> "${tier.label} ×$streak"
-            },
+            "${tier.label} ×$streak",
             modifier = Modifier.weight(1f, fill = false),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
             color = Color.White,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
-        if (shieldCount > 0) {
-            Text(
-                "🛡×$shieldCount",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = Color(0xFFFFF3BF),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+        if (showShield) {
+            Box {
+                Text(
+                    "🛡×$shieldCount",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = Color(0xFFFFF3BF),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (shieldSavedTick > 0) {
+                    key(shieldSavedTick) {
+                        val rise = remember { Animatable(0f) }
+                        LaunchedEffect(Unit) { rise.animateTo(1f, tween(650)) }
+                        Text(
+                            "−1",
+                            modifier = Modifier.matchParentSize()
+                                .wrapContentSize(Alignment.TopEnd, unbounded = true)
+                                .graphicsLayer {
+                                    translationY = -(5f + 4f * rise.value).dp.toPx()
+                                }
+                                .offset(x = 6.dp)
+                                .background(Color(0xFF8C351D), CircleShape)
+                                .padding(horizontal = 3.dp)
+                                .semantics { stateDescription = "保护卡生效，消耗一张" },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold
+                            ),
+                            color = Color(0xFFFFF3BF),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
         }
-    }
-}
-
-@Composable
-private fun StreakShieldSavedPill(modifier: Modifier, compact: Boolean) {
-    Row(
-        modifier
-            .semantics { stateDescription = "保护卡生效，消耗一张" }
-            .clip(CircleShape)
-            .background(Color(0xFFFFE066).copy(alpha = 0.22f))
-            .border(0.75.dp, Color(0xFFF08C00).copy(alpha = 0.6f), CircleShape)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            if (compact) "🛡 -1" else "🛡 保护卡生效 -1",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = Color(0xFFD9480F),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 
