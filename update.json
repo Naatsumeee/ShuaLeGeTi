@@ -1,20 +1,20 @@
 ﻿{
     "schema":  1,
-    "versionName":  "1.9.0",
-    "versionCode":  1207,
-    "publishedAt":  1798054467,
+    "versionName":  "1.9.1",
+    "versionCode":  1220,
+    "publishedAt":  1798203233,
     "notes":  [
-                  "番茄钟新增刷题页常驻条、增强模式应用白名单（支持系统桌面与桌面跳板拉回）、权限就绪自动隐藏及专注完成大号休息倒计时卡片",
-                  "新增 5 套纯本地合成音效风格，支持做题与番茄钟自由混搭、音量调节及设置页折叠配置试听",
-                  "新增按题库/模式配置的「选项乱序设置」（纯展示映射不改库）与测试模式「按顺序测试」开关",
-                  "升级连对奖励为 3 题小奖 / 每 5 题大奖 + 可叠加火花保护卡，进度火苗随 10/20/30 连对递进演化",
-                  "新增「笔记与知识库」专栏与笔记集中页、错题本掌握阈值（1–5 遍）、编辑页多选批量删除、.xlsx/.csv 导入与 AI 解析去重",
-                  "优化题库组为独立卡片菜单与拖拽排序，修复统计总览归档口径、主页时间戳误刷新及「重刷仍未掌握」误合入分章问题"
+                  "新增｜本机诊断日志，支持异常报告、10 分钟记录与导出。",
+                  "优化｜公式字号和变量字体，改善与中文混排的可读性。",
+                  "优化｜上次进度按钮左右排列，护盾提示更简洁。",
+                  "修复｜连对进度条可能引发的闪退，以及切题和解析展开时的画面跳动。",
+                  "修复｜LaTeX 横线、帽号、上下标错位及部分符号显示源码的问题。",
+                  "修复｜知识库空态错位，改善窄屏、平板横屏和大字号布局。"
               ],
     "downloads":  [
-                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.9.0/Shualegeti-arm64-v8a-1.9.0.apk",
-                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.9.0/Shualegeti-arm64-v8a-1.9.0.apk"
+                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.9.1/Shualegeti-arm64-v8a-1.9.1.apk",
+                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.9.1/Shualegeti-arm64-v8a-1.9.1.apk"
                   ],
-    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.9.0",
-    "sha256":  "132FB4F7DABCBDD641F9EC3BAA38C557F9C04D31C27E6B88454514A4D38B752E"
+    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.9.1",
+    "sha256":  "08FFB6BEF783FB278E017025BD48D1BED3F52BC2241E302ED77EE36396F82734"
 }
