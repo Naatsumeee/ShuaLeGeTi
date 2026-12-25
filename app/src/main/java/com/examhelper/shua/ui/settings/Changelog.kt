@@ -20,9 +20,24 @@ data class NoteItem(val kind: Kind, val text: String) {
 
 val RELEASE_NOTES: List<ReleaseNote> = listOf(
     ReleaseNote(
+        version = "1.9.1",
+        date = "2026-12-25",
+        current = true,
+        items = listOf(
+            NoteItem(NoteItem.Kind.NEW, "新增诊断日志。在「设置 → 关于 → 诊断日志」可查看异常报告，手动开启 10 分钟详细记录，并导出或清除本机日志。"),
+            NoteItem(NoteItem.Kind.IMPROVE, "公式更清晰。行内公式放大 1sp，独立公式放大 2sp。x 等变量使用数学斜体，与中文混排时更易辨认。"),
+            NoteItem(NoteItem.Kind.IMPROVE, "继续刷题更顺手。「上次进度」的「忽略」和「继续」改为左右排列。护盾消耗时在计数旁短暂浮出「−1」，所选范围摘要保留在进度条右侧。"),
+            NoteItem(NoteItem.Kind.FIX, "修复窄屏或大字号下，连对提示挤压进度条可能引发的闪退。减少连续刷题时作答状态缓存的内存占用。"),
+            NoteItem(NoteItem.Kind.FIX, "修复切题时旧题滚动位置跳变、回看时解析状态短暂不一致的问题。减少解析展开和番茄钟刷新引起的画面跳动。"),
+            NoteItem(NoteItem.Kind.FIX, "修复行内小字号公式的横线、帽号和上下标错位。同一底数的上标和下标在右侧对齐，即使输入顺序不同，排版也一致。"),
+            NoteItem(NoteItem.Kind.FIX, "修复 \\geqslant、\\leqslant 等符号显示为命令名的问题。改善 Markdown 中的公式识别，无法完整解析时保留原文。"),
+            NoteItem(NoteItem.Kind.FIX, "修复知识库空态的文字和按钮错位，改善窄屏、平板横屏及大字号下的顶栏和按钮布局。")
+        )
+    ),
+    ReleaseNote(
         version = "1.9.0",
         date = "2026-12-24",
-        current = true,
+        current = false,
         items = listOf(
             NoteItem(NoteItem.Kind.NEW, "刷题页常驻轻量番茄钟条（待机态可一键直达启动），番茄钟全部权限就绪后自动隐藏引导条目；增强模式新增应用白名单（支持检索系统桌面与全部系统应用，先回桌面再打开非白名单应用同样实时拉回）；专注结束后直接进入大号休息倒计时卡片（支持后台继续休息或跳过）"),
             NoteItem(NoteItem.Kind.NEW, "内置 5 套纯本地合成音效风格（节奏合成器、短促清铃、空灵风铃、柔和钢琴、轻快电子），做题答对/答错与番茄钟开启/专注结束/休息结束提示音支持自由混搭、音量调节与点击试听，设置页默认折叠收纳"),
