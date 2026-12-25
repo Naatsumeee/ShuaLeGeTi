@@ -1,21 +1,59 @@
 package com.examhelper.shua
 
+import com.examhelper.shua.data.db.Question
+import com.examhelper.shua.data.db.QuestionType
 import com.examhelper.shua.data.db.StudyMode
+import com.examhelper.shua.data.repo.RoundAnswer
 import com.examhelper.shua.ui.study.CustomCountResult
 import com.examhelper.shua.ui.study.canMoveForward
 import com.examhelper.shua.ui.study.clampDragOffset
 import com.examhelper.shua.ui.study.computeFlipTarget
 import com.examhelper.shua.ui.study.presetRandomCounts
+import com.examhelper.shua.ui.study.restoreStudyCard
 import com.examhelper.shua.ui.study.shouldShowAnswerCard
 import com.examhelper.shua.ui.study.shouldUnfreezeCard
 import com.examhelper.shua.ui.study.stepQueueIndex
+import com.examhelper.shua.ui.study.studyFlameCenter
 import com.examhelper.shua.ui.study.validateRandomCountInput
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class StudyNavigationTest {
+
+    @Test
+    fun flameCentersOnTrackNarrowerThanItsInsets() {
+        assertEquals(0f, studyFlameCenter(0f, 0.5f, 7f))
+        assertEquals(5f, studyFlameCenter(10f, 0f, 7f))
+        assertEquals(5f, studyFlameCenter(10f, 1f, 7f))
+        assertEquals(6.5f, studyFlameCenter(13f, 1f, 7f))
+        assertEquals(7f, studyFlameCenter(14f, 1f, 7f))
+        assertEquals(8f, studyFlameCenter(15f, 1f, 7f))
+        assertEquals(7f, studyFlameCenter(80f, 0f, 7f))
+        assertEquals(73f, studyFlameCenter(80f, 1f, 7f))
+    }
+
+    @Test
+    fun restoredNeighborKeepsItsAnswerAndShuffleWithoutQueueState() {
+        val question = Question(
+            id = 7, bankId = 1, orderInBank = 1, type = QuestionType.MULTIPLE, stem = "选择答案"
+        )
+        val state = restoreStudyCard(
+            StudyMode.RANDOM, question, RoundAnswer("AC", null, 10L, 1L),
+            shuffleEnabled = true, shuffleSeed = 42L
+        )
+
+        assertEquals(setOf("A", "C"), state.selected)
+        assertNull(state.correct)
+        assertTrue(shouldShowAnswerCard(false, state.answered, state.revealed, state.mode))
+        assertTrue(state.optionShuffleEnabled)
+        assertEquals(42L, state.optionShuffleSeed)
+        assertNull(state.session)
+        assertTrue(state.answeredQuestionIds.isEmpty())
+        assertTrue(state.queueQuestionIds.isEmpty())
+    }
 
     @Test
     fun answeredLastSequentialQuestionCanFinish() {
@@ -87,6 +125,18 @@ class StudyNavigationTest {
                 interactive = false,
                 answered = false,
                 revealed = true
+            )
+        )
+    }
+
+    @Test
+    fun outgoingCardRetainsManuallyRevealedAnswerDuringSlide() {
+        assertTrue(
+            shouldShowAnswerCard(
+                interactive = false,
+                answered = false,
+                revealed = true,
+                outgoing = true
             )
         )
     }

@@ -77,6 +77,12 @@ object WrongBookPdfRenderer {
         '\u221E'.code to "inf", // ∞
         '\u2248'.code to "≈", // ≈
         '\u2260'.code to "!=", // ≠
+        '⩽'.code to "≤",
+        '⩾'.code to "≥",
+        '≦'.code to "≤",
+        '≧'.code to "≥",
+        'ϵ'.code to "ε",
+        'ϕ'.code to "φ",
         '\u2211'.code to "Σ", // ∑
         '\u220F'.code to "Π", // ∏
         '\u222B'.code to "∫", // ∫

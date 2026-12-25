@@ -177,6 +177,11 @@ fun LiquidDock(
     Box(outerModifier) {
         BoxWithConstraints(containerModifier) {
             val cellW = maxWidth / tabs.size
+            // 为选中时的放大留出空间，五栏与大字组合下也能显示完整标签。
+            val longestLabel = tabs.maxOf { it.label.length }.coerceAtLeast(1)
+            val labelSize = with(density) {
+                (cellW * 0.86f / longestLabel).toSp().value.coerceAtMost(10f).sp
+            }
             val cellPx = with(density) { cellW.toPx() }
             val pillW = cellW - 8.dp
             val scope = rememberCoroutineScope()
@@ -392,7 +397,8 @@ fun LiquidDock(
                         Text(
                             tab.label,
                             style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
+                                fontSize = labelSize,
+                                lineHeight = labelSize * 1.3f,
                                 fontWeight = if (highlighted) FontWeight.Bold else FontWeight.Medium
                             ),
                             color = if (highlighted) extra.terracottaDeep

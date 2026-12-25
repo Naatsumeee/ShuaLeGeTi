@@ -130,4 +130,11 @@ class MarkdownTest {
         val blocks = Markdown.debugParaBlocks("\\[ a^2+b^2 \\]")
         assertEquals(listOf("a^2+b^2" to true), blocks)
     }
+
+    @Test
+    fun multilineFormulaCanContainBlankLinesAndMarkdownListMarkers() {
+        val body = "x^2\n\n- y^2"
+        val blocks = Markdown.debugParaBlocks("解析\n\\[\n$body\n\\]\n结论")
+        assertEquals(listOf("解析" to false, body to true, "结论" to false), blocks)
+    }
 }

@@ -68,7 +68,7 @@ object Markdown {
     private sealed interface MdBlock {
         data class Heading(val level: Int, val text: String) : MdBlock
         /** 普通段落；[displayMath] 表示整段就是一个 `$$..$$` 公式 */
-        data class Para(val text: String, val displayMath: Boolean = false) : MdBlock
+        data class Para(val text: String, val displayMath: Boolean = false, val original: String = text) : MdBlock
         data class Bullet(
             val indent: Int,
             val ordered: Boolean,
@@ -184,26 +184,35 @@ object Markdown {
         var t = line.trim()
         if (t.startsWith("|")) t = t.substring(1)
         if (t.endsWith("|")) t = t.dropLast(1)
-        return t.split('|').map { it.trim() }
-    }
-
-    /**
-     * 统一公式定界符。
-     *
-     * 模型输出的 LaTeX 定界符非常随意：除了标准 `$..$` / `$$..$$`，还常见
-     * `\(..\)` 与 `\[..\]`（LaTeX 原生写法）。这些写法若不归一，`\[` 会被当成
-     * 普通字符，公式体就原样打在屏幕上——用户反馈的「`$$` 之间的内容被直接输出」
-     * 里有相当一部分其实是这种定界符混淆。
-     */
-    private fun normalizeMath(s: String): String {
-        if ('\\' !in s) return s
-        return s
-            .replace("\\[", "$$").replace("\\]", "$$")
-            .replace("\\(", "$").replace("\\)", "$")
+        val cells = mutableListOf<String>()
+        var start = 0
+        var index = 0
+        while (index < t.length) {
+            val math = Latex.mathAt(t, index)
+            if (math != null) {
+                index = math.end
+                continue
+            }
+            when (t[index]) {
+                '\\' -> if (index + 1 < t.length) index++
+                '|' -> {
+                    cells += t.substring(start, index).trim()
+                    start = index + 1
+                }
+            }
+            index++
+        }
+        cells += t.substring(start).trim()
+        return cells
     }
 
     private fun parse(source: String): List<MdBlock> {
-        val lines = normalizeMath(source).replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        val normalized = source.replace("\r\n", "\n").replace('\r', '\n')
+        val lines = normalized.split('\n')
+        val lineStarts = IntArray(lines.size)
+        for (index in 1 until lines.size) {
+            lineStarts[index] = lineStarts[index - 1] + lines[index - 1].length + 1
+        }
         val out = mutableListOf<MdBlock>()
         var i = 0
         val para = StringBuilder()
@@ -217,26 +226,15 @@ object Markdown {
          * 公式源码（含 `\frac` 之类）就直接露在屏幕上——这正是用户反馈的 bug。
          */
         fun emitPara(text: String) {
-            var rest = text
-            while (rest.isNotEmpty()) {
-                val open = rest.indexOf("$$")
-                if (open < 0) {
-                    val t = rest.trim()
-                    if (t.isNotEmpty()) out += MdBlock.Para(t, false)
-                    return
+            for (piece in Latex.splitTextAndMath(text, promoteComplex = false)) {
+                when (piece) {
+                    is Latex.TextPiece.Inline -> if (piece.text.isNotBlank()) {
+                        out += MdBlock.Para(piece.text.trim())
+                    }
+                    is Latex.TextPiece.Display -> if (piece.math.isNotBlank()) {
+                        out += MdBlock.Para(piece.math.trim(), displayMath = true, original = piece.original)
+                    }
                 }
-                val before = rest.substring(0, open).trim()
-                if (before.isNotEmpty()) out += MdBlock.Para(before, false)
-                val close = rest.indexOf("$$", open + 2)
-                if (close < 0) {
-                    // 未闭合：原样保留，交给行内解析器（避免吞掉后半段）
-                    val t = rest.trim()
-                    if (t.isNotEmpty()) out += MdBlock.Para(t, false)
-                    return
-                }
-                val math = rest.substring(open + 2, close).trim()
-                if (math.isNotEmpty()) out += MdBlock.Para(math, true)
-                rest = rest.substring(close + 2).trimStart()
             }
         }
 
@@ -265,6 +263,26 @@ object Markdown {
                 i++ // 跳过结束围栏
                 out += MdBlock.Code(lang, body.toString().trimEnd())
                 continue
+            }
+
+            val trimmed = line.trimStart()
+            if (trimmed.startsWith("$$") || trimmed.startsWith("\\[")) {
+                val start = lineStarts[i] + line.length - trimmed.length
+                val formula = Latex.mathAt(normalized, start)
+                if (formula != null && formula.source.isNotBlank()) {
+                    val endLine = lineStarts.binarySearch(formula.end - 1).let {
+                        if (it >= 0) it else -it - 2
+                    }
+                    if (normalized.substring(formula.end, lineStarts[endLine] + lines[endLine].length).isBlank()) {
+                        flushPara()
+                        out += MdBlock.Para(
+                            formula.source.trim(), displayMath = true,
+                            original = normalized.substring(start, formula.end)
+                        )
+                        i = endLine + 1
+                        continue
+                    }
+                }
             }
 
             if (line.isBlank()) {
@@ -398,6 +416,27 @@ object Markdown {
         while (i < s.length) {
             val c = s[i]
 
+            if (Latex.mathOpeningAt(s, i)) {
+                val match = Latex.mathAt(s, i)
+                if (match == null) {
+                    flush()
+                    append(s.substring(i))
+                    break
+                }
+                flush()
+                if (i > 0 && ChineseTypography.isNoLineEnd(s[i - 1])) append(ChineseTypography.WJ)
+                append(Latex.annotate(
+                    match.source,
+                    baseSp + if (match.display) 2f else 1f,
+                    original = s.substring(i, match.end)
+                ))
+                if (match.end < s.length && ChineseTypography.isNoLineStart(s[match.end])) {
+                    append(ChineseTypography.WJ)
+                }
+                i = match.end
+                continue
+            }
+
             // 反斜杠转义
             if (c == '\\' && i + 1 < s.length) {
                 buf.append(s[i + 1])
@@ -405,27 +444,6 @@ object Markdown {
                 continue
             }
 
-            // LaTeX 公式
-            if (c == '$') {
-                val display = i + 1 < s.length && s[i + 1] == '$'
-                val open = if (display) i + 2 else i + 1
-                val closeTok = if (display) "$$" else "$"
-                val close = s.indexOf(closeTok, open)
-                if (close > open) {
-                    val hadBuf = buf.isNotEmpty()
-                    flush()
-                    if (!hadBuf && i > 0 && ChineseTypography.isNoLineEnd(s[i - 1])) {
-                        append(ChineseTypography.WJ)
-                    }
-                    append(Latex.annotate(s.substring(open, close), baseSp * (if (display) 1.06f else 1f)))
-                    val nextIdx = close + closeTok.length
-                    if (nextIdx < s.length && ChineseTypography.isNoLineStart(s[nextIdx])) {
-                        append(ChineseTypography.WJ)
-                    }
-                    i = nextIdx
-                    continue
-                }
-            }
 
             // 行内代码
             if (c == '`') {
@@ -547,7 +565,7 @@ object Markdown {
                             3 -> baseSp * 1.12f
                             else -> baseSp * 1.04f
                         }
-                        Text(
+                        Latex.MathText(
                             text = inlineString(block.text, size, codeBg, codeFg),
                             style = style.copy(
                                 fontFamily = FontFamily.Serif,
@@ -565,12 +583,13 @@ object Markdown {
                             // （LatexText 只认带定界符的输入，传裸公式会被当普通文字打出来）
                             Latex.LatexView(
                                 source = block.text,
+                                original = block.original,
                                 modifier = Modifier.fillMaxWidth(),
                                 style = style,
                                 color = color
                             )
                         } else {
-                            Text(
+                            Latex.MathText(
                                 text = inlineString(block.text, baseSp, codeBg, codeFg),
                                 style = resolvedStyle,
                                 color = color
@@ -609,7 +628,7 @@ object Markdown {
                             if (block.ordered) {
                                 Spacer(Modifier.width((block.indent * 10).dp))
                             }
-                            Text(
+                            Latex.MathText(
                                 text = inlineString(block.text, baseSp, codeBg, codeFg),
                                 style = resolvedStyle,
                                 color = color,
@@ -629,7 +648,7 @@ object Markdown {
                                     .background(extra.terracotta.copy(alpha = 0.45f))
                             )
                             Spacer(Modifier.width(10.dp))
-                            Text(
+                            Latex.MathText(
                                 text = inlineString(block.text, baseSp, codeBg, codeFg),
                                 style = resolvedStyle.copy(fontStyle = FontStyle.Italic),
                                 color = extra.inkSoft,
@@ -768,11 +787,13 @@ object Markdown {
         Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)) {
             cells.forEachIndexed { idx, cell ->
                 if (idx > 0) Spacer(Modifier.width(10.dp))
-                Text(
-                    text = inlineString(cell, baseSp, codeBg, codeFg),
-                    style = style.copy(fontSize = (baseSp * 0.94f).sp),
+                Latex.MathText(
+                    text = inlineString(cell, baseSp * 0.94f, codeBg, codeFg),
+                    style = style.copy(
+                        fontSize = (baseSp * 0.94f).sp,
+                        fontWeight = if (header) FontWeight.SemiBold else style.fontWeight
+                    ),
                     color = if (header) shuaColors.terracottaDeep else color,
-                    fontWeight = if (header) FontWeight.SemiBold else null,
                     modifier = Modifier.weight(1f)
                 )
             }

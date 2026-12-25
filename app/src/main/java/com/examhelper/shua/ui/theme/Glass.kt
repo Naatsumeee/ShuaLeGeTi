@@ -39,6 +39,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -304,9 +305,14 @@ fun ParchmentBackdrop(modifier: Modifier = Modifier, content: @Composable BoxSco
     }
 }
 
-/** 是否窄屏（<380dp），用于按钮组弹性折行 */
+/** 以应用缩放后的 dp 判断窄屏。 */
 @Composable
-fun isCompactWidth(): Boolean = LocalConfiguration.current.screenWidthDp < 380
+fun isCompactWidth(): Boolean {
+    val configuration = LocalConfiguration.current
+    val systemDensity = configuration.densityDpi / 160f
+    val appWidth = configuration.screenWidthDp * systemDensity / LocalDensity.current.density
+    return appWidth < 380f
+}
 
 /** 等距数据文本（分数、时长、token 数） */
 @Composable

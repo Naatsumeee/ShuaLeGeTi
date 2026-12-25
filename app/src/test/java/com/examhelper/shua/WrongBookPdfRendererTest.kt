@@ -227,7 +227,7 @@ class WrongBookPdfRendererTest {
                     chapter = "高等数学",
                     type = "SINGLE",
                     stem = "已知函数 \$f(x) = x^{2} + \\alpha_{1} x\$，求根公式：$\$x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}$\$",
-                    options = listOf("A. \$\\alpha \\le \\beta\$", "B. \\(x_1 + x_2 = -\\frac{b}{a}\\)"),
+                    options = listOf("A. \$\\alpha \\leqslant \\beta \\geqslant 0\$", "B. \\(x_1 + x_2 = -\\frac{b}{a}\\)"),
                     answer = "A",
                     analysis = "由求根公式与求和性质：\n\$\$\n\\sum_{i=1}^{n} x_i^2 = S_n\n\$\$",
                     deepSolved = true
@@ -253,6 +253,7 @@ class WrongBookPdfRendererTest {
             assertTrue("rendered text should contain α: $text", text.contains("α"))
             assertTrue("rendered text should contain ±: $text", text.contains("±"))
             assertTrue("rendered text should contain ≤: $text", text.contains("≤"))
+            assertTrue("rendered text should contain ≥: $text", text.contains("≥"))
             val ops = doc.getPage(0).contents.readBytes().toString(Charsets.ISO_8859_1)
             assertTrue("expected fraction/radical vector strokes", ops.contains(" l\n") && ops.contains("S\n"))
         }

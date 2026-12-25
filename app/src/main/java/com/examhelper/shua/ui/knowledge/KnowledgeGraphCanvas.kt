@@ -1277,7 +1277,7 @@ private fun GraphSettingsPanel(
             TextButton(
                 onClick = onResetDefault,
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                modifier = Modifier.height(28.dp)
+                modifier = Modifier.heightIn(min = 28.dp)
             ) {
                 Text("重置默认", style = MaterialTheme.typography.labelSmall, color = extra.terracotta)
             }
@@ -1341,7 +1341,7 @@ private fun GraphSettingsPanel(
             )
             OutlinedButton(
                 onClick = onPlayAnimation,
-                modifier = Modifier.fillMaxWidth().height(36.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(min = 36.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                 shape = RoundedCornerShape(10.dp)
             ) {

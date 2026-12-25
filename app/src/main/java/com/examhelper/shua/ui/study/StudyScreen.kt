@@ -30,6 +30,7 @@ import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
@@ -44,6 +45,8 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -86,7 +89,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -109,6 +111,9 @@ import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -257,215 +262,12 @@ fun StudyScreen(
                     val livePrev = if (frozen) snapPrev else session?.prevQuestion
                     val liveNext = if (frozen) snapNext else session?.nextQuestion
 
-                    // 每道题的作答快照。
-                    //
-                    // 为什么需要它：翻页动画中途会把「当前卡片」换成相邻题，
-                    // 如果那时用的是统一清空过的「未作答态」，那么滑回一道已经做过的题时
-                    // 解析会先消失、等 reload() 回来再突然出现 —— 用户看到的
-                    // 「上一题已经显示的解答在动画中会丢失」就是这个。
-                    // 这里按题目 id 记住作答结果，动画期间按 id 还原。
-                    val answerMemo = remember { mutableStateMapOf<Long, StudyUiState>() }
-                    val liveQ = session?.question
-                    LaunchedEffect(
-                        liveQ?.id, state.answered, state.revealed, state.selected,
-                        state.textInput, state.correct, state.deepSolved, state.deepStream
-                    ) {
-                        if (liveQ != null && (state.answered || state.revealed)) {
-                            answerMemo[liveQ.id] = state
-                        }
-                    }
-
-                    // 为某道题构造渲染用的状态：有快照就按快照还原，没有才是干净态
-                    fun stateFor(target: Question?): StudyUiState {
-                        val memo = target?.let { answerMemo[it.id] }
-                        return if (memo != null) state.copy(
-                            answered = memo.answered,
-                            correct = memo.correct,
-                            selected = memo.selected,
-                            textInput = memo.textInput,
-                            revealed = memo.revealed,
-                            deepSolved = memo.deepSolved,
-                            deepStream = memo.deepStream,
-                            deepError = memo.deepError,
-                            deepSolving = false,
-                            chat = memo.chat,
-                            asking = false,
-                            askError = null
-                        ) else state.copy(
-                            answered = false,
-                            correct = null,
-                            selected = emptySet(),
-                            textInput = "",
-                            revealed = state.mode == StudyMode.RECITE,
-                            deepSolved = target?.deepSolved ?: false,
-                            deepSolving = false,
-                            deepError = null,
-                            deepStream = "",
-                            chat = emptyList(),
-                            asking = false,
-                            askError = null
-                        )
-                    }
-                    val bodyState = if (frozen) stateFor(q) else state
+                    // 邻卡直接读取本轮作答记录，刚恢复轮次时也能显示自己的答案和解析。
+                    val bodyState = if (frozen) studyCardState(q, state, vm) else state
 
                     // ---- 细进度条 + 题号 ----
-                    val pomodoroCtrl = remember { com.examhelper.shua.ShuaApp.instance.container.pomodoroController }
-                    val pomodoroState by pomodoroCtrl.state.collectAsState()
-                    DisposableEffect(pomodoroCtrl) {
-                        pomodoroCtrl.setStudyDocked(true)
-                        onDispose { pomodoroCtrl.setStudyDocked(false) }
-                    }
-                    Row(
-                        Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            "${session?.indexInQueue ?: 0} / ${session?.total ?: 0}",
-                            style = monoStyle(12.sp, FontWeight.Medium),
-                            color = extra.terracotta
-                        )
-                        Spacer(Modifier.width(10.dp))
-                        var showShieldSaved by remember { mutableStateOf(false) }
-                        LaunchedEffect(state.streakShieldSavedTick) {
-                            if (state.streakShieldSavedTick > 0) {
-                                showShieldSaved = true
-                                kotlinx.coroutines.delay(2200)
-                                showShieldSaved = false
-                            }
-                        }
-                        val activeStreak = if (state.streakRewardEnabled) state.correctStreak else 0
-                        ProgressThin(
-                            progress = {
-                                val total = session?.total ?: 0
-                                if (total == 0) 0f else (session?.doneCount ?: 0).toFloat() / total
-                            },
-                            modifier = Modifier.weight(1f),
-                            streak = activeStreak
-                        )
-                        if (state.streakRewardEnabled && state.correctStreak >= 3) {
-                            Spacer(Modifier.width(8.dp))
-                            StreakHotPill(
-                                streak = state.correctStreak,
-                                shieldCount = state.streakShieldCount,
-                                shieldSavedActive = showShieldSaved
-                            )
-                        } else if (state.streakRewardEnabled && showShieldSaved) {
-                            Spacer(Modifier.width(8.dp))
-                            StreakShieldSavedPill()
-                        }
-                        state.filterSummary?.let {
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                it,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    // ---- 番茄钟常驻小条（22dp，待机态和谐柔和可一键开启，运行态展示倒计时进度）----
-                    val pomoActive = pomodoroState.phase.isActive
-                    val remProgress = com.examhelper.shua.data.pomodoro.PomodoroEngine
-                        .progressRemaining(pomodoroState.remainingMs, pomodoroState.totalDurationMs)
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 2.dp)
-                            .height(22.dp)
-                            .onGloballyPositioned { coords ->
-                                val pos = coords.positionInWindow()
-                                pomodoroCtrl.updateStudyDockAnchor(
-                                    com.examhelper.shua.data.pomodoro.PomodoroDockAnchor(
-                                        leftPx = pos.x,
-                                        topPx = pos.y,
-                                        widthPx = coords.size.width.toFloat(),
-                                        heightPx = coords.size.height.toFloat()
-                                    )
-                                )
-                            }
-                            .clip(CircleShape)
-                            .background(
-                                if (pomoActive) extra.terracottaSoft.copy(alpha = 0.52f)
-                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                            )
-                            .border(
-                                width = 0.75.dp,
-                                color = if (pomoActive) extra.terracotta.copy(alpha = 0.28f)
-                                else extra.creamLineStrong.copy(alpha = 0.55f),
-                                shape = CircleShape
-                            )
-                            .clickable {
-                                com.examhelper.shua.ui.sound.Haptics.tap()
-                                pomodoroCtrl.openPanel()
-                            }
-                            .padding(horizontal = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            Icons.Filled.Timer,
-                            contentDescription = null,
-                            tint = if (pomoActive) extra.terracottaDeep else extra.inkFaint,
-                            modifier = Modifier.size(12.dp)
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        if (pomoActive) {
-                            Text(
-                                when {
-                                    pomodoroState.phase.isPaused -> "暂停"
-                                    pomodoroState.phase.isBreak -> "休息"
-                                    else -> "专注"
-                                },
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = extra.terracottaDeep,
-                                maxLines = 1
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Box(
-                                Modifier
-                                    .weight(1f)
-                                    .height(3.5.dp)
-                                    .clip(CircleShape)
-                                    .background(extra.terracotta.copy(alpha = 0.18f))
-                            ) {
-                                Box(
-                                    Modifier
-                                        .fillMaxWidth(remProgress)
-                                        .height(3.5.dp)
-                                        .clip(CircleShape)
-                                        .background(extra.terracotta)
-                                )
-                            }
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                com.examhelper.shua.data.pomodoro.PomodoroEngine
-                                    .formatCountdown(pomodoroState.remainingMs),
-                                style = monoStyle(11.sp, FontWeight.SemiBold),
-                                color = extra.terracottaDeep,
-                                maxLines = 1
-                            )
-                        } else {
-                            Text(
-                                "番茄专注 · ${pomodoroState.focusMinutes}m",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                "点此开启 ›",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Medium
-                                ),
-                                color = extra.terracotta,
-                                maxLines = 1
-                            )
-                        }
-                    }
+                    StudyProgressHeader(state)
+                    StudyPomodoroStrip()
 
                     // ---- 题干 + 选项：左右连续卡片（跟手 + 遮罩）----
                     // 三张卡片常驻成一条「卡片带」：上一题 / 当前 / 下一题。
@@ -677,83 +479,43 @@ fun StudyScreen(
                                 }
                             )
                     ) {
-                        if (btnAnimActive && outgoingQ != null) {
-                            val oq = outgoingQ!!
-                            key("outgoing", oq.id) {
-                                PeekSlot(offsetX = { -transitionDir * w * (1f - btnProgress.value) }) {
-                                    PeekPage(oq, state.mode, vm, compact, outgoingState ?: stateFor(oq))
+                        val outgoing = outgoingQ.takeIf { btnAnimActive && it?.id != q?.id }
+                        // 按题目复用卡槽，切换位置时保留滚动和解析展开状态。
+                        val cards = listOfNotNull(outgoing, livePrev, liveNext, q).distinctBy { it.id }
+                        for (card in cards) {
+                            key(session?.roundId, card.id) {
+                                val current = card.id == q?.id
+                                val leaving = card.id == outgoing?.id
+                                val cardState = when {
+                                    current -> bodyState
+                                    leaving -> outgoingState ?: studyCardState(card, state, vm)
+                                    else -> studyCardState(card, state, vm)
                                 }
-                            }
-                        } else {
-                            if (canPrev && livePrev != null) {
-                                key("prev", livePrev.id) {
-                                    PeekSlot(offsetX = { drag - w }) {
-                                        PeekPage(livePrev, state.mode, vm, compact, stateFor(livePrev))
-                                    }
-                                }
-                            }
-                            if (liveNext != null) {
-                                key("next", liveNext.id) {
-                                    PeekSlot(offsetX = { drag + w }) {
-                                        PeekPage(liveNext, state.mode, vm, compact, stateFor(liveNext))
-                                    }
-                                }
-                            }
-                        }
-                        // 当前题：不透明底色 + 随位移柔和升起的阴影，拖动时压在邻卡之上形成遮罩。
-                        // 所有随 drag/btnProgress 变化的平移/阴影/边框都在绘制期读取，避免逐帧重组与 RenderNode 重建闪屏。
-                        val cardRadius = if (extra.style == UiStyle.WARM_PAPER) 16.dp else extra.cardRadius
-                        val cardShape = remember(cardRadius) { RoundedCornerShape(cardRadius) }
-                        val shadowTint = extra.shadowSpot
-                        val currentScroll = remember(q?.id) { ScrollState(0) }
-                        Column(
-                            Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    val animShift = if (btnAnimActive) transitionDir * w * btnProgress.value else 0f
-                                    val totalShift = drag + animShift
-                                    translationX = totalShift
-                                    val prog = (kotlin.math.abs(totalShift) / w).coerceIn(0f, 1f)
-                                    // 极轻的一层阴影：只够让卡片"离开纸面"，不抢内容；极简水墨/包豪斯零阴影
-                                    shadowElevation = if (extra.flatSurface) 0f else 2.5f * prog * density
-                                    shape = cardShape
-                                    clip = false
-                                    ambientShadowColor = shadowTint
-                                    spotShadowColor = shadowTint
-                                }
-                                .background(MaterialTheme.colorScheme.background)
-                                .drawWithContent {
-                                    drawContent()
-                                    if (extra.flatSurface && kotlin.math.abs(drag) > 1f) {
-                                        val r = cardRadius.toPx()
-                                        drawRoundRect(
-                                            color = extra.creamLineStrong,
-                                            cornerRadius = CornerRadius(r, r),
-                                            style = Stroke(width = extra.borderWidth.toPx())
-                                        )
-                                    }
-                                }
-                                .verticalScroll(currentScroll)
-                                .padding(horizontal = 14.dp)
-                                .padding(top = 2.dp, bottom = 6.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            if (q == null) {
-                                Text("题目加载中…")
-                            } else {
-                                key(q.id) {
-                                    QuestionBody(
-                                        q = q,
-                                        state = bodyState,
-                                        vm = vm,
-                                        compact = compact,
-                                        onEditQuestion = { editingQuestion = it },
-                                        onEditNote = { qid, note -> editingNoteTarget = qid to note },
-                                        onDeleteNote = { qid, noteId -> vm.deleteNote(qid, noteId) }
-                                    )
-                                }
+                                StudyCardSlot(
+                                    q = card,
+                                    state = cardState,
+                                    vm = vm,
+                                    compact = compact,
+                                    current = current,
+                                    outgoing = leaving,
+                                    width = w,
+                                    offsetX = {
+                                        when {
+                                            current -> drag + if (btnAnimActive && outgoingQ?.id != card.id) {
+                                                transitionDir * w * btnProgress.value
+                                            } else 0f
+                                            leaving -> -transitionDir * w * (1f - btnProgress.value)
+                                            card.id == livePrev?.id -> drag - w
+                                            else -> drag + w
+                                        }
+                                    },
+                                    onEditQuestion = { editingQuestion = it },
+                                    onEditNote = { qid, note -> editingNoteTarget = qid to note },
+                                    onDeleteNote = { qid, noteId -> vm.deleteNote(qid, noteId) }
+                                )
                             }
                         }
+                        if (q == null) Text("题目加载中…")
                     }
 
                     // ---- 底部答题控制（固定）----
@@ -934,70 +696,272 @@ internal fun shouldUnfreezeCard(
     liveQuestionId: Long?
 ): Boolean = frozen && snapCurId != null && liveQuestionId == snapCurId
 
-/**
- * 邻卡槽位：整屏宽，在绘制阶段按 [offsetX] 横向偏移（与当前卡同相位，避免逐帧重组和闪屏）。
- */
 @Composable
-private fun PeekSlot(offsetX: () -> Float, content: @Composable () -> Unit) {
-    Box(
-        Modifier
-            .fillMaxSize()
-            .graphicsLayer { translationX = offsetX() }
-    ) { content() }
+private fun studyCardState(question: Question?, state: StudyUiState, vm: StudyViewModel): StudyUiState {
+    if (question == null || question.id == state.session?.question?.id) return state
+    return remember(
+        question, state.session?.roundId, question.id in state.answeredQuestionIds, state.mode,
+        state.optionShuffleEnabled, state.optionShuffleSeed
+    ) {
+        vm.neighborCardState(question, state)
+    }
 }
 
-/** 邻卡用的"未作答"干净态：只借 QuestionBody 的排版，任何作答痕迹都不带过去 */
-private fun peekState(mode: StudyMode, q: Question?): StudyUiState = StudyUiState(
-    loading = false,
-    mode = mode,
-    revealed = mode == StudyMode.RECITE,
-    deepSolved = q?.deepSolved ?: false
-)
-
-/**
- * 邻卡：与真卡同构 —— 直接用 [QuestionBody] 渲染（interactive = false 关掉交互）。
- * 早先这里是手写的"降级版"（自定内边距 9dp、题干最多 6 行、选项只有两行纯文本），
- * 翻页落地时换成真卡，行高与间距 "由小到大" 跳一下，正是用户反馈的闪动来源。
- */
 @Composable
-private fun PeekPage(
+private fun StudyCardSlot(
     q: Question,
-    mode: StudyMode,
+    state: StudyUiState,
     vm: StudyViewModel,
     compact: Boolean,
-    // 邻卡要还原成"这道题自己的作答态"（做过就有答案和解析），
-    // 而不是统一抹干净的未作答态，否则滑过去会看到解析凭空消失又出现
-    state: StudyUiState = peekState(mode, q)
+    current: Boolean,
+    outgoing: Boolean,
+    width: Float,
+    offsetX: () -> Float,
+    onEditQuestion: (Question) -> Unit,
+    onEditNote: (Long, QuestionNote) -> Unit,
+    onDeleteNote: (Long, String) -> Unit
 ) {
-    val clean = remember(q.id, state.answered, state.revealed, state.selected, state.textInput, state.deepSolved, state.deepStream, mode) {
-        state.copy(deepSolving = false, asking = false, askError = null)
-    }
-    // 修饰符顺序与真卡严格一致：先 verticalScroll 再 padding（内边距属于滚动内容），
-    // 这样两张卡的可用宽度、首行基线与行距完全相同，滑入落地时不会"缩一下再长开"。
-    val scroll = remember(q.id) { ScrollState(0) }
+    val extra = shuaColors
+    val cardRadius = if (extra.style == UiStyle.WARM_PAPER) 16.dp else extra.cardRadius
+    val cardShape = remember(cardRadius) { RoundedCornerShape(cardRadius) }
+    val scroll = remember { ScrollState(0) }
     Column(
         Modifier
             .fillMaxSize()
+            .graphicsLayer {
+                translationX = offsetX()
+                val progress = (kotlin.math.abs(translationX) / width).coerceIn(0f, 1f)
+                shadowElevation = if (current && !extra.flatSurface) 2.5f * progress * density else 0f
+                shape = cardShape
+                ambientShadowColor = extra.shadowSpot
+                spotShadowColor = extra.shadowSpot
+            }
             .background(MaterialTheme.colorScheme.background)
-            .verticalScroll(scroll)
+            .drawWithContent {
+                drawContent()
+                if (current && extra.flatSurface && kotlin.math.abs(offsetX()) > 1f) {
+                    val radius = cardRadius.toPx()
+                    drawRoundRect(
+                        color = extra.creamLineStrong,
+                        cornerRadius = CornerRadius(radius, radius),
+                        style = Stroke(width = extra.borderWidth.toPx())
+                    )
+                }
+            }
+            .verticalScroll(scroll, enabled = current)
             .padding(horizontal = 14.dp)
             .padding(top = 2.dp, bottom = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        QuestionBody(q = q, state = clean, vm = vm, compact = compact, interactive = false)
+        QuestionBody(
+            q = q, state = state, vm = vm, compact = compact, interactive = current,
+            outgoing = outgoing, onEditQuestion = onEditQuestion,
+            onEditNote = onEditNote, onDeleteNote = onDeleteNote
+        )
     }
 }
 
 @Composable
+private fun StudyPomodoroStrip() {
+    val extra = shuaColors
+    val pomodoroCtrl = remember { com.examhelper.shua.ShuaApp.instance.container.pomodoroController }
+    val pomodoroState by pomodoroCtrl.state.collectAsState()
+    DisposableEffect(pomodoroCtrl) {
+        pomodoroCtrl.setStudyDocked(true)
+        onDispose { pomodoroCtrl.setStudyDocked(false) }
+    }
+    val pomoActive = pomodoroState.phase.isActive
+    val remProgress = com.examhelper.shua.data.pomodoro.PomodoroEngine
+        .progressRemaining(pomodoroState.remainingMs, pomodoroState.totalDurationMs)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 2.dp)
+            .heightIn(min = 22.dp)
+            .onGloballyPositioned { coords ->
+                val pos = coords.positionInWindow()
+                pomodoroCtrl.updateStudyDockAnchor(
+                    com.examhelper.shua.data.pomodoro.PomodoroDockAnchor(
+                        leftPx = pos.x,
+                        topPx = pos.y,
+                        widthPx = coords.size.width.toFloat(),
+                        heightPx = coords.size.height.toFloat()
+                    )
+                )
+            }
+            .clip(CircleShape)
+            .background(
+                if (pomoActive) extra.terracottaSoft.copy(alpha = 0.52f)
+                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+            )
+            .border(
+                width = 0.75.dp,
+                color = if (pomoActive) extra.terracotta.copy(alpha = 0.28f)
+                else extra.creamLineStrong.copy(alpha = 0.55f),
+                shape = CircleShape
+            )
+            .clickable {
+                com.examhelper.shua.ui.sound.Haptics.tap()
+                pomodoroCtrl.openPanel()
+            }
+            .padding(horizontal = 9.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            Icons.Filled.Timer,
+            contentDescription = null,
+            tint = if (pomoActive) extra.terracottaDeep else extra.inkFaint,
+            modifier = Modifier.size(12.dp)
+        )
+        Spacer(Modifier.width(5.dp))
+        if (pomoActive) {
+            Text(
+                when {
+                    pomodoroState.phase.isPaused -> "暂停"
+                    pomodoroState.phase.isBreak -> "休息"
+                    else -> "专注"
+                },
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = extra.terracottaDeep,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier
+                    .weight(1f)
+                    .height(3.5.dp)
+                    .clip(CircleShape)
+                    .background(extra.terracotta.copy(alpha = 0.18f))
+            ) {
+                Box(
+                    Modifier
+                        .fillMaxWidth(remProgress)
+                        .height(3.5.dp)
+                        .clip(CircleShape)
+                        .background(extra.terracotta)
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                com.examhelper.shua.data.pomodoro.PomodoroEngine
+                    .formatCountdown(pomodoroState.remainingMs),
+                style = monoStyle(11.sp, FontWeight.SemiBold),
+                color = extra.terracottaDeep,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        } else {
+            Text(
+                "番茄专注 · ${pomodoroState.focusMinutes}m",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                "点此开启 ›",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 10.5.sp,
+                    fontWeight = FontWeight.Medium
+                ),
+                color = extra.terracotta,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+private const val SHIELD_SPEND_HINT_MS = 850
+
+@Composable
+private fun StudyProgressHeader(state: StudyUiState) {
+    val session = state.session
+    val total = session?.total ?: 0
+    val progress = if (total > 0) (session?.doneCount ?: 0).toFloat() / total else 0f
+    var showShieldSaved by remember { mutableStateOf(false) }
+    LaunchedEffect(state.streakShieldSavedTick) {
+        showShieldSaved = state.streakShieldSavedTick > 0
+        if (showShieldSaved) {
+            kotlinx.coroutines.delay(SHIELD_SPEND_HINT_MS.toLong())
+            showShieldSaved = false
+        }
+    }
+    val activeStreak = if (state.streakRewardEnabled) state.correctStreak else 0
+    val shieldSaved = state.streakRewardEnabled && showShieldSaved
+    val filterSummary = state.filterSummary?.takeIf { it.isNotBlank() }
+    val density = LocalDensity.current
+    val labelStyle = MaterialTheme.typography.labelSmall
+    // 预留同样的行高，连对徽标或保护卡提示的出现和消失不会挤动题干。
+    val rowHeight = maxOf(18.dp, with(density) { labelStyle.lineHeight.toDp() } + 4.dp)
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 4.dp)) {
+        // 先留出进度条和间距，再在同一行分配题号、连对提示和筛选摘要。
+        val labelBudget = (maxWidth - 24.dp - 32.dp).coerceAtLeast(0.dp)
+        val counterWidth = minOf(labelBudget * 0.55f, with(density) { 84.sp.toDp() })
+        val remainingWidth = labelBudget - counterWidth
+        val filterWidth = if (filterSummary != null) minOf(remainingWidth * 0.30f, 120.dp) else 0.dp
+        val pillWidth = remainingWidth - filterWidth
+        Row(
+            Modifier.fillMaxWidth().heightIn(min = rowHeight),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "${session?.indexInQueue ?: 0}/$total",
+                modifier = Modifier.widthIn(max = counterWidth),
+                style = monoStyle(12.sp, FontWeight.Medium),
+                color = shuaColors.terracotta,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            ProgressThin(progress = progress, modifier = Modifier.weight(1f), streak = activeStreak)
+            if (activeStreak >= 3) {
+                StreakHotPill(
+                    streak = activeStreak,
+                    shieldCount = state.streakShieldCount,
+                    shieldSavedTick = if (shieldSaved) state.streakShieldSavedTick else 0,
+                    modifier = Modifier.widthIn(max = pillWidth)
+                )
+            }
+            if (filterSummary != null) {
+                StudyFilterSummary(filterSummary, Modifier.widthIn(max = filterWidth))
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudyFilterSummary(summary: String, modifier: Modifier) {
+    Text(
+        summary,
+        modifier = modifier,
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+internal fun studyFlameCenter(widthPx: Float, progress: Float, preferredInsetPx: Float): Float {
+    val inset = preferredInsetPx.coerceAtMost(widthPx / 2f)
+    return (widthPx * progress).coerceIn(inset, widthPx - inset)
+}
+
+@Composable
 private fun ProgressThin(
-    progress: () -> Float,
+    progress: Float,
     modifier: Modifier = Modifier,
     streak: Int = 0
 ) {
     val extra = shuaColors
     val tier = StudyViewModel.resolveStreakTier(streak)
     val showFlame = tier != StudyViewModel.Companion.StreakTier.NONE
-    val pct = progress().coerceIn(0f, 1f)
+    val pct = progress.coerceIn(0f, 1f)
     val barBrush = when (tier) {
         StudyViewModel.Companion.StreakTier.NONE -> androidx.compose.ui.graphics.SolidColor(extra.terracotta)
         StudyViewModel.Companion.StreakTier.TIER_1 -> androidx.compose.ui.graphics.Brush.horizontalGradient(
@@ -1021,7 +985,7 @@ private fun ProgressThin(
     }
     Box(
         modifier
-            .height(if (showFlame) 18.dp else 4.dp),
+            .height(18.dp),
         contentAlignment = Alignment.CenterStart
     ) {
         val barHeight = if (tier == StudyViewModel.Companion.StreakTier.TIER_4) 5.dp else 4.dp
@@ -1064,7 +1028,8 @@ private fun ProgressThin(
             val innerColor = coreColor as Color
             val rDp = baseRadiusDp as Float
             androidx.compose.foundation.Canvas(Modifier.fillMaxSize()) {
-                val fx = (size.width * pct).coerceIn(7.dp.toPx(), size.width - 7.dp.toPx())
+                if (size.width <= 0f) return@Canvas
+                val fx = studyFlameCenter(size.width, pct, 7.dp.toPx())
                 val fy = size.height * 0.5f
                 val r = rDp.dp.toPx() * pulse
                 if (tier == StudyViewModel.Companion.StreakTier.TIER_4) {
@@ -1109,10 +1074,13 @@ private fun ProgressThin(
 @Composable
 private fun StreakHotPill(
     streak: Int,
-    shieldCount: Int = 0,
-    shieldSavedActive: Boolean = false
+    shieldCount: Int,
+    shieldSavedTick: Int,
+    modifier: Modifier
 ) {
     val tier = StudyViewModel.resolveStreakTier(streak)
+    // 消耗最后一张卡时保留护盾计数的位置，浮字出现和消失不改变胶囊宽度。
+    val showShield = streak >= 5
     val bg = when (tier) {
         StudyViewModel.Companion.StreakTier.TIER_2 -> androidx.compose.ui.graphics.Brush.horizontalGradient(
             listOf(Color(0xFFE0523B), Color(0xFFFF922B))
@@ -1128,11 +1096,10 @@ private fun StreakHotPill(
         )
     }
     Row(
-        Modifier
-            .clip(CircleShape)
-            .background(bg)
+        modifier
+            .background(bg, CircleShape)
             .then(
-                if (shieldCount > 0 || shieldSavedActive) {
+                if (showShield) {
                     Modifier.border(1.dp, Color(0xFFFFD873), CircleShape)
                 } else Modifier
             )
@@ -1141,41 +1108,50 @@ private fun StreakHotPill(
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Text(
-            if (shieldSavedActive) "保护卡生效 -1 · ×$streak" else "${tier.label} ×$streak",
+            "${tier.label} ×$streak",
+            modifier = Modifier.weight(1f, fill = false),
             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
             color = Color.White,
             maxLines = 1,
-            softWrap = false
+            overflow = TextOverflow.Ellipsis
         )
-        if (shieldCount > 0) {
-            Text(
-                "🛡×$shieldCount",
-                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                color = Color(0xFFFFF3BF),
-                maxLines = 1,
-                softWrap = false
-            )
+        if (showShield) {
+            Box {
+                Text(
+                    "🛡×$shieldCount",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = Color(0xFFFFF3BF),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (shieldSavedTick > 0) {
+                    key(shieldSavedTick) {
+                        val rise = remember { Animatable(0f) }
+                        LaunchedEffect(Unit) {
+                            rise.animateTo(1f, tween(SHIELD_SPEND_HINT_MS, easing = LinearEasing))
+                        }
+                        Text(
+                            "−1",
+                            modifier = Modifier.matchParentSize()
+                                .wrapContentSize(Alignment.TopEnd, unbounded = true)
+                                .graphicsLayer {
+                                    translationY = -(5f + 4f * rise.value).dp.toPx()
+                                    alpha = 1f - ((rise.value - 0.6f) / 0.4f).coerceIn(0f, 1f)
+                                }
+                                .offset(x = 6.dp)
+                                .background(Color(0xFF8C351D), CircleShape)
+                                .padding(horizontal = 3.dp)
+                                .semantics { stateDescription = "保护卡生效，消耗一张" },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 9.sp, lineHeight = 11.sp, fontWeight = FontWeight.Bold
+                            ),
+                            color = Color(0xFFFFF3BF),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
         }
-    }
-}
-
-@Composable
-private fun StreakShieldSavedPill() {
-    Row(
-        Modifier
-            .clip(CircleShape)
-            .background(Color(0xFFFFE066).copy(alpha = 0.22f))
-            .border(0.75.dp, Color(0xFFF08C00).copy(alpha = 0.6f), CircleShape)
-            .padding(horizontal = 8.dp, vertical = 2.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            "🛡 保护卡生效 -1",
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-            color = Color(0xFFD9480F),
-            maxLines = 1,
-            softWrap = false
-        )
     }
 }
 
@@ -1428,7 +1404,8 @@ private fun QuestionBody(
     vm: StudyViewModel,
     compact: Boolean,
     // 邻卡预览时置 false：只借它的排版，不允许任何点击改到当前题的状态
-    interactive: Boolean = true,
+    interactive: Boolean,
+    outgoing: Boolean,
     onEditQuestion: (Question) -> Unit = {},
     onEditNote: (Long, QuestionNote) -> Unit = { _, _ -> },
     onDeleteNote: (Long, String) -> Unit = { _, _ -> }
@@ -1437,7 +1414,7 @@ private fun QuestionBody(
     // 否则整个选项区是空的，用户根本点不了。这里读库时统一兜底，
     // 老题库（修复前导入的）同样受益，不需要重导。
     val usesSharedChoices = QuestionChoices.usesShared(q)
-    val shuffled = remember(q.id, state.optionShuffleEnabled, state.optionShuffleSeed) {
+    val shuffled = remember(q, state.optionShuffleEnabled, state.optionShuffleSeed) {
         com.examhelper.shua.data.model.OptionShuffler.build(
             question = q,
             enabled = state.optionShuffleEnabled,
@@ -1565,9 +1542,10 @@ private fun QuestionBody(
                     onClick = { vm.onOptionTap(origKey) }
                 )
             }
-            if (interactive && q.type == QuestionType.MULTIPLE && !state.answered && state.selected.isNotEmpty()) {
+            if (q.type == QuestionType.MULTIPLE && !state.answered && state.selected.isNotEmpty()) {
                 Button(
                     onClick = vm::confirmMultiple,
+                    enabled = interactive,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 42.dp),
                     shape = RoundedCornerShape(12.dp)
                 ) {
@@ -1608,61 +1586,39 @@ private fun QuestionBody(
         }
     }
 
-    val showAnswer = shouldShowAnswerCard(interactive, state.answered, state.revealed, state.mode)
-    if (!interactive) {
-        if (showAnswer) {
-            AnswerCard(q = q, state = state, vm = vm, interactive = false, shuffled = shuffled)
+    val showAnswer = shouldShowAnswerCard(interactive, state.answered, state.revealed, state.mode, outgoing)
+    val revealState = remember(q.id) { androidx.compose.animation.core.MutableTransitionState(showAnswer) }
+    val wasShownOnEnter = remember(q.id) { showAnswer }
+    val settledOnce = remember(q.id) { androidx.compose.runtime.mutableStateOf(false) }
+    revealState.targetState = showAnswer
+    LaunchedEffect(interactive, revealState.isIdle, revealState.currentState) {
+        if (interactive && !wasShownOnEnter && !settledOnce.value && revealState.isIdle && revealState.currentState) {
+            settledOnce.value = true
+            com.examhelper.shua.ui.sound.Haptics.settle()
+        }
+    }
+    androidx.compose.animation.AnimatedVisibility(
+        visibleState = revealState,
+        enter = androidx.compose.animation.expandVertically(
+            expandFrom = Alignment.Top,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        ) + fadeIn(tween(160)),
+        exit = androidx.compose.animation.ExitTransition.None
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            AnswerCard(q = q, state = state, vm = vm, interactive = interactive, shuffled = shuffled)
             val notes = JsonCodec.decodeNotes(q.notesJson)
             if (notes.isNotEmpty()) {
                 QuestionNotesCard(
                     questionId = q.id,
                     notes = notes,
-                    interactive = false,
+                    interactive = interactive,
                     onEditNote = onEditNote,
                     onDeleteNote = onDeleteNote
                 )
-            }
-        }
-    } else {
-        val revealState = remember(q.id) { androidx.compose.animation.core.MutableTransitionState(showAnswer) }
-        val wasShownOnEnter = remember(q.id) { showAnswer }
-        val settledOnce = remember(q.id) { androidx.compose.runtime.mutableStateOf(false) }
-        revealState.targetState = showAnswer
-        LaunchedEffect(revealState.isIdle, revealState.currentState) {
-            if (!wasShownOnEnter && !settledOnce.value && revealState.isIdle && revealState.currentState) {
-                settledOnce.value = true
-                com.examhelper.shua.ui.sound.Haptics.settle()
-            }
-        }
-        androidx.compose.animation.AnimatedVisibility(
-            visibleState = revealState,
-            enter = androidx.compose.animation.expandVertically(
-                expandFrom = Alignment.Top,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            ) + androidx.compose.animation.slideInVertically(
-                initialOffsetY = { -it / 5 },
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
-            ) + fadeIn(tween(160)),
-            exit = androidx.compose.animation.ExitTransition.None
-        ) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                AnswerCard(q = q, state = state, vm = vm, interactive = true, shuffled = shuffled)
-                val notes = JsonCodec.decodeNotes(q.notesJson)
-                if (notes.isNotEmpty()) {
-                    QuestionNotesCard(
-                        questionId = q.id,
-                        notes = notes,
-                        interactive = true,
-                        onEditNote = onEditNote,
-                        onDeleteNote = onDeleteNote
-                    )
-                }
             }
         }
     }
@@ -1707,25 +1663,23 @@ private fun QuestionNotesCard(
                             color = MaterialTheme.colorScheme.outline,
                             modifier = Modifier.weight(1f)
                         )
-                        if (interactive) {
-                            Row(
-                                Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { onEditNote(questionId, note) }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("编辑", style = MaterialTheme.typography.labelSmall, color = extra.terracotta)
-                            }
-                            Row(
-                                Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .clickable { onDeleteNote(questionId, note.id) }
-                                    .padding(horizontal = 6.dp, vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("删除", style = MaterialTheme.typography.labelSmall, color = extra.sage)
-                            }
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = interactive) { onEditNote(questionId, note) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("编辑", style = MaterialTheme.typography.labelSmall, color = extra.terracotta)
+                        }
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = interactive) { onDeleteNote(questionId, note.id) }
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("删除", style = MaterialTheme.typography.labelSmall, color = extra.sage)
                         }
                     }
                     Markdown.MarkdownText(
@@ -1812,7 +1766,7 @@ private fun AnswerCard(
                     )
                     AiDisclaimer()
                 }
-                if (!interactive || state.answered || state.mode == StudyMode.RECITE) {
+                if (state.answered || state.mode == StudyMode.RECITE) {
                     DeepSolveRow(state = state, q = q, vm = vm, interactive = interactive)
                 }
             }
@@ -1935,14 +1889,14 @@ private fun AnswerCard(
             }
 
             // 深度解题 + 追问：两个 AI 入口（无参考答案的分支里也复用同一个组件）
-            if (!interactive || state.answered || state.mode == StudyMode.RECITE) {
+            if (state.answered || state.mode == StudyMode.RECITE) {
                 DeepSolveRow(state = state, q = q, vm = vm, interactive = interactive)
             }
 
             val dissents = JsonCodec.decodeDissent(q.dissentJson)
-            if (interactive && dissents.isNotEmpty()) {
+            if (dissents.isNotEmpty()) {
                 var expanded by remember { mutableStateOf(false) }
-                TextButton(onClick = { expanded = !expanded }, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
+                TextButton(onClick = { expanded = !expanded }, enabled = interactive, contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)) {
                     Text(
                         if (expanded) "收起各部分歧" else "查看各部分歧（${dissents.size} 部）",
                         style = MaterialTheme.typography.labelMedium,
@@ -1975,13 +1929,13 @@ private fun AnswerCard(
             }
 
             // 主观题自评
-            if (interactive &&
-                (q.type == QuestionType.FILL || q.type == QuestionType.SHORT_ANSWER || q.type == QuestionType.TERM) &&
+            if ((q.type == QuestionType.FILL || q.type == QuestionType.SHORT_ANSWER || q.type == QuestionType.TERM) &&
                 !state.answered
             ) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Button(
                         onClick = { vm.selfRate(true) },
+                        enabled = interactive,
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp)
                     ) { Text("我答对了") }
@@ -2253,52 +2207,59 @@ private fun BottomControls(
                 state.answered && state.correct == false -> "wrong"
                 else -> "none"
             }
-            AnimatedContent(
-                targetState = resultState,
-                transitionSpec = {
-                    fadeIn(tween(160)) togetherWith fadeOut(tween(100))
-                },
-                label = "answerResult"
-            ) { result ->
-                if (result == "correct" || result == "wrong") {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            if (result == "correct") Icons.Filled.Check else Icons.Filled.Close,
-                            contentDescription = null,
-                            modifier = Modifier.size(15.dp),
-                            tint = if (result == "correct") extra.verdant else extra.sage
-                        )
-                        Spacer(Modifier.width(5.dp))
-                        Text(
-                            if (result == "correct") "回答正确" else "回答错误",
-                            style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
-                            color = if (result == "correct") extra.verdant else extra.sage
-                        )
-                        Spacer(Modifier.weight(1f))
-                        state.countdown?.let { sec ->
-                            Text(
-                                "${sec}s 后下一题",
-                                style = monoStyle(11.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            TextButton(
-                                onClick = vm::pauseCountdown,
-                                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                            ) {
-                                Text("暂停", style = MaterialTheme.typography.labelSmall, color = extra.terracotta)
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val compactCountdown = maxWidth / LocalDensity.current.fontScale < 260.dp
+                val countdownWidth = maxWidth * 0.36f
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    AnimatedContent(
+                        targetState = resultState,
+                        modifier = Modifier.weight(1f),
+                        transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(100)) },
+                        label = "answerResult"
+                    ) { result ->
+                        if (result != "none") {
+                            val correct = result == "correct"
+                            val tint = if (correct) extra.verdant else extra.sage
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    if (correct) Icons.Filled.Check else Icons.Filled.Close,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp),
+                                    tint = tint
+                                )
+                                Spacer(Modifier.width(5.dp))
+                                Text(
+                                    if (correct) "回答正确" else "回答错误",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
+                                    color = tint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
-                } else state.countdown?.let { sec ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    state.countdown?.let { sec ->
                         Text(
-                            "${sec}s 后自动下一题",
+                            if (compactCountdown) "${sec}s" else "${sec}s 后下一题",
+                            modifier = Modifier.widthIn(max = countdownWidth).semantics {
+                                if (compactCountdown) stateDescription = "${sec}秒后自动切换下一题"
+                            },
                             style = monoStyle(11.sp),
-                            modifier = Modifier.weight(1f),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        TextButton(onClick = vm::pauseCountdown) {
-                            Text("暂停", style = MaterialTheme.typography.labelSmall, color = extra.terracotta)
+                        TextButton(
+                            onClick = vm::pauseCountdown,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Text(
+                                "暂停",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = extra.terracotta,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -2311,6 +2272,7 @@ private fun BottomControls(
                         onFlipPrev?.invoke() ?: vm.prev()
                     },
                     enabled = (state.session?.indexInQueue ?: 1) > 1,
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 4.dp),
                     modifier = Modifier
                         .weight(if (compact) 0.8f else 1f)
                         .heightIn(min = 44.dp)
@@ -2320,6 +2282,7 @@ private fun BottomControls(
                 ) {
                     Text(
                         "上一题",
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                         style = MaterialTheme.typography.labelLarge.copy(fontSize = 16.sp, fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -2393,8 +2356,9 @@ internal fun shouldShowAnswerCard(
     interactive: Boolean,
     answered: Boolean,
     revealed: Boolean,
-    mode: StudyMode = StudyMode.SEQUENTIAL
-): Boolean = revealed && (interactive || answered || mode == StudyMode.RECITE)
+    mode: StudyMode = StudyMode.SEQUENTIAL,
+    outgoing: Boolean = false
+): Boolean = revealed && (interactive || outgoing || answered || mode == StudyMode.RECITE)
 
 internal fun isQuestionAnswerVerified(q: Question): Boolean =
     q.answerVerified || (

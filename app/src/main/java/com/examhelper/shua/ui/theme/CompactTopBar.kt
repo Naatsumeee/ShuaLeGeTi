@@ -2,20 +2,23 @@ package com.examhelper.shua.ui.theme
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -26,16 +29,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.constrainHeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-
-/** 顶栏统一高度：比旧的 46dp 略高，给放大的衬线标题留出呼吸 */
-private val BarHeight = 58.dp
-
-/** 统一圆角矩形（不是胶囊，也不做液态玻璃——实体纸卡） */
-private val BarShape = RoundedCornerShape(16.dp)
+import kotlin.math.roundToInt
 
 /**
  * 统一页面顶栏。
@@ -56,14 +58,68 @@ fun CompactTopBar(
     val extra = shuaColors
     if (extra.dockedChrome) {
         Column(Modifier.fillMaxWidth()) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .padding(horizontal = 8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (onBack != null) {
+            TopBarContent(
+                title,
+                onBack,
+                leadingInset = 10.dp,
+                modifier = Modifier.heightIn(min = 54.dp).padding(start = 8.dp, end = 14.dp),
+                actions = actions
+            )
+            HorizontalDivider(thickness = extra.borderWidth, color = extra.creamLineStrong)
+        }
+        return
+    }
+    val barShape = RoundedCornerShape(if (extra.style == UiStyle.WARM_PAPER && !extra.isCustom) 16.dp else extra.cardRadius)
+    val barBorder = if (extra.style == UiStyle.WARM_PAPER && !extra.isCustom) extra.creamLine else extra.creamLineStrong
+    TopBarContent(
+        title,
+        onBack,
+        leadingInset = 14.dp,
+        modifier = Modifier
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .shadow(
+                elevation = if (extra.flatSurface) 0.dp else if (extra.style == UiStyle.WARM_PAPER && !extra.isCustom) 3.dp else 2.dp,
+                shape = barShape,
+                clip = false,
+                ambientColor = extra.shadowAmbient,
+                spotColor = extra.shadowSpot
+            )
+            .clip(barShape)
+            .background(MaterialTheme.colorScheme.surface)
+            .then(
+                if (extra.useGlass) {
+                    Modifier.background(
+                        Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = if (extra.isDark) 0.04f else 0.5f),
+                            1f to Color.Transparent
+                        )
+                    )
+                } else Modifier
+            )
+            .border(extra.borderWidth, barBorder, barShape)
+            .heightIn(min = 58.dp)
+            .padding(start = 6.dp, end = 16.dp),
+        actions = actions
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun TopBarContent(
+    title: String,
+    onBack: (() -> Unit)?,
+    leadingInset: Dp,
+    modifier: Modifier,
+    actions: @Composable RowScope.() -> Unit
+) {
+    val titleLines = if (LocalDensity.current.fontScale >= 1.25f) 2 else 1
+    Layout(
+        modifier = Modifier.fillMaxWidth().then(modifier),
+        content = {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (onBack == null) {
+                    Spacer(Modifier.width(leadingInset))
+                } else {
                     IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
                         Icon(
                             Icons.AutoMirrored.Filled.ArrowBack,
@@ -72,76 +128,48 @@ fun CompactTopBar(
                             tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
-                } else {
-                    Box(Modifier.size(10.dp))
                 }
                 Text(
                     title,
                     style = serifTitle(21.sp, FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = titleLines,
                     overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.padding(vertical = 4.dp)
                 )
-                actions()
-                Box(Modifier.size(6.dp))
             }
-            HorizontalDivider(thickness = extra.borderWidth, color = extra.creamLineStrong)
+            FlowRow(
+                horizontalArrangement = Arrangement.End,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) { actions() }
         }
-        return
-    }
-    val barShape = RoundedCornerShape(if (extra.style == UiStyle.WARM_PAPER && !extra.isCustom) 16.dp else extra.cardRadius)
-    val barBorder = if (extra.style == UiStyle.WARM_PAPER && !extra.isCustom) extra.creamLine else extra.creamLineStrong
-    Box(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .shadow(
-                    elevation = if (extra.flatSurface) 0.dp else if (extra.style == UiStyle.WARM_PAPER && !extra.isCustom) 3.dp else 2.dp,
-                    shape = barShape,
-                    clip = false,
-                    ambientColor = extra.shadowAmbient,
-                    spotColor = extra.shadowSpot
-                )
-                .clip(barShape)
-                .background(MaterialTheme.colorScheme.surface)
-                .then(
-                    if (extra.useGlass) {
-                        Modifier.background(
-                            Brush.verticalGradient(
-                                0f to Color.White.copy(alpha = if (extra.isDark) 0.04f else 0.5f),
-                                1f to Color.Transparent
-                            )
-                        )
-                    } else Modifier
-                )
-                .border(extra.borderWidth, barBorder, barShape)
-                .height(BarHeight)
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (onBack != null) {
-                IconButton(onClick = onBack, modifier = Modifier.size(40.dp)) {
-                    Icon(
-                        Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = "返回",
-                        modifier = Modifier.size(22.dp),
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+    ) { (titleRow, actionRow), constraints ->
+        val width = constraints.maxWidth
+        val childConstraints = constraints.copy(minWidth = 0, minHeight = 0)
+        val actionPlaceable = actionRow.measure(childConstraints)
+        val gap = if (actionPlaceable.width > 0) 6.dp.roundToPx() else 0
+        val remaining = (width - actionPlaceable.width - gap).coerceAtLeast(0)
+        val leadingWidth = if (onBack == null) leadingInset else 40.dp
+        val minTitleWidth = minOf(
+            titleRow.maxIntrinsicWidth(constraints.maxHeight),
+            leadingWidth.roundToPx() + 64.sp.toPx().roundToInt()
+        )
+        val stack = actionPlaceable.height > 0 && remaining < minTitleWidth
+        val titlePlaceable = titleRow.measure(childConstraints.copy(maxWidth = if (stack) width else remaining))
+        val contentHeight = if (stack) {
+            titlePlaceable.height + actionPlaceable.height + 8.dp.roundToPx()
+        } else {
+            maxOf(titlePlaceable.height, actionPlaceable.height)
+        }
+        val height = constraints.constrainHeight(contentHeight)
+        layout(width, height) {
+            if (stack) {
+                titlePlaceable.placeRelative(0, 0)
+                actionPlaceable.placeRelative(width - actionPlaceable.width, titlePlaceable.height + 4.dp.roundToPx())
             } else {
-                Box(Modifier.size(14.dp))
+                titlePlaceable.placeRelative(0, (height - titlePlaceable.height) / 2)
+                actionPlaceable.placeRelative(width - actionPlaceable.width, (height - actionPlaceable.height) / 2)
             }
-            Text(
-                title,
-                style = serifTitle(21.sp, FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
-            actions()
-            Box(Modifier.size(10.dp))
         }
     }
 }
