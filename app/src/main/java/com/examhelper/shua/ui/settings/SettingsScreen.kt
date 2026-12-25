@@ -1258,7 +1258,7 @@ private fun SoundPackPickerGroup(
                         Box(
                             Modifier
                                 .weight(1f)
-                                .height(34.dp)
+                                .heightIn(min = 34.dp)
                                 .clip(RoundedCornerShape(9.dp))
                                 .background(
                                     if (active) extra.terracotta.copy(alpha = 0.16f)
@@ -1281,8 +1281,8 @@ private fun SoundPackPickerGroup(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (active) extra.terracottaDeep else MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                                modifier = Modifier.padding(vertical = 4.dp)
                             )
                         }
                     }
@@ -1300,11 +1300,11 @@ private fun SoundPackPickerGroup(
                 Row(
                     Modifier
                         .weight(1f)
-                        .height(30.dp)
+                        .heightIn(min = 34.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(extra.terracotta.copy(alpha = 0.08f))
                         .clickable { onPreview(ev) }
-                        .padding(horizontal = 6.dp),
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
@@ -1319,8 +1319,7 @@ private fun SoundPackPickerGroup(
                         label,
                         style = MaterialTheme.typography.labelSmall,
                         color = extra.terracottaDeep,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center
                     )
                 }
             }
@@ -1903,6 +1902,7 @@ private fun AboutLine(label: String, value: String, onClick: (() -> Unit)?) {
                     .clickable(onClick = onClick)
                 else Modifier
             )
+            .heightIn(min = if (onClick == null) 28.dp else 44.dp)
             .padding(vertical = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

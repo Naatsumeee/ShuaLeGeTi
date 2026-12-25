@@ -9,16 +9,21 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -64,6 +69,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -84,6 +90,7 @@ import com.examhelper.shua.ui.theme.safeTopPadding
 import com.examhelper.shua.ui.theme.serifTitle
 import com.examhelper.shua.ui.theme.shuaColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun KnowledgeListScreen(
     initialBankId: Long? = null,
@@ -176,35 +183,55 @@ fun KnowledgeListScreen(
             }
 
             if (bases.isEmpty()) {
-                Box(Modifier.fillMaxSize().padding(28.dp), contentAlignment = Alignment.Center) {
-                    PaperCard(Modifier.fillMaxWidth()) {
-                        Column(
-                            Modifier.padding(22.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Icon(Icons.Filled.Hub, contentDescription = null, modifier = Modifier.size(40.dp), tint = extra.terracotta)
-                            Text("还没有知识库", style = serifTitle(19.sp, FontWeight.Medium))
-                            Text(
-                                "可从已有题库一键提炼，或上传 docx / PDF / 笔记文档，按你的风格生成树状大纲与神经图谱。",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                lineHeight = 19.sp
-                            )
-                            Spacer(Modifier.height(4.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedButton(
-                                    onClick = { importKbkLauncher.launch(arrayOf("*/*")) },
-                                    shape = RoundedCornerShape(12.dp)
-                                ) { Text("导入 .kbk") }
-                                OutlinedButton(
-                                    onClick = { onOpenPracticeSetup(null) },
-                                    shape = RoundedCornerShape(12.dp)
-                                ) { Text("文档出题") }
-                                Button(
-                                    onClick = { showCreate = true },
-                                    shape = RoundedCornerShape(12.dp)
-                                ) { Text("建库") }
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    Column(
+                        Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .heightIn(min = maxHeight)
+                            .padding(horizontal = 20.dp)
+                            .padding(top = 16.dp, bottom = if (onBack == null) 110.dp else 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        PaperCard(Modifier.widthIn(max = 540.dp).fillMaxWidth()) {
+                            Column(
+                                Modifier.fillMaxWidth().padding(18.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(Icons.Filled.Hub, contentDescription = null, modifier = Modifier.size(40.dp), tint = extra.terracotta)
+                                Text(
+                                    "还没有知识库",
+                                    style = serifTitle(19.sp, FontWeight.Medium),
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    "可从已有题库一键提炼，或上传 docx / PDF / 笔记文档，按你的风格生成树状大纲与神经图谱。",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    lineHeight = 19.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Spacer(Modifier.height(4.dp))
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    OutlinedButton(
+                                        onClick = { importKbkLauncher.launch(arrayOf("*/*")) },
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) { Text("导入 .kbk", textAlign = TextAlign.Center) }
+                                    OutlinedButton(
+                                        onClick = { onOpenPracticeSetup(null) },
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) { Text("文档出题", textAlign = TextAlign.Center) }
+                                    Button(
+                                        onClick = { showCreate = true },
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) { Text("建库", textAlign = TextAlign.Center) }
+                                }
                             }
                         }
                     }
@@ -593,8 +620,9 @@ internal fun CreateKnowledgeDialog(
                                 Spacer(Modifier.width(6.dp))
                                 Text(
                                     if (pickedName.isBlank()) "选择 docx / PDF / 图片 / md / txt" else "已选：$pickedName",
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    maxLines = if (pickedName.isBlank()) Int.MAX_VALUE else 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                             OutlinedButton(

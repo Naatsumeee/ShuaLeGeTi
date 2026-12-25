@@ -232,7 +232,7 @@ fun AppearanceScreen(onBack: () -> Unit) {
                                     },
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp)
-                                ) { Text("从当前预设生成", maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                                ) { Text("从当前预设生成", textAlign = androidx.compose.ui.text.style.TextAlign.Center) }
                                 TextButton(
                                     onClick = {
                                         Haptics.tap()
@@ -454,7 +454,7 @@ fun AppearanceScreen(onBack: () -> Unit) {
                                     modifier = Modifier.weight(1f),
                                     shape = RoundedCornerShape(12.dp)
                                 ) {
-                                    Text("导出 .shuatheme", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text("导出 .shuatheme", textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                                 }
                                 OutlinedButton(
                                     onClick = { importThemeLauncher.launch(arrayOf("*/*")) },
