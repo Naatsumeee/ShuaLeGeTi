@@ -130,6 +130,18 @@ class StudyNavigationTest {
     }
 
     @Test
+    fun outgoingCardRetainsManuallyRevealedAnswerDuringSlide() {
+        assertTrue(
+            shouldShowAnswerCard(
+                interactive = false,
+                answered = false,
+                revealed = true,
+                outgoing = true
+            )
+        )
+    }
+
+    @Test
     fun reciteNeighborRevealsAnswerCardDuringTransition() {
         assertTrue(
             shouldShowAnswerCard(
