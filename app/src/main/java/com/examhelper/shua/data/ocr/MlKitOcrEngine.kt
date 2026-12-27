@@ -114,6 +114,23 @@ class MlKitOcrEngine : OcrProvider {
 
             if (pageWidth <= 0) return kept.joinToString("\n") { it.text }
 
+            // OCR 将每个表格单元格输出为独立块。只有表头、题号和答案完整匹配才按行拼表。
+            if (kept.any { "题号" in it.text } && kept.any { "答案" in it.text }) {
+                val rows = visualRows(kept)
+                val title = rows.indexOfFirst { row ->
+                    row.size == 1 && com.examhelper.shua.data.parse.AnswerSheet.isRegionStart(row.single().text)
+                }
+                if (title >= 0 && rows.drop(title+1).firstOrNull()?.firstOrNull()?.text?.trim()?.startsWith("题号")==true) {
+                    val table = rows.drop(title+1).joinToString("\n") { row -> row.joinToString(" ") { it.text } }
+                    val normalized = com.examhelper.shua.data.parse.AnswerGrid.normalize(table)
+                    if (normalized!=table) {
+                        val prefix = rows.take(title).flatten()
+                        val before = orderedByLayout(prefix,resolveColumns(prefix,pageWidth,layout))
+                        return prependChapterHeaders(chapterHeaders,listOf(before,rows[title].single().text,normalized)
+                            .filter(String::isNotBlank).joinToString("\n"))
+                    }
+                }
+            }
             return prependChapterHeaders(chapterHeaders, orderedByLayout(kept, resolveColumns(kept,pageWidth,layout)))
         }
 
@@ -125,7 +142,10 @@ class MlKitOcrEngine : OcrProvider {
             if (layout.repairedOptions) return layout
             val proposed = if (layout.analyzed) layout.columnCuts
                 else LayoutAnalyzer.detectGutters(blocks.mapNotNull { it.box }, width)
-            val candidate = layout.copy(columnCuts=proposed)
+            // 通栏选项或题干会填平投影。只有两侧各有独立连续题号才重建被遮住的栏缝。
+            val recovered = numberedGutter(blocks, width)
+            val candidate = layout.copy(columnCuts=if (recovered!=null) listOf(recovered) else proposed)
+            if (recovered!=null) return candidate
             val cut = proposed.singleOrNull() ?: return candidate
             val right = blocks.filter { (it.box?.left ?: -1) >= cut }
             if (right.any { stem.containsMatchIn(it.text) }) return candidate
@@ -150,39 +170,58 @@ class MlKitOcrEngine : OcrProvider {
         private fun prependChapterHeaders(headers: List<String>, body: String): String =
             (headers + body.takeIf { it.isNotBlank() }).filterNotNull().joinToString("\n")
 
-        /**
-         * 按版面分析结果排列：先跨栏块，再从左到右逐栏输出，栏内按行。
-         *
-         * 跨栏块（越过栏缝的标题、横跨两栏的大题说明）单独提到最前面——
-         * 试卷里跨栏的一定是章节标题或大题说明，本来就该排在两侧正文之前。
-         */
+        private fun numberedGutter(blocks:List<OcrBlock>, width:Int): Int? {
+            val numbered = blocks.mapNotNull { b ->
+                val rect = b.box ?: return@mapNotNull null
+                val number = stem.find(b.text)?.value?.filter { it.isDigit() }?.toIntOrNull()
+                    ?: return@mapNotNull null
+                number to rect
+            }.sortedBy { it.second.top }
+            val left = numbered.filter { it.second.left < width * .25 && it.second.right < width * .55 }
+            val right = numbered.filter { it.second.left in (width * .41).toInt()..(width * .68).toInt() }
+            if (left.size < 2 || right.size < 2) return null
+            val boundary = right.minOf { it.second.left }
+            val parallel = left.filter { (_,r) -> r.right < boundary && r.centerY in
+                (right.first().second.top-r.height*4)..(right.last().second.bottom+r.height*4) }
+            if (parallel.size < 2 || parallel.last().first >= right.first().first) return null
+            if (listOf(parallel,right).any { col -> col.zipWithNext().any { (a,b) -> a.first>=b.first } }) return null
+            val gap = boundary - parallel.maxOf { it.second.right }
+            if (gap < width*.015) return null
+            // 栏内短题干不代表该栏很窄，尽量在右栏起点的左侧留一个小边距。
+            return boundary - minOf(gap/2, width/35)
+        }
+
+        /** 通栏内容按纵向位置划分区段，每段独立从左向右读栏。 */
         private fun orderedByLayout(blocks: List<OcrBlock>, layout: PageLayout): String {
-            val spanning = mutableListOf<OcrBlock>()
-            val byCol = Array(layout.columnCuts.size + 1) { mutableListOf<OcrBlock>() }
-
-            for (b in blocks) {
-                val box = b.box
-                if (box == null) {
-                    spanning.add(b)
-                    continue
+            if (layout.columnCuts.isEmpty()) return sortByLines(blocks).joinToString("\n") { it.text }
+            val out = mutableListOf<String>()
+            val columns = List(layout.columnCount) { mutableListOf<OcrBlock>() }
+            fun flush() {
+                for (column in columns) {
+                    out.addAll(column.map { it.text })
+                    column.clear()
                 }
-                val startCol = LayoutAnalyzer.columnOf(box, layout)
-                val endCol = LayoutAnalyzer.columnAt(box.right - 1, layout)
-                if (startCol != endCol) spanning.add(b) else byCol[startCol].add(b)
             }
-
-            val sb = StringBuilder()
-            fun append(text: String) {
-                if (text.isBlank()) return
-                if (sb.isNotEmpty()) sb.append('\n')
-                sb.append(text)
+            for (row in visualRows(blocks)) {
+                val spanning = row.any {
+                    val box = it.box!!
+                    LayoutAnalyzer.columnAt(box.left,layout) != LayoutAnalyzer.columnAt(box.right-1,layout)
+                }
+                val positions = row.map { LayoutAnalyzer.columnOf(it.box!!,layout) }
+                val labels = row.flatMap { b -> label.findAll(b.text).map { it.groupValues[1].single() } }
+                val across = positions.distinct().size>1 && labels.size>=3 &&
+                    labels.first()=='A' && labels.zipWithNext().all { (a,b) -> b==a+1 } &&
+                    row.none { stem.containsMatchIn(it.text) }
+                if (spanning || across) {
+                    flush()
+                    out.addAll(row.map { it.text })
+                } else {
+                    row.forEachIndexed { i,block -> columns[positions[i]].add(block) }
+                }
             }
-
-            append(sortByLines(spanning).joinToString("\n") { it.text })
-            for (col in byCol.indices) {
-                append(sortByLines(byCol[col]).joinToString("\n") { it.text })
-            }
-            return sb.toString()
+            flush()
+            out.addAll(blocks.filter { it.box==null }.map { it.text })
+            return out.joinToString("\n")
         }
 
         /**
@@ -193,9 +232,11 @@ class MlKitOcrEngine : OcrProvider {
          * "B. 高血压 / A. 支气管哮喘" 这种按列优先的错乱，导致选项内容与答案字母错位。
          */
         private fun sortByLines(blocks: List<OcrBlock>): List<OcrBlock> {
+            return visualRows(blocks).flatten() + blocks.filter { it.box==null }
+        }
+
+        private fun visualRows(blocks: List<OcrBlock>): List<List<OcrBlock>> {
             val withBox = blocks.filter { it.box != null }
-            val noBox = blocks.filter { it.box == null }
-            if (withBox.isEmpty()) return blocks
             val rows = mutableListOf<MutableList<OcrBlock>>()
             for (b in withBox.sortedBy { it.box!!.centerY }) {
                 val box = b.box!!
@@ -203,7 +244,7 @@ class MlKitOcrEngine : OcrProvider {
                 if (row != null) row.add(b) else rows.add(mutableListOf(b))
             }
             return rows.sortedBy { r -> r.minOf { it.box!!.top } }
-                .flatMap { r -> r.sortedBy { it.box!!.left } } + noBox
+                .map { r -> r.sortedBy { it.box!!.left } }
         }
 
         /** 两块视为同一行：纵向重叠超过较矮者高度的一半 */

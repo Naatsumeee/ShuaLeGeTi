@@ -144,7 +144,7 @@ object AnswerSheet {
      */
     fun parse(span: String): List<Pair<Int, String>> {
         val table = mutableListOf<Pair<Int, String>>()
-        val lines = span.lines()
+        val lines = AnswerGrid.normalize(span).lines()
         var i = 0
 
         fun add(no: Int, ans: String) {
