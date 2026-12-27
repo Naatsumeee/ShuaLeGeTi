@@ -135,9 +135,12 @@ private class RapidOcrWorker(
         val blocks = result.textBlocks.map { tb ->
             val xs = tb.boxPoint.map { it.x }
             val ys = tb.boxPoint.map { it.y }
+            val review = LineReview.check(tb.text,tb.alternate,tb.alternateScores)
             OcrBlock(
-                text = tb.text,
-                suspect = tb.boxScore < .60f || tb.charScores.count { it < .65f } > tb.charScores.size/5,
+                text = review.text,
+                restored = review.restored,
+                disputed = review.uncertain,
+                suspect = review.uncertain || tb.boxScore < .60f || tb.charScores.count { it < .65f } > tb.charScores.size/5,
                 box = Box.of(
                     xs.minOrNull() ?: 0, ys.minOrNull() ?: 0,
                     xs.maxOrNull() ?: 0, ys.maxOrNull() ?: 0

@@ -93,7 +93,18 @@ std::vector<TextBox> findRsBoxes(const cv::Mat &predMat, const cv::Mat &dilateMa
             cv::Point point{ptX, ptY};
             intClipMinBoxes.push_back(point);
         }
-        rsBoxes.push_back(TextBox{intClipMinBoxes, boxScore});
+        TextBox box{std::move(intClipMinBoxes), boxScore, {}};
+        // Reuse the original contour. Keep the wider box for layout and first-pass recognition.
+        if (unClipRatio > 0.8f && clipRect.size.area() > 0) {
+            auto inner = unClip(minBoxes, 0.5f);
+            if (inner.size.width >= 6 && inner.size.height >= 6) {
+                for (const auto &pt : getMinBoxes(inner, longSide)) {
+                    box.tight.emplace_back(std::clamp(int(pt.x / s.ratioWidth), 0, s.srcWidth-1),
+                                           std::clamp(int(pt.y / s.ratioHeight), 0, s.srcHeight-1));
+                }
+            }
+        }
+        rsBoxes.emplace_back(std::move(box));
     }
     reverse(rsBoxes.begin(), rsBoxes.end());
     return rsBoxes;

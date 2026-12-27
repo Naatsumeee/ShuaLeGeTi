@@ -136,7 +136,15 @@ class PageAudit {
             val comparison = layer?.let { PageRules.compareLayer(it,selected.text) }.orEmpty()
             val order = selected.layout
             val repair = if(order.repairedOptions) "+已恢复同行选项顺序" else ""
-            val findings = listOf(note,PageRules.structure(selected.text),comparison,repair).filter { it.isNotBlank() }
+            val restored = selected.blocks.count { it.restored }
+            val disputed = selected.blocks.count { it.disputed }
+            val correction = if(restored>0) "+已复核修正 $restored 行" else ""
+            val conflict = when {
+                disputed>=3 && disputed*5>=selected.blocks.size -> "!多行识别不一致，可能漏字，请对照原图"
+                disputed>0 -> "有 $disputed 行疑似漏字或误识别，请核对"
+                else -> ""
+            }
+            val findings = listOf(note,PageRules.structure(selected.text),comparison,repair,conflict,correction).filter { it.isNotBlank() }
             val warnings = findings.filterNot { it.startsWith('+') }.sortedByDescending { it.startsWith('!') }
             note = (warnings + findings.filter { it.startsWith('+') }).joinToString(" · ")
             val source = if(engine is RapidOcrEngine) "RapidOCR" else "ML Kit"

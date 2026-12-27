@@ -15,7 +15,9 @@ import kotlin.coroutines.resumeWithException
 data class OcrBlock(
     val text: String,
     val box: Box?,
-    val suspect: Boolean = false
+    val suspect: Boolean = false,
+    val restored: Boolean = false,
+    val disputed: Boolean = false
 )
 
 data class OcrPageResult(

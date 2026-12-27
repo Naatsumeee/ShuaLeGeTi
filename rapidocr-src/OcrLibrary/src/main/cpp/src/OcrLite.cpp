@@ -127,6 +127,23 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
     Logger("---------- step: crnnNet getTextLine ----------");
     double startCrnnTime = getCurrentTime();
     std::vector<TextLine> textLines = crnnNet.getTextLines(partImages);
+    // Whitespace around long lines shrinks glyphs when normalized to 48px.
+    // Re-read only CJK runs, without running detection or orientation a second time.
+    std::vector<cv::Mat> crops;
+    std::vector<size_t> indices;
+    for (size_t i = 0; i < textLines.size(); ++i) {
+        if (textBoxes[i].tight.size() != 4 || partImages[i].cols < 3 * partImages[i].rows) continue;
+        int han = 0;
+        for (unsigned char c : textLines[i].text) if (c >= 0xe4 && c <= 0xe9) ++han;
+        if (han < 3) continue;
+        auto crop = getRotateCropImage(src, textBoxes[i].tight);
+        if (crop.empty() || crop.rows < 8 || crop.cols > 80 * crop.rows) continue;
+        if (angles[i].index == 1) crop = matRotateClockWise180(crop);
+        indices.push_back(i);
+        crops.emplace_back(std::move(crop));
+    }
+    auto alternates = crnnNet.getTextLines(crops);
+    size_t nextAlternate = 0;
     double crnnTime = getCurrentTime() - startCrnnTime;
     if (__ENABLE_CONSOLE__) {
         //Log TextLines
@@ -157,6 +174,9 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
         TextBlock textBlock{std::move(boxPoint), textBoxes[i].score, angles[i].index, angles[i].score,
                             angles[i].time, std::move(textLines[i].text), std::move(textLines[i].charScores), textLines[i].time,
                             angles[i].time + textLines[i].time};
+        if (nextAlternate < indices.size() && indices[nextAlternate] == i) {
+            textBlock.alternate = std::move(alternates[nextAlternate++]);
+        }
         textBlocks.emplace_back(std::move(textBlock));
     }
 

@@ -81,7 +81,7 @@ import kotlinx.coroutines.sync.withLock
     Card(onClick={show=true},modifier=Modifier.fillMaxWidth()) {
         Column(Modifier.padding(12.dp)) {
             Text(job.sourceName, maxLines=1)
-            Text("识别 "+notes.size+" 页 · 优化 "+notes.values.count { it.startsWith('+') }+" 页 · 待检查 "+issues.size+" 页")
+            Text("识别 "+notes.size+" 页 · 优化 "+notes.values.count { '+' in it.substringBefore('|') }+" 页 · 待检查 "+issues.size+" 页")
             val times=remember(notes) { notes.values.mapNotNull { Regex("""(\d+\.\d+) 秒""").find(it)?.groupValues?.get(1)?.toDoubleOrNull() } }
             if (times.isNotEmpty()) Text("OCR 计时 "+times.size+" 页 · 单页平均 %.2f 秒 · 最慢 %.2f 秒".format(times.average(),times.max()),style=MaterialTheme.typography.bodySmall)
             issues.entries.take(3).forEach { (n,t)-> Text("第 $n 页 · "+t.substringBefore('|').replace("+","").trimStart('!'),style=MaterialTheme.typography.bodySmall) }
@@ -292,7 +292,7 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                 val visiblePages = notes.keys.filter { k -> when(filter){
                         1->k in bad
                         2->notes[k]!!.startsWith('!')
-                        3->notes[k]!!.startsWith('+')
+                        3->'+' in notes.getValue(k).substringBefore('|')
                         else->true
                     } }
                 if(visiblePages.isEmpty()) Text("没有符合筛选条件的页面",Modifier.padding(16.dp))
