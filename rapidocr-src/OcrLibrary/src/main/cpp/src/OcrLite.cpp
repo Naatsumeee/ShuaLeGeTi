@@ -61,6 +61,89 @@ std::vector<cv::Mat> getPartImages(cv::Mat &src, std::vector<TextBox> &textBoxes
     return partImages;
 }
 
+namespace {
+// Estimate the height of ink, not the whitespace added by DB unclip.
+// Skip dark, sparse or noisy crops and leave them on the original two-read path.
+int inkHeight(const cv::Mat &img, int *inkWidth = nullptr) {
+    if (img.empty() || img.type() != CV_8UC3 || img.cols < 3*img.rows || img.rows < 16) return 0;
+    int top = img.rows, bottom = -1, left = img.cols, right = -1;
+    for (int y = 0; y < img.rows; ++y) {
+        const auto *row = img.ptr<unsigned char>(y);
+        int dark = 0;
+        for (int x = 0; x < img.cols; x += 2) {
+            if (row[3*x+1] >= 170) continue;
+            ++dark;
+            if (inkWidth) {
+                left = std::min(left, x);
+                right = std::max(right, x);
+            }
+        }
+        if (dark > img.cols/3) return 0;
+        if (dark > img.cols/50) {
+            top = std::min(top,y);
+            bottom = y;
+        }
+    }
+    if (top < 2 || bottom >= img.rows-2 || bottom-top < 10) return 0;
+    if (inkWidth) *inkWidth = right-left+1;
+    return bottom-top+1;
+}
+
+// Short printed choices: keep the wide crop if the visible width already
+// accounts for every glyph. Never shortcut numeric, Latin or formula content.
+bool completeChoice(const TextLine &line, const cv::Mat &image, int han) {
+    if (!line.regularSpacing || han < 3 || han > 5 ||
+        line.text.size() != 2 + 3*han || line.charScores.size() != 2 + han ||
+        line.text[0] < 'A' || line.text[0] > 'H' || line.text[1] != '.') return false;
+    for (size_t i=0; i<line.charScores.size(); ++i) {
+        if (line.charScores[i] < (i==1 ? .8f : .98f)) return false;
+    }
+    int width = 0;
+    const int height = inkHeight(image, &width);
+    if (height == 0) return false;
+    const float pitch = width / (height*(han+1.5f));
+    return pitch >= .96f && pitch <= 1.14f;
+}
+
+// Accept a single read only when ink geometry and the distribution of CTC
+// peaks both support it. Full-width CJK glyphs occupy about twice a digit.
+bool completeLine(const TextLine &line, int width, int height) {
+    if (!line.regularSpacing || height <= 0 || line.charScores.size() < 8) return false;
+    // A comma misread as a question-number separator breaks parsing. Let
+    // the wide crop arbitrate ambiguous prefixes and missing punctuation.
+    const auto prefix = line.text.find_first_not_of("0123456789");
+    if (prefix > 0 && (prefix > 4 ||
+        (line.text[prefix] != '.' && line.text.compare(prefix, 3, "．") != 0 &&
+         line.text.compare(prefix, 3, "、") != 0))) return false;
+    int han=0, units=0;
+    float total=0;
+    size_t j=0;
+    for (size_t pos=0; pos<line.text.size(); ++pos) {
+        const auto c = static_cast<unsigned char>(line.text[pos]);
+        if ((c & 0xc0) == 0x80) continue;
+        if (j >= line.charScores.size()) return false;
+        const float score=line.charScores[j++];
+        total+=score;
+        if (c >= 0xe4 && c <= 0xe9) {
+            if (score < .82f) return false;
+            ++han;
+            units+=2;
+        } else if (c >= '0' && c <= '9') {
+            if (score < .95f) return false;
+            ++units;
+        } else if (c=='.' || c==',' || c=='?' || c==':' ||
+                   (c==0xef && (line.text.compare(pos,3,"，")==0 || line.text.compare(pos,3,"？")==0 ||
+                                line.text.compare(pos,3,"．")==0 || line.text.compare(pos,3,"：")==0)) ||
+                   (c==0xe3 && (line.text.compare(pos,3,"、")==0 || line.text.compare(pos,3,"。")==0))) {
+            if (score < .55f) return false;
+            units+=c<128 ? 1 : 2;
+        } else return false; // Latin, formulas, spaces and unusual glyphs
+    }
+    const float ratio=2.f*width/(std::max(1,units)*height);
+    return j==line.charScores.size() && han>=5 && total>=.94f*j && ratio>=.94f && ratio<=1.16f;
+}
+}
+
 OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
                           float boxScoreThresh, float boxThresh,
                           float unClipRatio, bool doAngle, bool mostAngle,
@@ -81,7 +164,7 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
     Logger("---------- step: dbNet getTextBoxes ----------");
     double startTime = getCurrentTime();
     std::vector<TextBox> textBoxes = dbNet.getTextBoxes(src, scale, boxScoreThresh, boxThresh, unClipRatio);
-    Logger("TextBoxesSize(%ld)", textBoxes.size());
+    Logger("TextBoxesSize(%zu)", textBoxes.size());
     double endDbNetTime = getCurrentTime();
     double dbNetTime = endDbNetTime - startTime;
     Logger("dbNetTime(%fms)", dbNetTime);
@@ -126,24 +209,53 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
 
     Logger("---------- step: crnnNet getTextLine ----------");
     double startCrnnTime = getCurrentTime();
-    std::vector<TextLine> textLines = crnnNet.getTextLines(partImages);
-    // Whitespace around long lines shrinks glyphs when normalized to 48px.
-    // Re-read only CJK runs, without running detection or orientation a second time.
-    std::vector<cv::Mat> crops;
-    std::vector<size_t> indices;
-    for (size_t i = 0; i < textLines.size(); ++i) {
-        if (textBoxes[i].tight.size() != 4 || partImages[i].cols < 3 * partImages[i].rows) continue;
-        int han = 0;
-        for (unsigned char c : textLines[i].text) if (c >= 0xe4 && c <= 0xe9) ++han;
-        if (han < 3) continue;
-        auto crop = getRotateCropImage(src, textBoxes[i].tight);
-        if (crop.empty() || crop.rows < 8 || crop.cols > 80 * crop.rows) continue;
-        if (angles[i].index == 1) crop = matRotateClockWise180(crop);
-        indices.push_back(i);
-        crops.emplace_back(std::move(crop));
+    std::vector<cv::Mat> firstPass = partImages;
+    std::vector<int> heights(partImages.size());
+    size_t accepted=0, rechecked=0;
+    std::vector<unsigned char> skipped(partImages.size());
+    if (!doAngle) {
+        for (size_t i=0; i<partImages.size(); ++i) {
+            if (textBoxes[i].tight.size()!=4) continue;
+            const int h=inkHeight(partImages[i]);
+            if (!h) continue;
+            auto tight=getRotateCropImage(src,textBoxes[i].tight);
+            if (tight.rows < h-2 || tight.rows > h*1.25f || tight.cols > 80*tight.rows ||
+                tight.cols < 7*tight.rows) continue;
+            firstPass[i]=std::move(tight);
+            heights[i]=h;
+        }
     }
-    auto alternates = crnnNet.getTextLines(crops);
-    size_t nextAlternate = 0;
+    std::vector<TextLine> alternates;
+    auto retry = [&](size_t i, const TextLine &line) -> cv::Mat {
+        if (heights[i]) {
+            if (completeLine(line, firstPass[i].cols, heights[i])) {
+                skipped[i] = 1;
+                return {};
+            }
+            return partImages[i];
+        }
+        const auto &box = textBoxes[i];
+        if (box.tight.size() != 4 || partImages[i].cols < 3 * partImages[i].rows) return {};
+        int han = 0;
+        for (unsigned char c : line.text) if (c >= 0xe4 && c <= 0xe9) ++han;
+        if (han < 3) return {};
+        if (!doAngle && completeChoice(line, partImages[i], han)) {
+            skipped[i] = 1;
+            return {};
+        }
+        auto crop = getRotateCropImage(src, box.tight);
+        if (crop.empty() || crop.rows < 8 || crop.cols > 80 * crop.rows) return {};
+        if (angles[i].index == 1) crop = matRotateClockWise180(crop);
+        return crop;
+    };
+    auto textLines = crnnNet.getTextLines(firstPass, retry, alternates);
+    for (size_t i=0; i<textLines.size(); ++i) {
+        if (!alternates[i].text.empty()) {
+            ++rechecked;
+            // Kotlin reconciliation expects the wide read first.
+            if (heights[i]) std::swap(textLines[i], alternates[i]);
+        } else if (skipped[i]) ++accepted;
+    }
     double crnnTime = getCurrentTime() - startCrnnTime;
     if (__ENABLE_CONSOLE__) {
         //Log TextLines
@@ -174,16 +286,14 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
         TextBlock textBlock{std::move(boxPoint), textBoxes[i].score, angles[i].index, angles[i].score,
                             angles[i].time, std::move(textLines[i].text), std::move(textLines[i].charScores), textLines[i].time,
                             angles[i].time + textLines[i].time};
-        if (nextAlternate < indices.size() && indices[nextAlternate] == i) {
-            textBlock.alternate = std::move(alternates[nextAlternate++]);
-        }
+        textBlock.alternate = std::move(alternates[i]);
         textBlocks.emplace_back(std::move(textBlock));
     }
 
     double endTime = getCurrentTime();
     double fullTime = endTime - startTime;
-    LOGI("OcrTiming: db=%.0fms crop=%.0fms angle=%.0fms crnn=%.0fms total=%.0fms boxes=%zu dbT=%d recW=%d xnn=(db:%d,rec:%d)",
-         dbNetTime, cropTime, angleTime, crnnTime, fullTime, textBlocks.size(),
+    LOGI("OcrTiming: db=%.0fms crop=%.0fms angle=%.0fms crnn=%.0fms total=%.0fms boxes=%zu accepted=%zu recheck=%zu dbT=%d recW=%d xnn=(db:%d,rec:%d)",
+         dbNetTime, cropTime, angleTime, crnnTime, fullTime, textBlocks.size(), accepted, rechecked,
          dbNet.getNumThread(), crnnNet.getNumThread(),
          dbNet.isXnnpackEnabled() ? 1 : 0,
          crnnNet.isXnnpackEnabled() ? 1 : 0);

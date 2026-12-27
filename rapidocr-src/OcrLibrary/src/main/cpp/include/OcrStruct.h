@@ -29,6 +29,7 @@ struct TextLine {
     std::string text;
     std::vector<float> charScores;
     double time;
+    bool regularSpacing = false;
 };
 
 struct TextBlock {
