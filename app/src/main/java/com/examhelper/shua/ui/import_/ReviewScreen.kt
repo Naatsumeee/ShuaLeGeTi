@@ -43,6 +43,13 @@ import java.io.File
                 Switch(s.checkFirst,{vm.options(s.pdfMode,it)})
             }
             Text("严重异常会暂停该文件，其他文件继续处理。",style=MaterialTheme.typography.bodySmall)
+            if (!s.checkFirst && s.pdfMode!=2) {
+                Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                    Text("识别时同步 AI 解析（实验）",Modifier.weight(1f))
+                    Switch(s.overlapAi,{ vm.options(s.pdfMode,false,it) })
+                }
+                Text("仅对 AI 解析生效。长文档已完成的分段会提前发送给所选模型，暂停或取消前可能已产生费用。",style=MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }

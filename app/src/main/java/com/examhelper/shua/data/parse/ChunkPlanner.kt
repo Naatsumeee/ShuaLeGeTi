@@ -75,9 +75,16 @@ object ChunkPlanner {
      * @param size 目标分块字符数（软上限，允许为保住章节/题目完整性而超出）
      * @param overlapLines 块首衔接窗口行数（0 = 关闭重叠）
      */
-    fun plan(text: String, size: Int, overlapLines: Int = DEFAULT_OVERLAP_LINES): List<Chunk> {
+    fun plan(text: String, size: Int, overlapLines: Int = DEFAULT_OVERLAP_LINES): List<Chunk> =
+        planInternal(text,size,overlapLines,false)
+
+    /** Only boundaries that no later page can move. Never submit a partial last question. */
+    internal fun stablePrefix(text: String, size: Int): List<Chunk> =
+        planInternal(text,size,DEFAULT_OVERLAP_LINES,true)
+
+    private fun planInternal(text: String, size: Int, overlapLines: Int, partial: Boolean): List<Chunk> {
         if (text.isBlank()) return emptyList()
-        if (text.length <= size) return listOf(Chunk(0, text, 0, 0, sectionOf(text.lines())))
+        if (text.length <= size) return if (partial) emptyList() else listOf(Chunk(0, text, 0, 0, sectionOf(text.lines())))
 
         val lines = text.lines()
         val n = lines.size
@@ -98,8 +105,10 @@ object ChunkPlanner {
                 if (len >= size) break
             }
 
+            if (partial && end >= n-1) break
             // 单行本身就超长（OCR 没换行的整段文字）：只能按字符硬切
             if (end == start + 1 && lines[start].length > hardCap) {
+                if (partial) break
                 val line = lines[start]
                 var from = 0
                 // 无换行的超长文本也必须重叠，否则切点处的题干/答案无法被下一块抢救。
@@ -138,6 +147,8 @@ object ChunkPlanner {
 
                 // 先找下一个章节标题：整章成块，避免同一章的题被切到两块里
                 val nextSection = (end until hardLimit).firstOrNull { sectionLine[it] }
+                // 若当前前缀还未覆盖找章节的整个窗口，后来的章节可能改变切点。
+                if (partial && nextSection == null && hardLimit >= n) break
                 end = if (nextSection != null) {
                     nextSection
                 } else {
@@ -155,6 +166,7 @@ object ChunkPlanner {
                 }
             }
 
+            if (partial && (end>=n-1 || !bound[end])) break
             if (end <= start) end = start + 1 // 兜底，防死循环
             val body = lines.subList(start, end).joinToString("\n")
             if (body.isNotBlank()) {

@@ -97,6 +97,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val ocrEngine: String = com.examhelper.shua.data.settings.OcrEngine.RAPID_OCR,
         val pdfMode:Int=0,
         val checkFirst:Boolean=false,
+        val overlapAi:Boolean=false,
         val rapidOcrConcurrency: Int = 1,
         val ocrFingerprint: String? = null,
         val cachedOcrAt: Long? = null,
@@ -175,8 +176,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** 恢复某个已有任务（从题库 banner 点入） */
-    fun options(mode:Int, check:Boolean) {
-        _state.value = _state.value.copy(pdfMode=mode,checkFirst=check)
+    fun options(mode:Int, check:Boolean, overlap:Boolean = _state.value.overlapAi) {
+        _state.value = _state.value.copy(pdfMode=mode,checkFirst=check,overlapAi=overlap && !check && mode!=2)
     }
     private fun persist(uri:Uri):Boolean = runCatching {
         getApplication<Application>().contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -958,7 +959,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     )
                     if(item.displayName.contains(".pdf",true) || item.displayName.substringAfterLast('.').lowercase() in listOf("jpg","jpeg","webp","png"))
-                        com.examhelper.shua.data.importjob.ReviewStore(getApplication(),jid).options.writeText((s.pdfMode+if(s.checkFirst)10 else 0).toString())
+                        com.examhelper.shua.data.importjob.ReviewStore(getApplication(),jid).options.writeText((s.pdfMode+when { s.checkFirst -> 10; s.overlapAi && effectiveParseMode=="ai" -> 20; else -> 0 }).toString())
                     ImportPipelineWorker.enqueue(
                         context = getApplication(),
                         jobId = jid,
@@ -1034,7 +1035,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 )
             )
             if(batchDir!=null || uri!=null && (s.sourceName.contains(".pdf",true) || s.sourceName.substringAfterLast('.').lowercase() in listOf("jpg","jpeg","webp","png")))
-                com.examhelper.shua.data.importjob.ReviewStore(getApplication(),jobId).options.writeText((s.pdfMode+if(s.checkFirst)10 else 0).toString())
+                com.examhelper.shua.data.importjob.ReviewStore(getApplication(),jobId).options.writeText((s.pdfMode+when { s.checkFirst -> 10; s.overlapAi && effectiveParseMode=="ai" -> 20; else -> 0 }).toString())
             ImportPipelineWorker.enqueue(
                 context = getApplication(),
                 jobId = jobId, uri = uri,
