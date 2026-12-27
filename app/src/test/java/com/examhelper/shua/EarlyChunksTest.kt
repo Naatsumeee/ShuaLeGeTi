@@ -63,6 +63,8 @@ class EarlyChunksTest {
         assertEquals(1,count)
         val first=ChunkPlanner.stablePrefix(text,120).first()
         assertTrue(queue.read(0,first.text)!!.isFailure)
+        EarlyChunks.retryFailed(tmp.root)
+        assertNull(queue.read(0,first.text))
         queue.close()
     }
 }

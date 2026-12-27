@@ -1273,6 +1273,9 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val s = _state.value
         viewModelScope.launch {
             if(jobDao.getById(job.id)?.stage in listOf("INGEST","PARSE")) return@launch
+            if (job.stage!="REVIEW") withContext(Dispatchers.IO) {
+                com.examhelper.shua.data.importjob.EarlyChunks.retryFailed(AppStorage.reviewDir(getApplication(),jid))
+            }
             jobDao.upsert(job.copy(stage="PARSE",message="等待解析",errorMessage=null))
             val meta = ImportPipelineWorker.loadMeta(getApplication(), jid)
             ImportPipelineWorker.enqueue(

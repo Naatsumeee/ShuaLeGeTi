@@ -137,6 +137,7 @@ private class RapidOcrWorker(
             val ys = tb.boxPoint.map { it.y }
             OcrBlock(
                 text = tb.text,
+                suspect = tb.boxScore < .60f || tb.charScores.count { it < .65f } > tb.charScores.size/5,
                 box = Box.of(
                     xs.minOrNull() ?: 0, ys.minOrNull() ?: 0,
                     xs.maxOrNull() ?: 0, ys.maxOrNull() ?: 0

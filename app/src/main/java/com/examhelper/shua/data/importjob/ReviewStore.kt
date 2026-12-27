@@ -6,6 +6,9 @@ import com.examhelper.shua.data.model.JsonCodec
 import com.examhelper.shua.data.ocr.PageRules
 import com.examhelper.shua.data.parse.*
 import java.io.File
+import com.examhelper.shua.data.ocr.ReviewRegion
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
 
 class ReviewStore(val ctx:Context,val id:String) {
     val dir = AppStorage.reviewDir(ctx,id)
@@ -17,6 +20,13 @@ class ReviewStore(val ctx:Context,val id:String) {
     val previous = File(dir,"previous")
     val profile = File(dir,"profile")
     val ready = File(dir,"approved")
+    fun saveRegions(n:Int,regions:List<ReviewRegion>) {
+        val file=File(dir,"regions$n")
+        if(regions.isEmpty()) file.delete() else file.writeText(JsonCodec.json.encodeToString(regions))
+    }
+    fun regions(n:Int):List<ReviewRegion> = runCatching {
+        JsonCodec.json.decodeFromString<List<ReviewRegion>>(File(dir,"regions$n").readText())
+    }.getOrDefault(emptyList())
     fun finish() {
         if (previous.exists() && report.exists()) {
             val before=PageRules.split(File(dir,"previousRaw").readText())

@@ -26,6 +26,12 @@ import com.examhelper.shua.data.ocr.*
 import com.examhelper.shua.data.storage.OcrCache
 import kotlinx.coroutines.*
 import java.io.File
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.text.*
+import androidx.compose.ui.text.style.TextDecoration
+import kotlinx.coroutines.sync.withLock
 
 @Composable fun AdvancedOptions(pdf:Boolean,s:ImportViewModel.UiState,vm:ImportViewModel) {
     var open by remember { mutableStateOf(false) }
@@ -76,6 +82,8 @@ import java.io.File
         Column(Modifier.padding(12.dp)) {
             Text(job.sourceName, maxLines=1)
             Text("识别 "+notes.size+" 页 · 优化 "+notes.values.count { it.startsWith('+') }+" 页 · 待检查 "+issues.size+" 页")
+            val times=remember(notes) { notes.values.mapNotNull { Regex("""(\d+\.\d+) 秒""").find(it)?.groupValues?.get(1)?.toDoubleOrNull() } }
+            if (times.isNotEmpty()) Text("OCR 计时 "+times.size+" 页 · 单页平均 %.2f 秒 · 最慢 %.2f 秒".format(times.average(),times.max()),style=MaterialTheme.typography.bodySmall)
             issues.entries.take(3).forEach { (n,t)-> Text("第 $n 页 · "+t.substringBefore('|').replace("+","").trimStart('!'),style=MaterialTheme.typography.bodySmall) }
             Text(if(job.stage=="REVIEW")"检查原文并继续解析 ›" else "查看质量报告与校对 ›",color=MaterialTheme.colorScheme.primary)
         }
@@ -137,7 +145,34 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
             finally { busy=false }
         }
     }
-    LaunchedEffect(Unit) { work { pages=withContext(Dispatchers.IO){store.pages()} } }
+    var source by remember { mutableStateOf("") }
+    var restored by remember { mutableStateOf(false) }
+    val lock=remember { kotlinx.coroutines.sync.Mutex() }
+    fun snapshot()=ReviewDraft(source,edits.toMap(),candidates.toMap())
+    suspend fun persist(draft:ReviewDraft) = withContext(Dispatchers.IO) {
+        lock.withLock { if(draft.source.isNotEmpty()) draft.save(store.dir) }
+    }
+    fun leave()=work { persist(snapshot()); close() }
+    LaunchedEffect(Unit) { work {
+        val (data,key,draft)=withContext(Dispatchers.IO) {
+            val raw=store.raw.readText()
+            val hash=OcrCache.fingerprint(raw.toByteArray())
+            Triple(PageRules.split(raw),hash,ReviewDraft.load(store.dir,hash))
+        }
+        pages=data
+        if(draft!=null) {
+            edits.putAll(draft.edits)
+            candidates.putAll(draft.candidates)
+            restored=true
+        }
+        source=key
+    } }
+    LaunchedEffect(source,busy) {
+        if(source.isNotEmpty() && !busy) snapshotFlow { snapshot() }.collect { draft ->
+            delay(400)
+            try { persist(draft) } catch(e:java.io.IOException) { error="草稿保存失败，请检查存储空间" }
+        }
+    }
     fun recognize(type:Int) = work {
         val targets=n?.let { setOf(it) } ?: selection
         require(targets.isNotEmpty())
@@ -177,7 +212,9 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                 PageRules.marker.findAll(part.text).map { it.groupValues[1] }.toList()
             }.distinct() else emptyList()
             val span=if(affected.isEmpty())"" else " 涉及页码 "+affected.take(10).joinToString("、")+(if(affected.size>10)" 等。" else "。")
-            val msg=if(job.stage=="REVIEW") "确认检查完成，按原设置开始解析？" else if(ai) {
+            val msg=if(job.stage=="REVIEW" && ai && store.overlapAi)
+                "将复用已完成且内容与模型配置一致的分段。改动过的分段可能再次产生 AI 费用，继续解析？"
+            else if(job.stage=="REVIEW") "确认检查完成，按原设置开始解析？" else if(ai) {
                 val total=store.plan(text).size
                 "预计重新解析 "+(total-map.size)+" / $total 段，复用 "+map.size+" 段。"+span+"可能产生额外 AI 费用。"
             } else "重新执行离线解析？"
@@ -187,16 +224,22 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
         submit={
             prompt=""
             work {
-                withContext(Dispatchers.IO) {store.prepare(pair.first,pair.second)}
+                withContext(Dispatchers.IO) {
+                    lock.withLock {
+                        store.prepare(pair.first,pair.second)
+                        File(store.dir,"draft.json").delete()
+                    }
+                }
+                source=""
                 continueJob()
             }
         }
     }
-    androidx.activity.compose.BackHandler(!busy) { if(n!=null)n=null else close() }
+    androidx.activity.compose.BackHandler(!busy) { if(n!=null)n=null else leave() }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().imePadding().padding(14.dp)) {
             Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                TextButton({if(n==null)close() else n=null},enabled=!busy){Text(if(n==null)"关闭" else "返回")}
+                TextButton({if(n==null)leave() else n=null},enabled=!busy){Text(if(n==null)"关闭" else "返回")}
                 Text(n?.let { "第 $it 页" } ?: "识别质量报告",Modifier.weight(1f))
                 if(job.stage=="REVIEW" || edits.isNotEmpty()) Button({confirm()},enabled=!busy && pages.isNotEmpty() && candidates.isEmpty()){
                     Text(if(job.stage=="REVIEW")"继续解析" else "重新解析")
@@ -206,6 +249,27 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
             if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error,maxLines=3)
             val page=n
             if(page==null) {
+                if(restored) Text("已恢复本机校对草稿",style=MaterialTheme.typography.bodySmall)
+                if(candidates.isNotEmpty()) {
+                    val eligible=remember(pages,candidates.toMap(),edits.toMap()) { snapshot().eligible(pages) }
+                    Row(Modifier.horizontalScroll(rememberScrollState())) {
+                        TextButton({ n=candidates.keys.minOrNull() }){ Text("待比较 "+candidates.size+" 页") }
+                        TextButton({
+                            prompt="采用 "+eligible.size+" 页新结果？已手改、带配图或结构异常的页面会保留待比较。"
+                            submit={
+                                eligible.forEach { (k,t) ->
+                                    if(t!=pages[k]) edits[k]=t
+                                    candidates.remove(k)
+                                }
+                                prompt=""
+                            }
+                        },enabled=!busy && eligible.isNotEmpty()){ Text("批量采用 "+eligible.size+" 页") }
+                        TextButton({
+                            prompt="放弃所有待比较的新结果？手动修改将保留。"
+                            submit={ candidates.clear();prompt="" }
+                        },enabled=!busy){ Text("全部保留当前内容") }
+                    }
+                }
                 Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     listOf("全部","待检查","严重异常","已优化").forEachIndexed { i,t ->
                         FilterChip(filter==i,{filter=i},{Text(t)})
@@ -276,12 +340,25 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                         },Modifier.fillMaxWidth(),label={Text("识别原文 · 可编辑")},enabled=!busy,maxLines=12)
                         TextButton({edits.remove(page)}){Text("恢复原文")}
                         candidates[page]?.let { new ->
-                            Text("新结果")
-                            Text(new)
+                            val start=value.commonPrefixWith(new).length
+                            val end=value.drop(start).commonSuffixWith(new.drop(start)).length
+                            fun diff(text:String,old:Boolean)=buildAnnotatedString {
+                                append(text)
+                                if(start<text.length-end) addStyle(SpanStyle(
+                                    background=if(old) androidx.compose.ui.graphics.Color(0x40EF5350) else androidx.compose.ui.graphics.Color(0x4066BB6A),
+                                    textDecoration=if(old) TextDecoration.LineThrough else TextDecoration.Underline
+                                ),start,text.length-end)
+                            }
+                            if(value==new) Text("新结果与当前内容一致") else {
+                                Text("当前差异")
+                                Text(diff(value,true).subSequence(start,value.length-end))
+                                Text("新结果")
+                                Text(diff(new,false))
+                            }
                             Row {
                                 TextButton({candidates.remove(page)}){Text("保留原文")}
                                 TextButton({
-                                    edits[page]=new
+                                    if(new==original) edits.remove(page) else edits[page]=new
                                     candidates.remove(page)
                                 },enabled=!original.contains("[[IMG:") && !new.contains("[[")){Text("采用新结果")}
                             }
@@ -334,7 +411,12 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
     }
     var zoom by remember { mutableFloatStateOf(1f) }
     var pan by remember { mutableStateOf(Offset.Zero) }
-    Box(mod.then(Modifier.graphicsLayer { clip=true })) {
+    val regions by produceState(emptyList<ReviewRegion>(),page) {
+        value=withContext(Dispatchers.IO) { store.regions(page) }
+    }
+    var focus by remember { mutableIntStateOf(-1) }
+    var viewport by remember { mutableStateOf(IntSize.Zero) }
+    Box(mod.onSizeChanged { viewport=it }.graphicsLayer { clip=true }) {
         if(unavailable.isNotEmpty()) TextButton({picker.launch(arrayOf("*/*"))}) { Text("$unavailable · 重新选择") }
         bitmap?.let { b ->
             Image(b.asImageBitmap(),"原始页面",Modifier.fillMaxSize().pointerInput(Unit){
@@ -342,7 +424,34 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                     zoom=(zoom*factor).coerceIn(1f,6f)
                     pan=if(zoom==1f) Offset.Zero else Offset((pan.x+delta.x).coerceIn(-size.width*(zoom-1)/2,size.width*(zoom-1)/2),(pan.y+delta.y).coerceIn(-size.height*(zoom-1)/2,size.height*(zoom-1)/2))
                 }
-            }.graphicsLayer { scaleX=zoom;scaleY=zoom;translationX=pan.x;translationY=pan.y })
+            }.graphicsLayer { scaleX=zoom;scaleY=zoom;translationX=pan.x;translationY=pan.y }
+                .drawWithContent {
+                    drawContent()
+                    val fit=minOf(size.width/b.width,size.height/b.height)
+                    val w=fit*b.width
+                    val h=fit*b.height
+                    regions.forEachIndexed { index,r ->
+                        drawRect(androidx.compose.ui.graphics.Color(0xFFD43C21),
+                            Offset((size.width-w)/2+r.left*w,(size.height-h)/2+r.top*h),
+                            androidx.compose.ui.geometry.Size((r.right-r.left)*w,(r.bottom-r.top)*h),
+                            style=androidx.compose.ui.graphics.drawscope.Stroke((if(index==focus) 2.dp else 1.dp).toPx()/zoom))
+                    }
+                })
+            if(regions.isNotEmpty() && viewport.width>0 && viewport.height>0) FilledTonalButton({
+                focus=(focus+1)%regions.size
+                val r=regions[focus]
+                val w=viewport.width.toFloat()
+                val h=viewport.height.toFloat()
+                val fit=minOf(w/b.width,h/b.height)
+                zoom=(w*.85f/((r.right-r.left)*b.width*fit)).coerceIn(1f,5f)
+                fun shift(c:Float,dim:Float,extent:Float):Float {
+                    val limit=extent*(zoom-1)/2
+                    return ((.5f-c)*dim*fit*zoom).coerceIn(-limit,limit)
+                }
+                pan=Offset(shift((r.left+r.right)/2,b.width.toFloat(),w),shift((r.top+r.bottom)/2,b.height.toFloat(),h))
+            },Modifier.align(androidx.compose.ui.Alignment.BottomEnd)) {
+                Text(if(focus<0) "低可信区域 "+regions.size else "下一处 "+(focus+1)+"/"+regions.size)
+            }
         }
     }
 }

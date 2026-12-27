@@ -48,6 +48,16 @@ internal class EarlyChunks(private val dir: File, private val profile: String) {
         return Result.success(saved.questions)
     }
 
+    companion object {
+        // Only the explicit retry button clears interrupted or failed requests.
+        fun retryFailed(dir:File) {
+            dir.listFiles()?.filter { it.name.startsWith("early-") && it.extension=="json" }?.forEach { f ->
+                val saved=runCatching { JsonCodec.json.decodeFromString(Saved.serializer(),f.readText()) }.getOrNull()
+                if (saved==null || saved.failed) f.delete()
+            }
+        }
+    }
+
     fun consumed(index:Int,text:String) { entry(index,text).delete() }
 
     suspend fun run(size:Int, parse:suspend (String)->Result<List<LlmQuestionParser.QuestionDto>>) {

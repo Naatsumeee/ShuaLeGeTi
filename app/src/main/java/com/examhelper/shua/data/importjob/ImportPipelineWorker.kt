@@ -386,6 +386,7 @@ class ImportPipelineWorker(
                             audit.mode = review.mode
                             audit.enabled = review.options.exists()
                             audit.throttle = budget::limited
+                            audit.saveRegions = review::saveRegions
                             audit.save = { n,entry -> review.note(n).writeText(entry) }
                             this.extractImages = extractImages
                             this.pageStart = pageStart
@@ -568,9 +569,10 @@ class ImportPipelineWorker(
                 )
             }
 
+            val effectiveParsePrompt = prefetchConfig?.second ?: currentPrompt()
             if (review.options.exists()) {
-                val prompt = container.settings.settings.first().customParsePrompt
-                val key = OcrCache.fingerprint((provider.id.toString()+"|"+provider.model+"|"+prompt+"|"+dedupOnImport).toByteArray())
+                val key = OcrCache.fingerprint(listOf(provider.id,provider.model,provider.baseUrl,
+                    provider.requestParamsJson,effectiveParsePrompt).joinToString("\n").toByteArray())
                 if(review.previous.exists() && review.profile.exists() && review.profile.readText()!=key && parsed.exists() && parsed.length()>1) {
                     return fail(jobId,"解析配置已变化，请恢复原模型或重新确认全文解析")
                 }
@@ -615,7 +617,6 @@ class ImportPipelineWorker(
             }
             runCatching { setForeground(foregroundInfo("AI 解析中 ${doneChunks.size}/${chunks.size}", doneChunks.size, chunks.size)) }
 
-            val effectiveParsePrompt = prefetchConfig?.second ?: currentPrompt()
             val prepared = if(review.overlapAi) prefetch(provider,effectiveParsePrompt) else null
             val parser = LlmQuestionParser(
                 container.llmClient,

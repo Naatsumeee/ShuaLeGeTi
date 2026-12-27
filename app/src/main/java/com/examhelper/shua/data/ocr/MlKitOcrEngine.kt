@@ -14,7 +14,8 @@ import kotlin.coroutines.resumeWithException
 /** OCR 识别出的文本块（带位置，用于分栏重排） */
 data class OcrBlock(
     val text: String,
-    val box: Box?
+    val box: Box?,
+    val suspect: Boolean = false
 )
 
 data class OcrPageResult(

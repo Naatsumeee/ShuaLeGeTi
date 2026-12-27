@@ -88,6 +88,7 @@ class PageAudit {
     var mode = 0
     var enabled = false
     var throttle: () -> Boolean = { false }
+    var saveRegions: (Int,List<ReviewRegion>)->Unit = { _,_ -> }
     var save: (Int,String)->Unit = { _,_ -> }
     private val gate = kotlinx.coroutines.sync.Mutex()
     private fun printed(b:Bitmap):Boolean {
@@ -144,6 +145,9 @@ class PageAudit {
             LocalDiagnostics.page(OcrSample(n,b.width,b.height,android.os.SystemClock.elapsedRealtime()-start,first.poor))
             notes[n] = note
             val seconds = (android.os.SystemClock.elapsedRealtime()-start)/1000.0
+            saveRegions(n, selected.blocks.asSequence().filter { it.suspect }.mapNotNull { block ->
+                block.box?.let { ReviewRegion.from(it,selected.pageWidth,selected.pageHeight,result!=null && body && !photo) }
+            }.take(60).toList())
             save(n,note+"|"+detail+" · "+String.format(java.util.Locale.ROOT,"%.2f 秒",seconds))
             return text
         } finally { if (limited) gate.unlock() }
