@@ -69,7 +69,7 @@ import java.io.File
         Column(Modifier.padding(12.dp)) {
             Text(job.sourceName, maxLines=1)
             Text("识别 "+notes.size+" 页 · 优化 "+notes.values.count { it.startsWith('+') }+" 页 · 待检查 "+issues.size+" 页")
-            issues.entries.take(3).forEach { (n,t)-> Text("第 $n 页 · "+t.substringBefore('|'),style=MaterialTheme.typography.bodySmall) }
+            issues.entries.take(3).forEach { (n,t)-> Text("第 $n 页 · "+t.substringBefore('|').replace("+","").trimStart('!'),style=MaterialTheme.typography.bodySmall) }
             Text(if(job.stage=="REVIEW")"检查原文并继续解析 ›" else "查看质量报告与校对 ›",color=MaterialTheme.colorScheme.primary)
         }
     }
@@ -113,6 +113,7 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
     var n by remember { mutableStateOf<Int?>(null) }
     var filter by remember { mutableIntStateOf(0) }
     var selection by remember { mutableStateOf(setOf<Int>()) }
+    var showRange by remember { mutableStateOf(false) }
     var range by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
@@ -198,12 +199,12 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
             if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error,maxLines=3)
             val page=n
             if(page==null) {
-                Row(Modifier.horizontalScroll(rememberScrollState())) {
+                Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
                     listOf("全部","待检查","严重异常","已优化").forEachIndexed { i,t ->
                         FilterChip(filter==i,{filter=i},{Text(t)})
                     }
                 }
-                Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                if(showRange) Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                     OutlinedTextField(range,{range=it},Modifier.weight(1f),singleLine=true,label={Text("页码，如 1,3-5")})
                     TextButton({
                         val ranges=range.replace('，',',').split(',').map { it.trim().split('-') }
@@ -212,22 +213,42 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                 }
                 val bad=notes.filterValues { !it.startsWith('|') && !it.startsWith('+') && !it.startsWith("已校对") }.keys
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    TextButton({selection=bad}){Text("全选异常页")}
-                    TextButton({selection=emptySet()}){Text("清空")}
-                    Button({method=true},enabled=!busy && selection.isNotEmpty()){Text("重识别所选 "+selection.size+" 页")}
+                    TextButton({showRange=!showRange}){Text(if(showRange)"收起页码" else "按页码选")}
+                    TextButton({selection=bad},enabled=bad.isNotEmpty()){Text("全选异常")}
+                    if(selection.isNotEmpty()) TextButton({selection=emptySet()}){Text("清空")}
+                    Button({method=true},enabled=!busy && selection.isNotEmpty()){Text("重识别 ("+selection.size+")")}
                 }
-                LazyColumn(Modifier.weight(1f)) {
-                    items(notes.keys.filter { k -> when(filter){
+                val visiblePages = notes.keys.filter { k -> when(filter){
                         1->k in bad
                         2->notes[k]!!.startsWith('!')
                         3->notes[k]!!.startsWith('+')
                         else->true
-                    } }) { k ->
-                        Row(Modifier.fillMaxWidth().clickable { n=k }.padding(vertical=10.dp)) {
+                    } }
+                if(visiblePages.isEmpty()) Text("没有符合筛选条件的页面",Modifier.padding(16.dp))
+                LazyColumn(Modifier.weight(1f)) {
+                    items(visiblePages,key={it}) { k ->
+                        val info=notes.getValue(k)
+                        val reason=info.substringBefore('|').replace("+","").removePrefix("!")
+                        val status=when {
+                            info.startsWith('!')->"严重异常"
+                            k in bad -> "待检查"
+                            info.startsWith('+')->"已优化"
+                            info.startsWith("已校对")->"已校对"
+                            else->"正常"
+                        }
+                        val accent=if(k in bad) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
+                        Row(Modifier.fillMaxWidth().clickable { n=k }.padding(vertical=5.dp),
+                            verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                             Checkbox(k in selection,{selection=if(it)selection+k else selection-k})
-                            Column {
-                                Text("第 $k 页 · "+(pages[k]?.length ?: 0)+" 字"+when(k){in candidates->" · 待比较";in edits->" · 已修改";else->""})
-                                Text(notes[k]!!.replace("|","  "),style=MaterialTheme.typography.bodySmall)
+                            Column(Modifier.weight(1f)) {
+                                Row {
+                                    Text("第 $k 页 · "+(pages[k]?.length ?: 0)+" 字"+when(k){in candidates->" · 待比较";in edits->" · 已修改";else->""},
+                                        Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
+                                    Text(status,color=accent,style=MaterialTheme.typography.labelMedium)
+                                }
+                                Text(info.substringAfter('|',""),style=MaterialTheme.typography.bodySmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
+                                if(reason.isNotBlank() && reason!=status) Text(reason,style=MaterialTheme.typography.bodySmall,color=accent)
                             }
                         }
                     }
@@ -238,7 +259,7 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                 val pic:@Composable (Modifier)->Unit={mod-> Original(store,job,page,mod)}
                 val editor:@Composable (Modifier)->Unit={mod->
                     Column(mod.verticalScroll(rememberScrollState())) {
-                        Text(notes[page].orEmpty())
+                        Text(notes[page].orEmpty().replace("|","  ").replace("+","").trimStart('!'))
                         OutlinedTextField(value,{ t ->
                             val tokens=Regex("""\[\[(?:PG|IMG):[^]]+]]""")
                             fun tags(s:String)=tokens.findAll(s).map { it.value }.toList()

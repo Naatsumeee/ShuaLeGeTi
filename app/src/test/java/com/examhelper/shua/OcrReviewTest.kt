@@ -47,6 +47,22 @@ class OcrReviewTest {
         assertTrue(store.mapping(text+"\n参考答案 1A 2B").isEmpty())
     }
 
+    @Test fun detectsLateAndMissingOptions() {
+        val stem="1. 题干\nA. 甲\nB. 乙\nC. 丙\n"
+        assertTrue(PageRules.structure(stem+"答案：D").isNotBlank())
+        assertTrue(PageRules.structure(stem+"答案：A\nD. 丁\nD. 末项").isNotBlank())
+        assertTrue(PageRules.structure(stem+"D. 丁\n答案：D").isBlank())
+        assertTrue(PageRules.structure("1. 判断题\n答案：对").isBlank())
+    }
+    @Test fun checkConflictingAnswersEvenWhenBodyMatches() {
+        val body = "题干".repeat(100)
+        val visible = body+"答案：B\n答案：D"
+        assertTrue(PageRules.compareLayer(body+"答案：C\n答案：A",visible).startsWith("+"))
+        assertTrue(PageRules.compareLayer(body+"答案：C\n答案：D",visible).contains("核对"))
+        assertTrue(PageRules.compareLayer(visible,visible).isEmpty())
+        assertTrue(PageRules.compareLayer(visible,"").startsWith("!"))
+        assertTrue(PageRules.compareLayer("仅保留页眉",visible).startsWith("+"))
+    }
     @Test fun sparseLayer() {
         assertFalse(PageRules.trust("页眉".repeat(25),0,true,1000))
         assertFalse(PageRules.trust("水印".repeat(25),40,true,1000))

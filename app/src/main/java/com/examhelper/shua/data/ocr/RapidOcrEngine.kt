@@ -145,7 +145,8 @@ private class RapidOcrWorker(
         }
 
         // 第二步：用 OCR 行块重算栏缝，覆盖版面模型给的（通常是空的）结论
-        val layout = LayoutAnalyzer.withGutters(rawLayout, blocks.mapNotNull { it.box }, bitmap.width)
+        val layout = MlKitOcrEngine.resolveColumns(blocks,bitmap.width,
+            LayoutAnalyzer.withGutters(rawLayout,blocks.mapNotNull { it.box },bitmap.width))
 
         if (BuildConfig.DEBUG) {
             Log.d(

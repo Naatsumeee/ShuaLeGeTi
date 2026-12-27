@@ -55,7 +55,8 @@ data class PageLayout(
     /** 模型是否真的跑起来了；false 时调用方走旧启发式 */
     val analyzed: Boolean,
     /** 插图/图表区域（原图像素坐标），用于带图题库裁切 */
-    val figureBoxes: List<Box> = emptyList()
+    val figureBoxes: List<Box> = emptyList(),
+    val repairedOptions: Boolean = false
 ) {
     val columnCount: Int get() = columnCuts.size + 1
 

@@ -460,6 +460,8 @@ class DocumentIngestor(
         resumeFrom: Int = 1,
         pageEnd: Int? = null
     ): PdfTextLayer {
+        uncertain.clear()
+        audit.verifyLayers.clear()
         val out = HashMap<Int, String>()
         var total = 0
         com.tom_roush.pdfbox.pdmodel.PDDocument.load(
@@ -472,8 +474,26 @@ class DocumentIngestor(
             if (start <= end) {
                 if (audit.mode == 1) return PdfTextLayer(total, out)
                 var bodyChars = 0
+                var invisible = 0
+                var scan = false
+                var pageArea = 1f
                 val stripper = object: PDFTextStripper() {
+                    // 使用绘制时的变换矩阵判断图片在纸面上的覆盖率，不解码图片。
+                    override fun processOperator(
+                        operator: com.tom_roush.pdfbox.contentstream.operator.Operator,
+                        operands: MutableList<com.tom_roush.pdfbox.cos.COSBase>
+                    ) {
+                        if (operator.name == "Do" && !scan && audit.enabled && audit.mode == 0) {
+                            val name = operands.firstOrNull() as? com.tom_roush.pdfbox.cos.COSName
+                            val m = graphicsState.currentTransformationMatrix
+                            val area = kotlin.math.abs(m.scaleX*m.scaleY - m.shearX*m.shearY)
+                            if (name!=null && area>=pageArea*0.60f && runCatching { resources.isImageXObject(name) }.getOrDefault(false)) scan=true
+                        }
+                        super.processOperator(operator,operands)
+                    }
+
                     override fun processTextPosition(t: com.tom_roush.pdfbox.text.TextPosition) {
+                        if (graphicsState.textState.renderingMode.intValue()==3) invisible += t.unicode.orEmpty().length
                         if (t.yDirAdj in t.pageHeight*0.12f..t.pageHeight*0.88f) bodyChars += t.unicode.orEmpty().length
                         super.processTextPosition(t)
                     }
@@ -483,14 +503,19 @@ class DocumentIngestor(
                     stripper.startPage = i
                     stripper.endPage = i
                     bodyChars = 0
+                    invisible = 0
+                    scan = false
+                    val crop = doc.getPage(i-1).cropBox
+                    pageArea = (crop.width * crop.height).coerceAtLeast(1f)
                     val text = runCatching { stripper.getText(doc) }.getOrDefault("")
                     out[i] = text
                     if (audit.enabled && audit.mode == 0) {
-                        val image = text.length < maxOf(100,(out[i-1]?.length ?: 0)/4) && runCatching {
-                            val resources = doc.getPage(i-1).resources
-                            resources.xObjectNames.any { resources.isImageXObject(it) }
-                        }.getOrDefault(false)
-                        if (!com.examhelper.shua.data.ocr.PageRules.trust(text.trim(),bodyChars,image,out[i-1]?.length ?: 0)) uncertain.add(i)
+                        val hidden = invisible>0 && invisible*2>=text.trim().length
+                        val trust = com.examhelper.shua.data.ocr.PageRules.trust(text.trim(),bodyChars,scan,out[i-1]?.length ?: 0)
+                        if (!trust || hidden || scan) {
+                            uncertain.add(i)
+                            if ((hidden || scan) && text.isNotBlank()) audit.verifyLayers[i]=text
+                        }
                     }
                 }
             }

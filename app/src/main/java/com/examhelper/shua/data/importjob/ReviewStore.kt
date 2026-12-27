@@ -53,7 +53,7 @@ class ReviewStore(val ctx:Context,val id:String) {
             val reason = record.substringBefore('|').ifBlank {
                 if(mode==2 && t.isBlank()) "!未提取到文字" else PageRules.structure(t)
             }
-            "$n:$reason|"+record.substringAfter('|',"文字层或历史缓存")
+            "$n:$reason|"+record.substringAfter('|',"PDF 文字层")
         }
         report.writeText(lines.joinToString("\n"))
         return lines.any { it.substringAfter(':').startsWith("!") } || options.readText().toInt() >= 10

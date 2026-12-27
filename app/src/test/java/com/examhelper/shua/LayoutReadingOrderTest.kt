@@ -22,6 +22,47 @@ import org.junit.Test
 
 
 class LayoutReadingOrderTest {
+    @Test fun repeatedFarRightOptionsStayWithTheirOwnStem() {
+        val blocks = (1..8).flatMap { n ->
+            val y = n * 140
+            listOf(block("$n. 选择正确答案",60,y,480,y+22),
+                block("A. 甲",70,y+35,150,y+55), block("B. 乙",280,y+35,360,y+55),
+                block("C. 丙",500,y+35,580,y+55), block("D. 丁$n",790,y+34,860,y+54),
+                block("答案：D",70,y+70,180,y+90))
+        }
+        val expected = blocks.joinToString("\n") { it.text }
+        for (layout in listOf(PageLayout.NONE,PageLayout.NONE.copy(analyzed=true,columnCuts=listOf(685)))) {
+            assertEquals(expected,MlKitOcrEngine.rebuildReadingOrder(blocks.reversed(),1000,layout))
+        }
+    }
+
+    @Test fun mergedLeftAndSlightlyOffsetRightOptionsStayInLine() {
+        val blocks = (1..4).flatMap { i ->
+            val y = 100*i
+            listOf(block("$i. 题干",40,y,450,y+20), block("A.1B.2C.3",50,y+30,520,y+50),
+                block("D. 4",740,y+33,860,y+52))
+        }
+        val layout = PageLayout.NONE.copy(analyzed=true,columnCuts=listOf(640))
+        assertEquals(blocks.joinToString("\n"){it.text},MlKitOcrEngine.rebuildReadingOrder(blocks,1000,layout))
+    }
+
+    @Test fun simultaneousOptionsInRealColumnsRemainColumnMajor() {
+        val blocks = (0..1).flatMap { col ->
+            (1..6).flatMap { i ->
+                val x = 50+col*500
+                val y = i*130
+                val num = 16+col*6+i
+                listOf(block("$num. 计算结果",x,y,x+360,y+18),
+                    block("A. 甲",x,y+25,x+90,y+45),block("B. 乙",x+210,y+25,x+300,y+45),
+                    block("C. 丙",x,y+55,x+90,y+75),block("D. 丁$num",x+210,y+55,x+300,y+75),
+                    block("答案：D",x,y+85,x+100,y+105))
+            }
+        }
+        val layout=PageLayout.NONE.copy(analyzed=true,columnCuts=listOf(485))
+        for (l in listOf(layout,PageLayout.NONE))
+            assertEquals(blocks.joinToString("\n"){it.text},MlKitOcrEngine.rebuildReadingOrder(blocks.reversed(),1000,l))
+    }
+
 
     private fun block(text: String, l: Int, t: Int, r: Int, b: Int) =
         OcrBlock(text, Box.of(l, t, r, b))

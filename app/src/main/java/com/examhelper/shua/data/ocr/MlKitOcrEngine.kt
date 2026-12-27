@@ -69,8 +69,10 @@ class MlKitOcrEngine : OcrProvider {
                 b.boundingBox?.let { Box.of(it.left, it.top, it.right, it.bottom) }
             )
         }
+        val layout = resolveColumns(blocks,bitmap.width,PageLayout.NONE)
         return OcrPageResult(
-            text = rebuildReadingOrder(blocks, bitmap.width),
+            layout = layout,
+            text = rebuildReadingOrder(blocks, bitmap.width,layout),
             blocks = blocks,
             pageWidth = bitmap.width,
             pageHeight = bitmap.height
@@ -112,28 +114,37 @@ class MlKitOcrEngine : OcrProvider {
 
             if (pageWidth <= 0) return kept.joinToString("\n") { it.text }
 
-            // 只要版面分析跑通了，就必须完全听它的——包括「它就是单栏」这个结论。
-            // 曾经的写法是 `analyzed && columnCuts.isNotEmpty()` 才走版面分支，
-            // 于是单栏页（cuts 为空）掉进了下面的旧启发式，而旧启发式在真实单栏试卷上
-            // 会把「题干+三列并排选项」误判成左右双栏（实测 62 块里 left=34/right=22），
-            // 结果整页选项被劈成两半、后半页的选项全被甩到文末——v1.0.9 的乱码事故。
-            // 单栏时 orderedByLayout 的 byCol 只有一个桶，等价于「全部按行排序」，正是要的结果。
-            if (layout.analyzed) {
-                return prependChapterHeaders(chapterHeaders, orderedByLayout(kept, layout))
-            }
+            return prependChapterHeaders(chapterHeaders, orderedByLayout(kept, resolveColumns(kept,pageWidth,layout)))
+        }
 
-            // 没有版面模型时（ML Kit 引擎）不能退回「块在页宽哪一侧」的老启发式——
-            // 它同样会在单栏试卷上把三列并排的选项劈成左右两半（与 v1.0.9 事故同因）。
-            // detectGutters 是纯几何计算（x 轴垂直投影找空白走廊），不依赖模型，
-            // 这里直接用它算栏缝；找不到缝就按行排，正好是单栏该有的结果。
-            val gutter = LayoutAnalyzer.detectGutters(kept.mapNotNull { it.box }, pageWidth)
-            if (gutter.isNotEmpty()) {
-                return prependChapterHeaders(chapterHeaders, orderedByLayout(kept, layout.copy(columnCuts = gutter)))
+        private val stem = Regex("""^\s*[（(]?\d{1,4}\s*[.)）．、]""")
+        private val label = Regex("""(?:^|\s|(?<=[\d\u4e00-\u9fff]))([A-F])\s*(?:[.．、:：)）]|(?=\d|[\u4e00-\u9fff]))""")
+
+        // 空白带有可能落在同行的 C 和 D 之间。右侧存在独立题目时优先保留栏序。
+        internal fun resolveColumns(blocks:List<OcrBlock>, width:Int, layout:PageLayout):PageLayout {
+            if (layout.repairedOptions) return layout
+            val proposed = if (layout.analyzed) layout.columnCuts
+                else LayoutAnalyzer.detectGutters(blocks.mapNotNull { it.box }, width)
+            val candidate = layout.copy(columnCuts=proposed)
+            val cut = proposed.singleOrNull() ?: return candidate
+            val right = blocks.filter { (it.box?.left ?: -1) >= cut }
+            if (right.any { stem.containsMatchIn(it.text) }) return candidate
+            val left = blocks.filter { (it.box?.right ?: Int.MAX_VALUE) <= cut }
+            val options = right.mapNotNull { block ->
+                val first = label.find(block.text.trim())?.takeIf { it.range.first == 0 }
+                first?.let { block to it.groupValues[1].single() }
             }
-            return prependChapterHeaders(
-                chapterHeaders,
-                sortByLines(kept).joinToString("\n") { it.text }
-            )
+            if (options.size < 2 || options.size * 3 < right.size * 2 || options.any { it.second == 'A' })
+                return candidate
+            val continuations = options.count { (block, letter) ->
+                left.any { other ->
+                    sameLine(block.box!!,other.box!!) &&
+                        label.findAll(other.text.trim()).any { it.groupValues[1].single() == letter-1 }
+                }
+            }
+            return if (continuations >= 2 && continuations * 3 >= options.size * 2)
+                candidate.copy(columnCuts=emptyList(), repairedOptions=true)
+            else candidate
         }
 
         private fun prependChapterHeaders(headers: List<String>, body: String): String =

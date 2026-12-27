@@ -20,11 +20,49 @@ object PageRules {
         poor -> "部分文字可信度低"
         else -> ""
     }
+    private val question = Regex("""(?m)^[ \t]*(\d{1,4})[.、．)）]""")
+    private val option = Regex("""(?:^|\s)([A-F])\s*(?:[.、．)）:：]|(?=\d))""")
+    private val answer = Regex("""(?:参考)?答案\s*[:：]?\s*([A-F]+)""")
+
     fun structure(text:String):String {
-        val ids = Regex("""(?m)^\s*(\d{1,4})[.、．]""").findAll(text).map { it.groupValues[1].toInt() }.toList()
+        val starts = question.findAll(text).toList()
+        val parts = if (starts.isEmpty()) listOf(text) else starts.mapIndexed { i,m ->
+            text.substring(m.range.first,starts.getOrNull(i+1)?.range?.first ?: text.length)
+        }
+        var short = 0
+        for (part in parts) {
+            val key = answer.find(part)
+            val labels = option.findAll(part.substring(0,key?.range?.first ?: part.length))
+                .map { it.groupValues[1].single() }.toList()
+            if (key!=null && option.containsMatchIn(part.substring(key.range.last+1)) && labels.size>=2)
+                return "答案后出现孤立选项，请检查分栏"
+            if (labels.size<2) continue
+            if (labels.first()!='A') return "选项未从 A 开始，请核对"
+            if (labels.zipWithNext().any { (a,b) -> b != a+1 }) return "选项缺失或顺序异常"
+            if (key!=null && key.groupValues[1].any { it !in labels }) return "参考答案对应的选项缺失"
+            if (labels==listOf('A','B','C')) short++
+        }
+        if (short>=3) return "多题仅识别到 A–C，请核对末项"
+        val ids = starts.map { it.groupValues[1].toInt() }
         if (ids.zipWithNext().any { (a,b) -> b-a in 2..20 }) return "疑似题号跳跃"
-        if (Regex("""A[.、．][^A-D]{1,80}C[.、．]""").containsMatchIn(text)) return "疑似选项缺失"
         return ""
+    }
+
+    fun compareLayer(layer:String,visible:String):String {
+        fun keys(s:String) = answer.findAll(s).map { it.groupValues[1] }.toList()
+        if (visible.isBlank() || visible.length * 2 < layer.length) return "!原图识别内容明显少于文字层，请核对"
+        if (layer.length * 3 < visible.length && visible.length>=80) return "+文字层残缺，已从原图补全"
+        val a = keys(layer)
+        val b = keys(visible)
+        if (a != b && (a.isNotEmpty() || b.isNotEmpty())) {
+            return if (a.size==b.size && a.indices.count { a[it]!=b[it] } >= 2)
+                "+文字层答案冲突，已改用原图 OCR"
+            else "文字层与原图答案不一致，请核对"
+        }
+        fun numbers(s:String)=Regex("""\d+""").findAll(s).map { it.value }.toList()
+        if (numbers(layer)!=numbers(visible)) return "文字层与原图数字不一致，请核对"
+        fun words(s:String)=s.filter { it.isLetterOrDigit() }
+        return if(words(layer)!=words(visible)) "文字层与原图文字有差异，请核对" else ""
     }
     fun trust(text:String, bodyChars:Int, image:Boolean, neighbor:Int) =
         text.length >= 20 && bodyChars >= 8 && !(image && text.length < maxOf(100,neighbor/4))
@@ -45,6 +83,7 @@ fun enhanced(src:Bitmap, hd:Boolean):Bitmap {
 }
 
 class PageAudit {
+    val verifyLayers = ConcurrentHashMap<Int,String>()
     val notes = ConcurrentHashMap<Int,String>()
     var mode = 0
     var enabled = false
@@ -72,6 +111,7 @@ class PageAudit {
             fun reason(r:OcrPageResult) = PageRules.suspect(r.text,body,r.poor)
             var note = reason(first)
             var result:String? = null
+            var selected = first
             if (note.isNotBlank() && !limited && !throttle()) {
                 LocalDiagnostics.record(DiagnosticEvent.OCR_RETRY)
                 val hd = first.poor && b.width.toLong()*b.height < 3500000
@@ -84,15 +124,27 @@ class PageAudit {
                         retry.text.isNotBlank() && retry.text.length >= first.text.length*0.9 &&
                         (!body || retry.text.count { it.isLetterOrDigit() } >= 15) &&
                         PageRules.structure(retry.text).isEmpty()) {
+                        selected = retry
                         result = consume(alt,retry)
                         note = "+已优化 · 原因：$note"
                     }
                 } finally { alt.recycle() }
             }
             val text = result ?: consume(b,first)
+            val layer = verifyLayers.remove(n)
+            val comparison = layer?.let { PageRules.compareLayer(it,selected.text) }.orEmpty()
+            val order = selected.layout
+            val repair = if(order.repairedOptions) "+已恢复同行选项顺序" else ""
+            val findings = listOf(note,PageRules.structure(selected.text),comparison,repair).filter { it.isNotBlank() }
+            val warnings = findings.filterNot { it.startsWith('+') }.sortedByDescending { it.startsWith('!') }
+            note = (warnings + findings.filter { it.startsWith('+') }).joinToString(" · ")
+            val source = if(engine is RapidOcrEngine) "RapidOCR" else "ML Kit"
+            val columns = if(order.columnCount==1) "单栏" else "双栏"
+            val detail = listOfNotNull(source,columns,if(layer!=null) "已核对文字层" else null).joinToString(" · ")
             LocalDiagnostics.page(OcrSample(n,b.width,b.height,android.os.SystemClock.elapsedRealtime()-start,first.poor))
             notes[n] = note
-            save(n,note+"|"+(android.os.SystemClock.elapsedRealtime()-start)+"ms · "+b.width+"×"+b.height)
+            val seconds = (android.os.SystemClock.elapsedRealtime()-start)/1000.0
+            save(n,note+"|"+detail+" · "+String.format(java.util.Locale.ROOT,"%.2f 秒",seconds))
             return text
         } finally { if (limited) gate.unlock() }
     }

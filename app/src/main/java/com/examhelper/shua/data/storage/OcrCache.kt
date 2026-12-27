@@ -36,19 +36,19 @@ object OcrCache {
 
     fun find(context: Context, fingerprint: String?, engine: String): CachedOcrSummary? {
         if (fingerprint.isNullOrBlank()) return null
-        val file = AppStorage.cachedOcrTextFile(context, fingerprint, engine + "_audit1")
+        val file = AppStorage.cachedOcrTextFile(context, fingerprint, engine + "_audit2")
         if (!file.isFile || file.length() == 0L) return null
         return CachedOcrSummary(fingerprint, engine.lowercase(), file.lastModified())
     }
 
     fun read(context: Context, fingerprint: String, engine: String): String? {
-        val file = AppStorage.cachedOcrTextFile(context, fingerprint, engine + "_audit1")
+        val file = AppStorage.cachedOcrTextFile(context, fingerprint, engine + "_audit2")
         return runCatching { file.takeIf { it.isFile }?.readText()?.takeIf { it.isNotBlank() } }.getOrNull()
     }
 
     fun write(context: Context, fingerprint: String, engine: String, text: String) {
         if (fingerprint.isBlank() || text.isBlank()) return
-        val target = AppStorage.cachedOcrTextFile(context, fingerprint, engine + "_audit1")
+        val target = AppStorage.cachedOcrTextFile(context, fingerprint, engine + "_audit2")
         val temp = File(target.parentFile, "${target.name}.tmp")
         runCatching {
             temp.writeText(text)

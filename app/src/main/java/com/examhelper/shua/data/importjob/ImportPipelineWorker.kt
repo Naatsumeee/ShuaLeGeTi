@@ -343,6 +343,11 @@ class ImportPipelineWorker(
                             message = "已复用 ${engineLabel(ocrEngine)} OCR 结果，跳过重复识别"
                         )
                     }
+                    if (review.options.exists()) {
+                        com.examhelper.shua.data.ocr.PageRules.split(cachedText).keys.forEach {
+                            review.note(it).writeText("|历史缓存 · $ocrEngine")
+                        }
+                    }
                     cachedText
                 } else {
                     val ocr = if (ocrEngine == "mlkit") {
