@@ -492,7 +492,7 @@ Java_com_benjaminwan_ocrlibrary_DocumentScanner_nativeDetectQuad(
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_benjaminwan_ocrlibrary_DocumentScanner_nativeProcessPage(
         JNIEnv *env, jobject /*thiz*/, jobject srcBitmap, jobject dstBitmap,
-        jfloatArray cornersArr, jint mode, jint rotationDeg) {
+        jfloatArray cornersArr, jint mode, jint rotationDeg, jfloat tilt) {
     Mat rgba;
     bitmapToMat(env, srcBitmap, rgba);
     if (rgba.empty()) return JNI_FALSE;
@@ -502,6 +502,8 @@ Java_com_benjaminwan_ocrlibrary_DocumentScanner_nativeProcessPage(
     Mat rgb;
     cv::cvtColor(rotated, rgb, COLOR_RGBA2RGB);
 
+    rotated.release();
+    rgba.release();
     AndroidBitmapInfo dstInfo;
     if (AndroidBitmap_getInfo(env, dstBitmap, &dstInfo) < 0) return JNI_FALSE;
     int dstW = (int) dstInfo.width;
@@ -526,12 +528,22 @@ Java_com_benjaminwan_ocrlibrary_DocumentScanner_nativeProcessPage(
         };
         Mat M = cv::getPerspectiveTransform(srcPts, dstPts);
         cv::warpPerspective(rgb, warped, M, Size(dstW, dstH), INTER_CUBIC, BORDER_REPLICATE);
+    } else if (mode != 0 && std::abs(tilt) >= 1 && std::abs(tilt) <= 5) {
+        // Positive image-space line slope needs counterclockwise rotation. Fit all corners.
+        const double a = std::abs(tilt) * CV_PI / 180.0;
+        const double scale = std::min(dstW / (rgb.cols*cos(a)+rgb.rows*sin(a)),
+                                      dstH / (rgb.rows*cos(a)+rgb.cols*sin(a)));
+        Mat m = cv::getRotationMatrix2D(Point2f(rgb.cols*.5f, rgb.rows*.5f), tilt, scale);
+        m.at<double>(0,2) += (dstW-rgb.cols)*.5;
+        m.at<double>(1,2) += (dstH-rgb.rows)*.5;
+        cv::warpAffine(rgb, warped, m, Size(dstW,dstH), INTER_CUBIC, BORDER_CONSTANT, Scalar::all(255));
     } else if (rgb.cols != dstW || rgb.rows != dstH) {
         cv::resize(rgb, warped, Size(dstW, dstH), 0, 0, INTER_AREA);
     } else {
         warped = rgb;
     }
 
+    rgb.release();
     Mat out;
     if (mode == 1) {
         enhanceColorWhiteboard(warped, out);

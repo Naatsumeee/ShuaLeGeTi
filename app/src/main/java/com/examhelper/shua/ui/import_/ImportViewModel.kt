@@ -57,6 +57,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val rotationDeg: Int = 0,
         val quad: FloatArray? = null,
         val autoDetected: Boolean = false,
+        val tilt: Float = 0f,
+        val qualityWarning: String = "",
         val previewPath: String? = null,
         val processedThumbPath: String? = null
     )
@@ -410,12 +412,16 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                         previewFile.outputStream().use { previewBmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
                     }
                     val quad = runCatching { DocumentScanner.detectQuad(previewBmp) }.getOrNull()
+                    val pixels = IntArray(previewBmp.width * previewBmp.height)
+                    previewBmp.getPixels(pixels, 0, previewBmp.width, 0, 0, previewBmp.width, previewBmp.height)
+                    val quality = PhotoQuality.inspect(previewBmp.width, previewBmp.height, pixels)
                     previewBmp.recycle()
                     val currentState = _state.value
                     val resolvedQuad = quad ?: DocumentQuadGeometry.FULL_QUAD.copyOf()
                     val thumbPath = renderProcessedThumb(
                         previewPath = previewFile.absolutePath,
                         quad = resolvedQuad,
+                        tilt = quality.degrees,
                         autoDewarp = currentState.autoDewarp,
                         rotationDeg = page.rotationDeg,
                         filter = currentState.scanFilter
@@ -427,6 +433,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                                     it.copy(
                                         quad = resolvedQuad,
                                         autoDetected = quad != null,
+                                        tilt = quality.degrees,
+                                        qualityWarning = quality.warning,
                                         previewPath = previewFile.absolutePath,
                                         processedThumbPath = thumbPath
                                     )
@@ -525,6 +533,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     private fun renderProcessedThumb(
         previewPath: String,
         quad: FloatArray?,
+        tilt: Float,
         autoDewarp: Boolean,
         rotationDeg: Int,
         filter: ScanFilterMode
@@ -541,7 +550,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             val (w, h) = DocumentQuadGeometry.targetSize(src.width, src.height, rotationDeg, activeQuad, maxSide = 480)
             val dst = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             try {
-                if (!DocumentScanner.processPage(src, dst, activeQuad, filter.nativeMode, rotationDeg)) {
+                if (!DocumentScanner.processPage(src, dst, activeQuad, filter.nativeMode, rotationDeg, if (autoDewarp) tilt else 0f)) {
                     return null
                 }
                 val file = AppStorage.newScanTempImage(getApplication())
@@ -563,6 +572,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             val newThumb = renderProcessedThumb(
                 previewPath = previewPath,
                 quad = page.quad,
+                tilt = page.tilt,
                 autoDewarp = s.autoDewarp,
                 rotationDeg = page.rotationDeg,
                 filter = s.scanFilter
@@ -592,6 +602,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 val newThumb = renderProcessedThumb(
                     previewPath = previewPath,
                     quad = page.quad,
+                    tilt = page.tilt,
                     autoDewarp = s.autoDewarp,
                     rotationDeg = page.rotationDeg,
                     filter = s.scanFilter
@@ -627,7 +638,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             val activeQuad = quad?.takeIf { !DocumentQuadGeometry.isNearFullFrame(it) }
             val (w, h) = DocumentQuadGeometry.targetSize(src.width, src.height, rotationDeg, activeQuad, maxSide = 960)
             val dst = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val ok = DocumentScanner.processPage(src, dst, activeQuad, filter.nativeMode, rotationDeg)
+            val ok = DocumentScanner.processPage(src, dst, activeQuad, filter.nativeMode, rotationDeg, if (_state.value.autoDewarp) page.tilt else 0f)
             if (ok) dst else { dst.recycle(); null }
         } finally {
             src.recycle()
@@ -659,13 +670,14 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                             )
                             val dst = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
                             try {
-                                DocumentScanner.processPage(
+                                check(DocumentScanner.processPage(
                                     srcBitmap = src,
                                     dstBitmap = dst,
                                     corners = corners,
                                     mode = s.scanFilter.nativeMode,
-                                    rotationDeg = page.rotationDeg
-                                )
+                                    rotationDeg = page.rotationDeg,
+                                    tilt = if (s.autoDewarp) page.tilt else 0f
+                                )) { "扫描处理失败，请检查原图" }
                                 val outFile = File(dir, "%04d.jpg".format(idx + 1))
                                 outFile.outputStream().use { dst.compress(Bitmap.CompressFormat.JPEG, 94, it) }
                                 if (pdfDoc != null && paint != null) {

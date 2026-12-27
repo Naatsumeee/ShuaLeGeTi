@@ -1,5 +1,7 @@
 package com.examhelper.shua.ui.import_
 
+import com.examhelper.shua.data.ingest.DocumentQuadGeometry
+
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -436,6 +438,11 @@ fun ImportScreen(
                                     Text(
                                         buildString {
                                             append(if (page.autoDetected) "已识别纸张边界" else "全图区域")
+                                            if (page.qualityWarning.isNotEmpty()) append(" · " + page.qualityWarning)
+                                            if (page.tilt != 0f && state.autoDewarp &&
+                                                state.scanFilter != ImportViewModel.ScanFilterMode.ORIGINAL &&
+                                                page.quad?.let { DocumentQuadGeometry.isNearFullFrame(it) } != false
+                                            ) append(" · 纠偏 " + kotlin.math.abs(page.tilt) + "°")
                                             if (page.rotationDeg != 0) append(" · 旋转 ${page.rotationDeg}°")
                                         },
                                         style = MaterialTheme.typography.labelSmall,
