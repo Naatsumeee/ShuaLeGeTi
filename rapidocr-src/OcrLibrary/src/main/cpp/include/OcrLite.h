@@ -22,6 +22,8 @@ public:
 
     //void Logger(const char *format, ...);
 
+    OcrResult readLine(cv::Mat &rgb);
+
     OcrResult detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
                      float boxScoreThresh, float boxThresh,
                      float unClipRatio, bool doAngle, bool mostAngle,

@@ -592,7 +592,24 @@ class DocumentIngestor(
                         reusable = bitmap
                         val text = try {
                             // PDF 渲染页方向固定正向，关闭 AngleNet 方向分类以节省每行一次推理
-                            audit.page(page,bitmap,ocrEngine,false,::cropFiguresAndRebuildText)
+                            audit.page(page,bitmap,ocrEngine,false,render = { rect,stretch ->
+                                rendererLock.withLock {
+                                    renderer.openPage(page-1).use { pdf ->
+                                        val scale=minOf(2f, 2400f/(rect.width*stretch), 256f/rect.height)
+                                        val patch=Bitmap.createBitmap((rect.width*scale*stretch).toInt(),
+                                            (rect.height*scale).toInt(),Bitmap.Config.ARGB_8888)
+                                        try {
+                                            patch.eraseColor(android.graphics.Color.WHITE)
+                                            val matrix=android.graphics.Matrix().apply {
+                                                setScale(scale*stretch*bitmap.width/pdf.width,scale*bitmap.height/pdf.height)
+                                                postTranslate(-rect.left*scale*stretch,-rect.top*scale)
+                                            }
+                                            pdf.render(patch,null,matrix,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                            patch
+                                        } catch(t:Throwable) { patch.recycle(); throw t }
+                                    }
+                                }
+                            },consume = ::cropFiguresAndRebuildText)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (t: Throwable) {
@@ -807,7 +824,7 @@ class DocumentIngestor(
                             val bitmap = decodeImageFile(file)
                                 ?: throw IllegalArgumentException("无法解码第 $pageNum 张图片")
                             try {
-                                val text = audit.page(pageNum,bitmap,ocrEngine,true,::cropFiguresAndRebuildText)
+                                val text = audit.page(pageNum,bitmap,ocrEngine,true,consume = ::cropFiguresAndRebuildText)
                                 recognized.send(RecognizedPdfPage(pageNum, text))
                             } finally {
                                 bitmap.recycle()
@@ -845,7 +862,7 @@ class DocumentIngestor(
         val bitmap = decodeImage(uri)
             ?: throw IllegalArgumentException("无法解码图片")
         usedOcr = true
-        return try { audit.page(1,bitmap,ocrEngine,true,::cropFiguresAndRebuildText) } finally { bitmap.recycle() }
+        return try { audit.page(1,bitmap,ocrEngine,true,consume = ::cropFiguresAndRebuildText) } finally { bitmap.recycle() }
     }
 
     private fun decodeImage(uri: Uri): Bitmap? = runCatching {

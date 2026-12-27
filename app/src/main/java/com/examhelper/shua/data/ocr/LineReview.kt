@@ -9,7 +9,46 @@ internal data class LineReview(val text:String, val restored:Boolean=false, val 
         private val variable = Regex("""([xX])\s*[+\-*/=]""")
         private val variableUse = Regex("""×(?=的值|等于|为多少)""")
 
+        private val xEquation = Regex("""×(?=\s*[+\-]\s*\d+\s*=)""")
+        private val xReference = Regex("""×(?=\s*的值)""")
+
         fun check(original:String, tight:String, scores:FloatArray):LineReview {
+            val result = compare(original,tight,scores)
+            if (!result.uncertain || result.restored || tight.length!=scores.size) return result
+            // Require the same variable twice and a corroborating crop. Never
+            // turn a multiplication between numbers into a variable.
+            val fixed = xReference.replace(xEquation.replace(original,"x"),"x")
+            if (xEquation.containsMatchIn(original) && xReference.containsMatchIn(original) && variable.containsMatchIn(fixed) &&
+                fixed.filterNot(Char::isWhitespace).map { it.fold() } ==
+                    tight.filterNot(Char::isWhitespace).map { it.fold() } &&
+                scores.average() >= .85 && tight.indices.filter { tight[it]=='x' }.all { scores[it]>=.55f }) {
+                return LineReview(fixed,true,true)
+            }
+            return recoverPunctuation(original,tight,scores) ?: result
+        }
+
+        // A tighter read may lose a final question mark or flatten an interior
+        // Chinese comma. Restore only punctuation already present in the source.
+        private fun recoverPunctuation(original:String, tight:String, scores:FloatArray):LineReview? {
+            if (answer.containsMatchIn(original) || original.any(Char::isWhitespace) ||
+                tight.any(Char::isWhitespace) || '，' !in original && !original.endsWith('？')) return null
+            val aligned=StringBuilder()
+            var i=0
+            for (c in tight) {
+                val prev=original.getOrNull(i)
+                if (prev!=null && c.fold()==prev.fold()) { aligned.append(prev); i++ }
+                else if (c=='.' && prev=='，' && i>0 && !original[i-1].isDigit()) {
+                    aligned.append(prev); i++
+                } else if (c.han()) aligned.append(c) else return null
+            }
+            val missingEnd = i==original.lastIndex && original.last()=='？'
+            if (missingEnd) { aligned.append('？'); i++ }
+            if (i!=original.length || aligned.length<=original.length) return null
+            val check=compare(original,aligned.toString(),if (missingEnd) scores+1f else scores)
+            return check.takeIf { it.restored }?.copy(uncertain=true)
+        }
+
+        private fun compare(original:String, tight:String, scores:FloatArray):LineReview {
             val keep = LineReview(original)
             if (tight.isBlank() || original==tight) return keep
             val a=original.filterNot(Char::isWhitespace).map { it.fold() }.joinToString("")

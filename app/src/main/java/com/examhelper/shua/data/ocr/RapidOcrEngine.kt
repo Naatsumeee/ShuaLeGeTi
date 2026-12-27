@@ -50,6 +50,10 @@ class RapidOcrEngine(
         }
     }
 
+    internal suspend fun readLine(bitmap: Bitmap) = permit.withPermit {
+        withContext(Dispatchers.Default) { getOrCreateWorker().readLine(bitmap) }
+    }
+
     override suspend fun analyzeLayout(bitmap: Bitmap): PageLayout {
         val worker = getOrCreateWorker()
         return withContext(Dispatchers.Default) { worker.analyzeLayout(bitmap) }
@@ -120,6 +124,8 @@ private class RapidOcrWorker(
 
     fun analyzeLayout(bitmap: Bitmap): PageLayout = LayoutAnalyzer.analyze(layoutEngine, bitmap)
 
+    fun readLine(bitmap: Bitmap) = engine.readLine(bitmap)
+
     suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean = true): OcrPageResult = withContext(Dispatchers.Default) {
         // 第一步：版面分析。给出页眉页脚、表格、公式的位置。
         // 注意栏缝**不**由它决定——段落粒度的框会把双栏并成一整块，
@@ -140,6 +146,13 @@ private class RapidOcrWorker(
                 text = review.text,
                 restored = review.restored,
                 disputed = review.uncertain,
+                irregular = tb.angleIndex != 1 && tb.gap,
+                weakInterior = tb.angleIndex != 1 &&
+                    (tb.text == tb.alternate && tb.charScores.size == tb.text.length &&
+                        tb.charScores.indices.any { j ->
+                            j >= 3 && j < tb.text.lastIndex && tb.text[j].isLetterOrDigit() &&
+                                tb.charScores[j] < .56f
+                        }),
                 suspect = review.uncertain || tb.boxScore < .60f || tb.charScores.count { it < .65f } > tb.charScores.size/5,
                 box = Box.of(
                     xs.minOrNull() ?: 0, ys.minOrNull() ?: 0,

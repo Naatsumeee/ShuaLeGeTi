@@ -157,6 +157,22 @@ Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeDetectFast(JNIEnv *env, jobject 
     return OcrResultUtils(env, ocrResult, nullptr).getJObject();
 }
 
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeReadLine(JNIEnv *env, jobject, jlong handle, jobject input) {
+    auto *engine = reinterpret_cast<OcrLite *>(handle);
+    if (!engine) return nullptr;
+    try {
+        cv::Mat rgba, bgr;
+        bitmapToMat(env, input, rgba);
+        if (rgba.empty()) return nullptr;
+        cv::cvtColor(rgba, bgr, cv::COLOR_RGBA2BGR);
+        auto result = engine->readLine(bgr);
+        return OcrResultUtils(env, result, nullptr).getJObject();
+    } catch (const std::exception &) {
+        return nullptr;
+    }
+}
+
 extern "C" JNIEXPORT jdouble JNICALL
 Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeBenchmark(JNIEnv *env, jobject thiz, jlong handle,
                                                           jobject input, jint loop) {

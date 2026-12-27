@@ -43,6 +43,7 @@ struct TextBlock {
     double crnnTime;
     double blockTime;
     TextLine alternate{};
+    bool gap = false;
 };
 
 struct OcrResult {

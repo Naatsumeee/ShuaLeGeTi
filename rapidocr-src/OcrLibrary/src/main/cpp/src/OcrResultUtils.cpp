@@ -13,7 +13,7 @@ OcrResultUtils::OcrResultUtils(JNIEnv *env, OcrResult &ocrResult, jobject boxImg
 
     jTextBlockClass = env->FindClass("com/benjaminwan/ocrlibrary/TextBlock");
     jTextBlockConstructor = env->GetMethodID(jTextBlockClass, "<init>",
-                                               "(Ljava/util/ArrayList;FIFDLjava/lang/String;[FDDLjava/lang/String;[F)V");
+                                               "(Ljava/util/ArrayList;FIFDLjava/lang/String;[FDDLjava/lang/String;[FZ)V");
 
     jclass jOcrResultClass = env->FindClass("com/benjaminwan/ocrlibrary/OcrResult");
 
@@ -76,7 +76,7 @@ jobject OcrResultUtils::getTextBlock(TextBlock &textBlock) {
     jdouble jBlockTime = (jdouble) textBlock.blockTime;
     jobject obj = jniEnv->NewObject(jTextBlockClass, jTextBlockConstructor, jBoxPint, jBoxScore,
                                     textBlock.angleIndex, jAngleScore, jAngleTime, jText,
-                                    jCharScores, jCrnnTime, jBlockTime, alternate, alternateScores);
+                                    jCharScores, jCrnnTime, jBlockTime, alternate, alternateScores, static_cast<jboolean>(textBlock.gap));
     jniEnv->DeleteLocalRef(alternate);
     jniEnv->DeleteLocalRef(alternateScores);
     jniEnv->DeleteLocalRef(jBoxPint);

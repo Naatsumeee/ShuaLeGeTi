@@ -17,7 +17,9 @@ data class OcrBlock(
     val box: Box?,
     val suspect: Boolean = false,
     val restored: Boolean = false,
-    val disputed: Boolean = false
+    val disputed: Boolean = false,
+    val irregular: Boolean = false,
+    val weakInterior: Boolean = false
 )
 
 data class OcrPageResult(

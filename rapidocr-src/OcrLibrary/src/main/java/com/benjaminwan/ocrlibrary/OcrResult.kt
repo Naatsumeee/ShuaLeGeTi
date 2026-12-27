@@ -28,7 +28,8 @@ data class TextBlock(
     val text: String, val charScores: FloatArray, val crnnTime: Double,
     val blockTime: Double,
     val alternate: String,
-    val alternateScores: FloatArray
+    val alternateScores: FloatArray,
+    val gap: Boolean
 ) : Parcelable {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -45,7 +46,7 @@ data class TextBlock(
         if (!charScores.contentEquals(other.charScores)) return false
         if (crnnTime != other.crnnTime) return false
         if (blockTime != other.blockTime) return false
-        if (alternate != other.alternate || !alternateScores.contentEquals(other.alternateScores)) return false
+        if (gap != other.gap || alternate != other.alternate || !alternateScores.contentEquals(other.alternateScores)) return false
 
         return true
     }
@@ -60,6 +61,7 @@ data class TextBlock(
         result = 31 * result + charScores.contentHashCode()
         result = 31 * result + crnnTime.hashCode()
         result = 31 * result + blockTime.hashCode()
+        result = 31 * result + gap.hashCode()
         result = 31 * result + alternate.hashCode()
         result = 31 * result + alternateScores.contentHashCode()
         return result

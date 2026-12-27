@@ -144,6 +144,46 @@ bool completeLine(const TextLine &line, int width, int height) {
 }
 }
 
+OcrResult OcrLite::readLine(cv::Mat &rgb) {
+    OcrResult result{};
+    cv::Mat gray;
+    cv::cvtColor(rgb, gray, cv::COLOR_BGR2GRAY);
+    double lo, hi;
+    cv::minMaxLoc(gray, &lo, &hi);
+    if (hi-lo < 18) return result;
+    const double gain = std::min(3.0, 255.0/(hi-lo));
+    gray.convertTo(gray, CV_8U, gain, -lo*gain);
+    cv::Mat blur;
+    cv::GaussianBlur(gray, blur, cv::Size(3,3), 0.9);
+    cv::addWeighted(gray, 1.7, blur, -0.7, 0.0, gray);
+
+    // Keep the horizontal margins. Trim only white rows so the 48px input
+    // retains small glyphs. Bound the width of the resulting recognition tensor.
+    int top = gray.rows, bottom = -1;
+    for (int y=0; y<gray.rows; ++y) {
+        const auto *row = gray.ptr<unsigned char>(y);
+        int ink=0;
+        for (int x=0; x<gray.cols; ++x) ink += row[x] < 175;
+        if (ink > gray.cols/60) {
+            top = std::min(top, y);
+            bottom = y;
+        }
+    }
+    const int h=bottom-top+1;
+    if (h<8 || gray.cols > h*48) return result;
+    cv::Mat crop;
+    cv::cvtColor(gray.rowRange(top, bottom+1), crop, cv::COLOR_GRAY2BGR);
+    std::vector<TextLine> unused;
+    auto lines = crnnNet.getTextLines({crop}, [](size_t, const TextLine &) {
+        return cv::Mat{};
+    }, unused);
+    TextBlock block{};
+    block.text = std::move(lines[0].text);
+    block.charScores = std::move(lines[0].charScores);
+    result.textBlocks.emplace_back(std::move(block));
+    return result;
+}
+
 OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
                           float boxScoreThresh, float boxThresh,
                           float unClipRatio, bool doAngle, bool mostAngle,
@@ -286,6 +326,8 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
         TextBlock textBlock{std::move(boxPoint), textBoxes[i].score, angles[i].index, angles[i].score,
                             angles[i].time, std::move(textLines[i].text), std::move(textLines[i].charScores), textLines[i].time,
                             angles[i].time + textLines[i].time};
+        textBlock.gap = !textLines[i].regularSpacing &&
+                        (alternates[i].text.empty() || !alternates[i].regularSpacing);
         textBlock.alternate = std::move(alternates[i]);
         textBlocks.emplace_back(std::move(textBlock));
     }

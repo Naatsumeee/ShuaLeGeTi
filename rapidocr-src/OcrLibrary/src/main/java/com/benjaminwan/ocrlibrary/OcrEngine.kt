@@ -67,6 +67,14 @@ class OcrEngine(
         )
     }
 
+    /** Already localized, upright line. No detector or layout pass. */
+    fun readLine(input: Bitmap): TextBlock? {
+        check(handle != 0L)
+        return nativeReadLine(handle, input)?.textBlocks?.firstOrNull()
+    }
+
+    private external fun nativeReadLine(handle: Long, input: Bitmap): OcrResult?
+
     private external fun nativeCreate(
         assetManager: AssetManager,
         numThread: Int, recWorkers: Int, detName: String,

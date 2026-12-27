@@ -100,7 +100,8 @@ class PageAudit {
         }
         return rows >= 18
     }
-    suspend fun page(n:Int,b:Bitmap,engine:OcrProvider,photo:Boolean,consume:(Bitmap,OcrPageResult)->String):String {
+    suspend fun page(n:Int,b:Bitmap,engine:OcrProvider,photo:Boolean,
+                     render:(suspend (Box,Float)->Bitmap)?=null,consume:(Bitmap,OcrPageResult)->String):String {
         if (!enabled) return consume(b,engine.recognize(b,photo))
         val limited = throttle()
         if (limited) gate.lock()
@@ -131,7 +132,10 @@ class PageAudit {
                     }
                 } finally { alt.recycle() }
             }
-            val text = result ?: consume(b,first)
+            if (result==null && !limited && engine is RapidOcrEngine && !throttle()) {
+                selected = LocalLineRepair.repair(first,engine,b,render)
+            }
+            val text = result ?: consume(b,selected)
             val layer = verifyLayers.remove(n)
             val comparison = layer?.let { PageRules.compareLayer(it,selected.text) }.orEmpty()
             val order = selected.layout
