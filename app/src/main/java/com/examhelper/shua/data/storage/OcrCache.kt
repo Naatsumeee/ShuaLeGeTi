@@ -16,7 +16,7 @@ data class CachedOcrSummary(
  * hit, while an edited file deliberately misses.
  */
 object OcrCache {
-    private const val READING_ORDER_REVISION = "_audit5"
+    private const val READING_ORDER_REVISION = "_audit6"
     private const val BUFFER_SIZE = 64 * 1024
 
     fun fingerprint(context: Context, uri: Uri): String? = runCatching {

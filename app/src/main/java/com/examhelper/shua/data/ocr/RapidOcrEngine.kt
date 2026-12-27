@@ -146,6 +146,7 @@ private class RapidOcrWorker(
                 text = review.text,
                 restored = review.restored,
                 disputed = review.uncertain,
+                critical = review.uncertain && LocalLineRepair.critical(tb.text,tb.alternate),
                 irregular = tb.angleIndex != 1 && tb.gap,
                 weakInterior = tb.angleIndex != 1 &&
                     (tb.text == tb.alternate && tb.charScores.size == tb.text.length &&

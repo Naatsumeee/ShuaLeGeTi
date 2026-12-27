@@ -34,4 +34,20 @@ class LocalLineRepairTest {
         assertNull(read("D.10毫米"))
         assertNull(read("C.10毫米",.4f))
     }
+
+    @Test fun pairedSuffixesNeedPixelConfirmation() {
+        val group="A.45厘米\nB.48厘\nC.50厘米\nD.51厘"
+        assertEquals(setOf("B.48厘","D.51厘"),LocalLineRepair.missingUnits(group).keys)
+        assertTrue(LocalLineRepair.missingUnits(group.replace("51厘","51米")).isEmpty())
+    }
+
+    @Test fun repeatedDigitIsOnlyAWarning() {
+        val risk=mutableSetOf<String>()
+        assertTrue(LocalLineRepair.missingUnits("A.112支\nB.115支\nC.11支\nD.113支",risk).isEmpty())
+        assertEquals(setOf("C.11支"),risk)
+        assertTrue(LocalLineRepair.critical("正确","不正确"))
+        assertTrue(LocalLineRepair.critical("0.01","0.1"))
+        assertFalse(LocalLineRepair.critical("２厘米","2厘"))
+        assertFalse(LocalLineRepair.critical("11支",""))
+    }
 }

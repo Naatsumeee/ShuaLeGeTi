@@ -9,7 +9,17 @@ internal object LocalLineRepair {
     private val variable = Regex("""×\s*的值""")
 
     /** Only use adjacent, complete choice groups. A unit is a hint, never the replacement. */
-    fun missingUnits(text:String):Map<String,String> {
+    fun critical(a:String,b:String):Boolean {
+        if (b.isBlank() || a==b) return false
+        fun tokens(s:String)=s.filterNot(Char::isWhitespace).map {
+            if (it in '！'..'～') it - 0xfee0 else it
+        }.joinToString("")
+        fun signature(s:String)=criticalToken.findAll(tokens(s)).map { it.value }.toList()
+        return signature(a)!=signature(b)
+    }
+    private val criticalToken=Regex("""[0-9]+(?:[.][0-9]+)?|[不无非未否错除禁勿忌±+−-]""")
+
+    fun missingUnits(text:String, repeated:MutableSet<String> = mutableSetOf()):Map<String,String> {
         val groups = mutableMapOf<String,String>()
         val lines=text.lines().map { it.trim() }
         val counts=lines.groupingBy { it }.eachCount()
@@ -19,8 +29,18 @@ internal object LocalLineRepair {
                 option.matchEntire(lines[i+j])?.groupValues?.takeIf { it[1].single()=='A'+j }
             }
             if (rows.size!=4) continue
+            // A repeated digit one place shorter than all peers warrants review only.
+            for (row in rows) {
+                val digits=row[2]
+                if (digits.length in 2..6 && digits.all { it==digits.first() } && counts[row[0]]==1 &&
+                    rows.count { it[3]==row[3] && it[2].length==digits.length+1 && '.' !in it[2] }==3)
+                    repeated.add(row[0])
+            }
             val unit=rows.map { it[3] }.groupingBy { it }.eachCount()
-                .entries.firstOrNull { it.key.isNotEmpty() && it.value==3 }?.key ?: continue
+                .entries.firstOrNull { (full,count) ->
+                    full.isNotEmpty() && (count==3 || count==2 && full.length>=2 &&
+                        rows.count { it[3]==full.dropLast(1) }==2)
+                }?.key ?: continue
             for (row in rows) if (counts[row[0]]==1 && row[3]!=unit && unit.startsWith(row[3]))
                 groups[row[0]]=unit
         }
@@ -53,18 +73,22 @@ internal object LocalLineRepair {
         page:OcrPageResult, engine:RapidOcrEngine, source:Bitmap,
         render:(suspend (Box,Float)->Bitmap)?
     ):OcrPageResult {
-        val units=missingUnits(page.text)
+        val repeated=mutableSetOf<String>()
+        val units=missingUnits(page.text,repeated)
+        val reviewed=if (repeated.isEmpty()) page else page.copy(blocks=page.blocks.map {
+            if (it.text.trim() in repeated) it.copy(suspect=true,disputed=true,critical=true) else it
+        })
         val targets=page.blocks.indices.mapNotNull { i ->
             val rank=priority(page.blocks[i],units)
             if(rank>0) i to rank else null
         }.sortedByDescending { it.second }.take(5)
         if (com.examhelper.shua.BuildConfig.DEBUG)
             android.util.Log.d("LocalLineRepair","candidates="+targets.size+" units="+units.size)
-        if (targets.isEmpty()) return page
-        val blocks=page.blocks.toMutableList()
+        if (targets.isEmpty()) return reviewed
+        val blocks=reviewed.blocks.toMutableList()
         var changed=false
         for ((i,rank) in targets) {
-            val old=blocks[i]
+            var old=blocks[i]
             val b=old.box!!
             val pad=(b.height/5).coerceIn(2,16)
             val rect=Box((b.left-pad).coerceAtLeast(0),b.top.coerceAtLeast(0),
@@ -75,6 +99,10 @@ internal object LocalLineRepair {
                 val stretch=if (old.weakInterior && !old.irregular && rank<=2) 1.24f else 1f
                 val patch=render?.invoke(rect,stretch) ?: Bitmap.createBitmap(source,rect.left,rect.top,rect.width,rect.height)
                 val read=try { engine.readLine(patch) } finally { if (patch!==source) patch.recycle() }
+                if (read!=null && critical(old.text,read.text)) {
+                    old=old.copy(suspect=true,disputed=true,critical=true)
+                    blocks[i]=old
+                }
                 val confirmed=read?.let { confirm(old.text,it.text,it.charScores,units[old.text.trim()]) }
                 if(confirmed!=null) {
                     blocks[i]=old.copy(text=confirmed.text,suspect=true,disputed=true,restored=true)
