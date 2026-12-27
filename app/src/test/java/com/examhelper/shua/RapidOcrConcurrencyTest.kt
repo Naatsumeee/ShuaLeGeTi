@@ -28,7 +28,7 @@ class RapidOcrConcurrencyTest {
         assertEquals(1, RapidOcrConcurrency.dbThreadsForLevel(4, cpuCores = 1))
 
         assertEquals(4, RapidOcrConcurrency.recWorkersForLevel(1, cpuCores = 8))
-        assertEquals(5, RapidOcrConcurrency.recWorkersForLevel(2, cpuCores = 8))
+        assertEquals(4, RapidOcrConcurrency.recWorkersForLevel(2, cpuCores = 8))
         assertEquals(5, RapidOcrConcurrency.recWorkersForLevel(3, cpuCores = 8))
         assertEquals(6, RapidOcrConcurrency.recWorkersForLevel(4, cpuCores = 8))
         assertEquals(4, RapidOcrConcurrency.recWorkersForLevel(4, cpuCores = 4))

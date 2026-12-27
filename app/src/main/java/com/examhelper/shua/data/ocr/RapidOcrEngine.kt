@@ -201,7 +201,7 @@ object RapidOcrConcurrency {
         val cores = cpuCores.coerceAtLeast(1)
         val desired = when (clamp(level)) {
             1 -> 4
-            2 -> 5
+            2 -> 4 // 在单页线程预算上只开启双页流水线
             3 -> 5
             else -> 6
         }

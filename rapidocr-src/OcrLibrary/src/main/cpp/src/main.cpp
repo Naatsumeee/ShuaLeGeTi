@@ -139,6 +139,7 @@ Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeDetectFast(JNIEnv *env, jobject 
     cv::Mat imgRGBA, imgBGR;
     bitmapToMat(env, input, imgRGBA);
     cv::cvtColor(imgRGBA, imgBGR, cv::COLOR_RGBA2BGR);
+    imgRGBA.release();
     int originMaxSide = (std::max)(imgBGR.cols, imgBGR.rows);
     int resize;
     if (maxSideLen <= 0 || maxSideLen > originMaxSide) {
@@ -149,6 +150,7 @@ Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeDetectFast(JNIEnv *env, jobject 
     resize += 2 * padding;
     cv::Rect paddingRect(padding, padding, imgBGR.cols, imgBGR.rows);
     cv::Mat paddingSrc = makePadding(imgBGR, padding);
+    imgBGR.release();
     ScaleParam s = getScaleParam(paddingSrc, resize);
     OcrResult ocrResult = engine->detect(paddingSrc, paddingRect, s, boxScoreThresh, boxThresh,
                                          unClipRatio, doAngle, mostAngle, false);

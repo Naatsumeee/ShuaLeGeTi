@@ -53,9 +53,10 @@ void OcrLite::Logger(const char *format, ...) {
 
 std::vector<cv::Mat> getPartImages(cv::Mat &src, std::vector<TextBox> &textBoxes) {
     std::vector<cv::Mat> partImages;
+    partImages.reserve(textBoxes.size());
     for (int i = 0; i < textBoxes.size(); ++i) {
         cv::Mat partImg = getRotateCropImage(src, textBoxes[i].boxPoint);
-        partImages.emplace_back(partImg);
+        partImages.emplace_back(std::move(partImg));
     }
     return partImages;
 }
@@ -145,6 +146,7 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
     }
 
     std::vector<TextBlock> textBlocks;
+    textBlocks.reserve(textLines.size());
     for (int i = 0; i < textLines.size(); ++i) {
         std::vector<cv::Point> boxPoint = std::vector<cv::Point>(4);
         int padding = originRect.x;//padding conversion
@@ -152,10 +154,10 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
         boxPoint[1] = cv::Point(textBoxes[i].boxPoint[1].x - padding, textBoxes[i].boxPoint[1].y - padding);
         boxPoint[2] = cv::Point(textBoxes[i].boxPoint[2].x - padding, textBoxes[i].boxPoint[2].y - padding);
         boxPoint[3] = cv::Point(textBoxes[i].boxPoint[3].x - padding, textBoxes[i].boxPoint[3].y - padding);
-        TextBlock textBlock{boxPoint, textBoxes[i].score, angles[i].index, angles[i].score,
-                            angles[i].time, textLines[i].text, textLines[i].charScores, textLines[i].time,
+        TextBlock textBlock{std::move(boxPoint), textBoxes[i].score, angles[i].index, angles[i].score,
+                            angles[i].time, std::move(textLines[i].text), std::move(textLines[i].charScores), textLines[i].time,
                             angles[i].time + textLines[i].time};
-        textBlocks.emplace_back(textBlock);
+        textBlocks.emplace_back(std::move(textBlock));
     }
 
     double endTime = getCurrentTime();
@@ -184,5 +186,5 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
         strRes.append("\n");
     }
 
-    return OcrResult{dbNetTime, textBlocks, textBoxImg, fullTime, strRes};
+    return OcrResult{dbNetTime, std::move(textBlocks), textBoxImg, fullTime, std::move(strRes)};
 }

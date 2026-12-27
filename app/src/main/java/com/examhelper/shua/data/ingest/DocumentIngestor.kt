@@ -13,6 +13,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.joinAll
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.max
@@ -57,7 +59,6 @@ data class PdfScanInfo(
     val isLargeScan: Boolean
 )
 
-private data class RenderedPdfPage(val page: Int, val bitmap: Bitmap)
 private data class RecognizedPdfPage(val page: Int, val text: String)
 
 internal data class PdfTextLayer(
@@ -553,7 +554,10 @@ class DocumentIngestor(
         onFlushed: (Int, String) -> Unit
     ) = coroutineScope {
         val lanes = ocrEngine.concurrency.coerceIn(1, pages.size.coerceAtLeast(1))
-        val rendered = Channel<RenderedPdfPage>(Channel.RENDEZVOUS)
+        // 仅分发页码。先渲染再 send 会在所有 worker 繁忙时多持有一整页。
+        val pending = Channel<Int>(Channel.RENDEZVOUS)
+        val rendererLock = Mutex()
+        val pageCount = renderer.pageCount
         val recognized = Channel<RecognizedPdfPage>(lanes)
 
         val writer = launch {
@@ -581,11 +585,14 @@ class DocumentIngestor(
 
         val workers = List(lanes) {
             launch(Dispatchers.Default) {
-                for (page in rendered) {
-                    try {
+                var reusable: Bitmap? = null
+                try {
+                    for (page in pending) {
+                        val bitmap = rendererLock.withLock { renderPdfPage(renderer, page, reusable) }
+                        reusable = bitmap
                         val text = try {
                             // PDF 渲染页方向固定正向，关闭 AngleNet 方向分类以节省每行一次推理
-                            audit.page(page.page,page.bitmap,ocrEngine,false,::cropFiguresAndRebuildText)
+                            audit.page(page,bitmap,ocrEngine,false,::cropFiguresAndRebuildText)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (t: Throwable) {
@@ -596,43 +603,61 @@ class DocumentIngestor(
                             }
                             throw IllegalStateException("$hint：${t.message ?: t.javaClass.simpleName}", t)
                         }
-                        recognized.send(RecognizedPdfPage(page.page, text))
-                    } finally {
-                        page.bitmap.recycle()
+                        if (audit.throttle()) {
+                            bitmap.recycle()
+                            reusable = null
+                        }
+                        recognized.send(RecognizedPdfPage(page, text))
                     }
+                } finally {
+                    reusable?.recycle()
                 }
             }
         }
 
         try {
             for (pageIndex in pages) {
-                if (pageIndex - 1 >= renderer.pageCount) {
+                if (pageIndex - 1 >= pageCount) {
                     throw IllegalStateException("PDF 页数不一致：无法渲染第 $pageIndex 页")
                 }
-                rendered.send(RenderedPdfPage(pageIndex, renderPdfPage(renderer, pageIndex)))
+                pending.send(pageIndex)
             }
-            rendered.close()
+            pending.close()
             workers.joinAll()
         } finally {
-            rendered.close()
+            pending.close()
             recognized.close()
         }
         writer.join()
     }
 
-    private fun renderPdfPage(renderer: PdfRenderer, pageIndex: Int): Bitmap =
+    private fun renderPdfPage(renderer: PdfRenderer, pageIndex: Int, reusable: Bitmap? = null): Bitmap =
         renderer.openPage(pageIndex - 1).use { page ->
             // 开启配图提取时用 1800px 宽保证裁切清晰度，默认 1400px 兼顾速度与内存。
             val targetWidth = if (extractImages) 1800f else 1400f
             val scale = minOf(max(2f, targetWidth / page.width), kotlin.math.sqrt(6000000f / page.width / page.height), 8192f / max(page.width,page.height))
-            Bitmap.createBitmap(
-                (page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1),
-                Bitmap.Config.ARGB_8888
-            ).also { bitmap ->
-                bitmap.eraseColor(android.graphics.Color.WHITE)
+            val width = (page.width * scale).toInt().coerceAtLeast(1)
+            val height = (page.height * scale).toInt().coerceAtLeast(1)
+            val bitmap = pageBuffer(width, height, reusable)
+            try {
                 page.render(bitmap, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                bitmap
+            } catch (failure: Throwable) {
+                bitmap.recycle()
+                throw failure
             }
         }
+
+    internal fun pageBuffer(width: Int, height: Int, reusable: Bitmap?): Bitmap {
+        val target = if (reusable != null && !reusable.isRecycled &&
+            reusable.width == width && reusable.height == height) reusable else {
+            reusable?.recycle()
+            Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        }
+        // 透明内容会露出旧页，因此复用时也必须清成白色。
+        target.eraseColor(android.graphics.Color.WHITE)
+        return target
+    }
 
     private fun cropFiguresAndRebuildText(
         bitmap: Bitmap,
