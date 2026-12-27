@@ -647,7 +647,7 @@ fun ImportScreen(
                                 Text("OCR 引擎", style = serifTitle(15.sp, FontWeight.Medium), modifier = Modifier.weight(1f))
                                 SemanticChip(
                                     if (state.ocrEngine == "mlkit") "ML Kit" else
-                                        "RapidOCR · ${state.rapidOcrConcurrency} 路",
+                                        if(state.rapidOcrConcurrency==0) "RapidOCR · 智能" else "RapidOCR · ${state.rapidOcrConcurrency} 路",
                                     ChipTone.Brand
                                 )
                             }
@@ -666,6 +666,7 @@ fun ImportScreen(
                                 )
                             }
                                     when {
+                                        state.pdfMode!=0 -> Unit
                                         state.checkingOcrCache -> Row(
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
@@ -693,6 +694,10 @@ fun ImportScreen(
                                     }
                         }
                     }
+                }
+                val pdf = state.sourceName.contains(".pdf",true) || state.pendingQueue.any { it.displayName.contains(".pdf",true) }
+                if(pdf || state.pendingImageBatchDir!=null || state.sourceName.substringAfterLast('.').lowercase() in listOf("jpg","jpeg","png","webp")) {
+                    AdvancedOptions(pdf,state,vm)
                 }
                 if (state.pendingRawText == null) {
                     PaperCard(Modifier.fillMaxWidth()) {
@@ -799,7 +804,8 @@ fun ImportScreen(
                                 )
                             }
                             job?.message?.let {
-                                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(it.substringBefore('\n'), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if(it.contains('\n')) DetailText(it.substringAfter('\n'))
                             }
                             if (state.batchJobs.size > 1) {
                                 val doneCnt = state.batchJobs.count { it.stage == "DONE" || it.stage == "FAILED" || it.stage == "CANCELED" }
@@ -979,6 +985,9 @@ fun ImportScreen(
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                     contentPadding = PaddingValues(bottom = 6.dp)
                 ) {
+                    for (entry in state.batchJobs.ifEmpty { listOfNotNull(state.job) }.sortedByDescending { it.stage=="REVIEW" }) {
+                        item(key="review-"+entry.id) { ReviewCard(entry,vm) }
+                    }
                     if (report != null) {
                         item(key = "parse-report-header") {
                             ParseReportHeader(
@@ -1053,7 +1062,7 @@ fun ImportScreen(
                         }
                         Button(
                             onClick = { vm.save(onDone) },
-                            enabled = !state.isInsertMode || state.selectedPreviewIndices.isNotEmpty(),
+                            enabled = state.job?.stage!="REVIEW" && state.batchJobs.none { it.stage=="REVIEW" } && (!state.isInsertMode || state.selectedPreviewIndices.isNotEmpty()),
                             modifier = Modifier.weight(1.8f).heightIn(min = 48.dp),
                             shape = RoundedCornerShape(15.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = extra.terracotta)

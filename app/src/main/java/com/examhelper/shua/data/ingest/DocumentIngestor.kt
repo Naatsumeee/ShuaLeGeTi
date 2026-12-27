@@ -101,6 +101,8 @@ class DocumentIngestor(
     var extractImages: Boolean = false
 
     /** 提取出来的配图暂存目录（由调用方指定，通常为 AppStorage.importQuestionImagesDir） */
+    val audit = com.examhelper.shua.data.ocr.PageAudit()
+    private val uncertain = mutableSetOf<Int>()
     var imageOutputDir: java.io.File? = null
 
     suspend fun ingest(
@@ -350,7 +352,7 @@ class DocumentIngestor(
             // OCR 页补齐后才真正落盘，断点文件永远不会出现中间缺页。
             for (i in startPage..sliceEnd) {
                 val pageText = textByPage[i].orEmpty().trim()
-                if (pageText.length >= 20 && !TextDecoder.looksGarbled(pageText)) {
+                if (audit.mode == 2 || audit.mode == 0 && i !in uncertain && pageText.length >= 20 && !TextDecoder.looksGarbled(pageText)) {
                     if (extractImages && imageOutputDir != null) {
                         digitalPagesNeedFigures += i to pageText
                     } else {
@@ -403,7 +405,7 @@ class DocumentIngestor(
                 usedOcr = true
                 onProgress(
                     IngestProgress(
-                        "ocr", 0, sliceTotal,
+                        "ocr", sliceTotal-pagesToOcr.size, sliceTotal,
                         if (ocrEngine.displayLanes > 1) {
                             "RapidOCR 已启动 ${ocrEngine.displayLanes} 路并行识别"
                         } else {
@@ -468,12 +470,28 @@ class DocumentIngestor(
             val start = resumeFrom.coerceIn(1, total + 1)
             val end = (pageEnd ?: total).coerceIn(start - 1, total)
             if (start <= end) {
-                val stripper = PDFTextStripper()
+                if (audit.mode == 1) return PdfTextLayer(total, out)
+                var bodyChars = 0
+                val stripper = object: PDFTextStripper() {
+                    override fun processTextPosition(t: com.tom_roush.pdfbox.text.TextPosition) {
+                        if (t.yDirAdj in t.pageHeight*0.12f..t.pageHeight*0.88f) bodyChars += t.unicode.orEmpty().length
+                        super.processTextPosition(t)
+                    }
+                }
                 stripper.sortByPosition = true
                 for (i in start..end) {
                     stripper.startPage = i
                     stripper.endPage = i
-                    out[i] = runCatching { stripper.getText(doc) }.getOrDefault("")
+                    bodyChars = 0
+                    val text = runCatching { stripper.getText(doc) }.getOrDefault("")
+                    out[i] = text
+                    if (audit.enabled && audit.mode == 0) {
+                        val image = text.length < maxOf(100,(out[i-1]?.length ?: 0)/4) && runCatching {
+                            val resources = doc.getPage(i-1).resources
+                            resources.xObjectNames.any { resources.isImageXObject(it) }
+                        }.getOrDefault(false)
+                        if (!com.examhelper.shua.data.ocr.PageRules.trust(text.trim(),bodyChars,image,out[i-1]?.length ?: 0)) uncertain.add(i)
+                    }
                 }
             }
         }
@@ -514,9 +532,11 @@ class DocumentIngestor(
         val recognized = Channel<RecognizedPdfPage>(lanes)
 
         val writer = launch {
+            var finished=total-pages.size
             for (result in recognized) {
+                finished++
                 accumulator.putDelta(result.page, result.text)?.let { (flushed, delta) ->
-                    val rel = (flushed - startPage + 1).coerceAtLeast(1)
+                    val rel = finished
                     onProgress(
                         IngestProgress(
                             "ocr",
@@ -540,8 +560,7 @@ class DocumentIngestor(
                     try {
                         val text = try {
                             // PDF 渲染页方向固定正向，关闭 AngleNet 方向分类以节省每行一次推理
-                            val res = ocrEngine.recognize(page.bitmap, detectOrientation = false)
-                            cropFiguresAndRebuildText(page.bitmap, res)
+                            audit.page(page.page,page.bitmap,ocrEngine,false,::cropFiguresAndRebuildText)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (t: Throwable) {
@@ -580,9 +599,9 @@ class DocumentIngestor(
         renderer.openPage(pageIndex - 1).use { page ->
             // 开启配图提取时用 1800px 宽保证裁切清晰度，默认 1400px 兼顾速度与内存。
             val targetWidth = if (extractImages) 1800f else 1400f
-            val scale = max(2f, targetWidth / page.width)
+            val scale = minOf(max(2f, targetWidth / page.width), kotlin.math.sqrt(6000000f / page.width / page.height), 8192f / max(page.width,page.height))
             Bitmap.createBitmap(
-                (page.width * scale).toInt(), (page.height * scale).toInt(),
+                (page.width * scale).toInt().coerceAtLeast(1), (page.height * scale).toInt().coerceAtLeast(1),
                 Bitmap.Config.ARGB_8888
             ).also { bitmap ->
                 bitmap.eraseColor(android.graphics.Color.WHITE)
@@ -707,7 +726,7 @@ class DocumentIngestor(
         if (pendingPages.isNotEmpty()) {
             onProgress(
                 IngestProgress(
-                    "ocr", 0, total,
+                    "ocr", startPage-1, total,
                     if (ocrEngine.displayLanes > 1) "正在并行识别 ${pendingPages.size} 张图片…" else "准备识别 ${pendingPages.size} 张图片"
                 )
             )
@@ -717,11 +736,12 @@ class DocumentIngestor(
                 val recognized = Channel<RecognizedPdfPage>(lanes)
                 val writer = launch {
                     for (res in recognized) {
-                        accumulator.put(res.page, res.text)?.let { flushed ->
+                        accumulator.putDelta(res.page, res.text)?.let { (flushed,delta) ->
+                            onPageDelta?.invoke(flushed,delta)
                             onProgress(
                                 IngestProgress(
                                     "ocr",
-                                    (flushed - startPage + 1).coerceAtLeast(1),
+                                    flushed,
                                     total,
                                     "OCR 第 $flushed/$total 张图片"
                                 )
@@ -737,8 +757,7 @@ class DocumentIngestor(
                             val bitmap = decodeImageFile(file)
                                 ?: throw IllegalArgumentException("无法解码第 $pageNum 张图片")
                             try {
-                                val res = ocrEngine.recognize(bitmap)
-                                val text = cropFiguresAndRebuildText(bitmap, res)
+                                val text = audit.page(pageNum,bitmap,ocrEngine,true,::cropFiguresAndRebuildText)
                                 recognized.send(RecognizedPdfPage(pageNum, text))
                             } finally {
                                 bitmap.recycle()
@@ -766,7 +785,7 @@ class DocumentIngestor(
         val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
         android.graphics.BitmapFactory.decodeFile(file.absolutePath, bounds)
         var sample = 1
-        while (bounds.outWidth / sample > 2200) sample *= 2
+        while (bounds.outWidth / sample > 2200 || bounds.outHeight / sample > 8192 || bounds.outWidth.toLong()*bounds.outHeight/sample/sample > 6000000) sample *= 2
         val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
         android.graphics.BitmapFactory.decodeFile(file.absolutePath, opts)
     }.getOrNull()
@@ -776,10 +795,7 @@ class DocumentIngestor(
         val bitmap = decodeImage(uri)
             ?: throw IllegalArgumentException("无法解码图片")
         usedOcr = true
-        val res = ocrEngine.recognize(bitmap)
-        val text = cropFiguresAndRebuildText(bitmap, res)
-        bitmap.recycle()
-        return text
+        return try { audit.page(1,bitmap,ocrEngine,true,::cropFiguresAndRebuildText) } finally { bitmap.recycle() }
     }
 
     private fun decodeImage(uri: Uri): Bitmap? = runCatching {
@@ -790,7 +806,7 @@ class DocumentIngestor(
         var sample = 1
         // 上限 2200：RapidOcrEngine 的检测长边上限是 1920，
         // 解码时留一点余量（拍照常有边缘空白），再大只是白占内存。
-        while (bounds.outWidth / sample > 2200) sample *= 2
+        while (bounds.outWidth / sample > 2200 || bounds.outHeight / sample > 8192 || bounds.outWidth.toLong()*bounds.outHeight/sample/sample > 6000000) sample *= 2
         val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
         context.contentResolver.openInputStream(uri)?.use {
             android.graphics.BitmapFactory.decodeStream(it, null, opts)

@@ -465,7 +465,7 @@ fun BankListScreen(
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             SemanticChip(
-                                                if (job.stage == "DONE") "待确认" else "进行中",
+                                                if (job.stage == "DONE") "待确认" else if(job.stage=="REVIEW") "待复核" else "进行中",
                                                 if (job.stage == "DONE") ChipTone.Brand else ChipTone.Amber
                                             )
                                             Spacer(Modifier.width(8.dp))

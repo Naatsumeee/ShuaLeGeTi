@@ -176,7 +176,7 @@ object AppStorage {
         val now = System.currentTimeMillis()
         // temp 目录含 camera 子目录，递归清理（CameraX/相机可能留下 0 字节废文件）
         runCatching { purge(tempDir(context), now - TEMP_RETENTION_MS, recursive = true) }
-        runCatching { purge(importDir(context), now - IMPORT_RETENTION_MS) }
+        runCatching { purge(importDir(context), now - IMPORT_RETENTION_MS, recursive = true) }
         runCatching { purge(ocrCacheDir(context), now - OCR_RETENTION_MS) }
         runCatching { purge(sfxDir(context), now - IMPORT_RETENTION_MS) }
         // 旧版本曾把中间文件直接堆在 cacheDir 根目录（import_raw_* / import_parsed_* /
@@ -197,7 +197,10 @@ object AppStorage {
     }
 
     /** 删除导入任务的全部中间产物（任务结束或被用户丢弃时调用） */
+    fun reviewDir(context: Context, jobId: String) = ensureDir(File(importDir(context), "review_$jobId"))
+
     fun deleteImportArtifacts(context: Context, jobId: String) {
+        runCatching { reviewDir(context,jobId).deleteRecursively() }
         runCatching { importRawFile(context, jobId).delete() }
         runCatching { importRawPartFile(context, jobId).delete() }
         runCatching { importOcrProgressFile(context, jobId).delete() }
@@ -224,7 +227,7 @@ object AppStorage {
         dir.listFiles()?.forEach { f ->
             if (f.isDirectory) {
                 if (recursive) purge(f, threshold, recursive = true)
-                if (f.listFiles()?.isEmpty() == true) f.delete()
+                if (f.lastModified()<threshold && f.listFiles()?.isEmpty() == true) f.delete()
             } else if (f.lastModified() < threshold) {
                 f.delete()
             }

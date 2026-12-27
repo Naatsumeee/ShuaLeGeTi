@@ -24,6 +24,7 @@ data class OcrPageResult(
     val pageWidth: Int,
     val pageHeight: Int,
     /** 版面分析结论；不做版面分析的引擎（ML Kit）保持 [PageLayout.NONE] */
+    val poor:Boolean = false,
     val layout: PageLayout = PageLayout.NONE
 )
 

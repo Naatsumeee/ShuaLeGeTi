@@ -210,7 +210,7 @@ private fun FloatingDock(tabs: List<DockTab>, currentRoute: String?, onSelect: (
 }
 
 @Composable
-fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
+fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f, reviewId:String?=null,onReviewed:()->Unit={}) {
     val density = LocalDensity.current
     val effectiveScale = uiScale.coerceIn(0.8f, 1.25f)
     val settings by remember { ShuaApp.instance.container.settings.settings }
@@ -223,6 +223,13 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f) {
         LocalDensity provides Density(density.density * effectiveScale, fontScale)
     ) {
         val navController = rememberNavController()
+        androidx.compose.runtime.LaunchedEffect(reviewId) {
+            if(reviewId!=null && reviewId.matches(Regex("[a-zA-Z0-9_-]{1,64}"))) {
+                if(ShuaApp.instance.container.database.importJobDao().getById(reviewId)!=null)
+                    navController.navigate(Routes.importFile(reviewId))
+                onReviewed()
+            }
+        }
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
         val configuration = LocalConfiguration.current

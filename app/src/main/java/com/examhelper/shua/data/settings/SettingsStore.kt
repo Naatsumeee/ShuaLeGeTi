@@ -135,7 +135,7 @@ class SettingsStore(private val context: Context) {
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
         AppSettings(
             ocrEngine = p[Keys.OCR_ENGINE] ?: OcrEngine.RAPID_OCR,
-            rapidOcrConcurrency = (p[Keys.RAPID_OCR_CONCURRENCY] ?: 1).coerceIn(1, 4),
+            rapidOcrConcurrency = (p[Keys.RAPID_OCR_CONCURRENCY] ?: if (p.asMap().isEmpty()) 0 else 1).coerceIn(0, 4),
             speedModeSeconds = (p[Keys.SPEED_SECONDS] ?: 2).coerceIn(1, 10),
             sanShengLiuBu = p[Keys.SAN_SHENG] ?: false,
             parseConcurrency = (p[Keys.PARSE_CONCURRENCY] ?: 4).coerceIn(1, 8),
@@ -194,7 +194,7 @@ class SettingsStore(private val context: Context) {
 
     suspend fun setOcrEngine(v: String) = context.dataStore.edit { it[Keys.OCR_ENGINE] = v }
     suspend fun setRapidOcrConcurrency(v: Int) =
-        context.dataStore.edit { it[Keys.RAPID_OCR_CONCURRENCY] = v.coerceIn(1, 4) }
+        context.dataStore.edit { it[Keys.RAPID_OCR_CONCURRENCY] = v.coerceIn(0, 4) }
     suspend fun setSpeedSeconds(v: Int) = context.dataStore.edit { it[Keys.SPEED_SECONDS] = v.coerceIn(1, 10) }
     suspend fun setSanShengLiuBu(v: Boolean) = context.dataStore.edit { it[Keys.SAN_SHENG] = v }
     suspend fun setParseConcurrency(v: Int) = context.dataStore.edit { it[Keys.PARSE_CONCURRENCY] = v.coerceIn(1, 8) }

@@ -5,6 +5,7 @@ import java.util.concurrent.atomic.AtomicReferenceArray
 import kotlin.math.roundToInt
 
 enum class DiagnosticEvent {
+    OCR_START, OCR_RETRY, OCR_LIMITED, OCR_END, OCR_REVIEW, OCR_ERROR,
     APP_STARTED,
     APP_FOREGROUND,
     APP_BACKGROUND,
@@ -37,14 +38,16 @@ internal data class DiagnosticLayout(val widthDp: Int, val heightDp: Int, val fo
     }
 }
 
+internal data class OcrSample(val page:Int,val width:Int,val height:Int,val elapsedMs:Long,val low:Boolean)
+
 internal class DiagnosticRing(private val capacity: Int) {
     private data class Entry(
         val sequence: Long,
         val elapsedMs: Long,
         val event: DiagnosticEvent?,
-        val layout: DiagnosticLayout?
+        val layout: DiagnosticLayout?, val ocr:OcrSample?
     ) {
-        fun format(): String = if (layout != null) {
+        fun format(): String = if(ocr!=null) "+$elapsedMs ms OCR $ocr" else if (layout != null) {
             "+${elapsedMs}ms STUDY_LAYOUT ${layout.format()}"
         } else {
             "+${elapsedMs}ms ${event?.name}"
@@ -60,10 +63,12 @@ internal class DiagnosticRing(private val capacity: Int) {
 
     fun add(elapsedMs: Long, layout: DiagnosticLayout) = add(elapsedMs, null, layout)
 
-    private fun add(elapsedMs: Long, event: DiagnosticEvent?, layout: DiagnosticLayout?) {
+    fun add(elapsedMs:Long,ocr:OcrSample)=add(elapsedMs,null,null,ocr)
+
+    private fun add(elapsedMs: Long, event: DiagnosticEvent?, layout: DiagnosticLayout?, ocr:OcrSample?=null) {
         val sequence = head.incrementAndGet()
         val index = (sequence % capacity).toInt()
-        val entry = Entry(sequence, elapsedMs, event, layout)
+        val entry = Entry(sequence, elapsedMs, event, layout,ocr)
         while (sequence > clearedThrough.get()) {
             val previous = entries.get(index)
             if (previous != null && previous.sequence >= sequence) break

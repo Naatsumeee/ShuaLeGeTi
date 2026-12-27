@@ -159,6 +159,11 @@ private class RapidOcrWorker(
         }
 
         OcrPageResult(
+            poor = result.textBlocks.let { lines ->
+                val total = lines.sumOf { it.charScores.size }
+                (total >= 10 && lines.sumOf { it.charScores.count { c -> c < 0.65f } } > total/5) ||
+                    (lines.size >= 5 && lines.count { it.boxScore < 0.60f } > lines.size/2)
+            },
             text = MlKitOcrEngine.rebuildReadingOrder(blocks, bitmap.width, layout),
             blocks = blocks,
             pageWidth = bitmap.width,

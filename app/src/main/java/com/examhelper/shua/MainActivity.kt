@@ -22,8 +22,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private val review = mutableStateOf<String?>(null)
+    override fun onNewIntent(intent:android.content.Intent) {
+        super.onNewIntent(intent)
+        review.value=intent.getStringExtra("reviewJob")
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if(savedInstanceState==null) review.value=intent.getStringExtra("reviewJob")
         enableEdgeToEdge()
         setContent {
             val settings by remember { ShuaApp.instance.container.settings.settings }
@@ -58,7 +64,7 @@ class MainActivity : ComponentActivity() {
                 uiStyle = settings.uiStyle,
                 customTheme = if (settings.customThemeEnabled) settings.customTheme else null
             ) {
-                AppRoot(fontScale = settings.fontScale, uiScale = settings.uiScale)
+                AppRoot(fontScale = settings.fontScale, uiScale = settings.uiScale,reviewId=review.value,onReviewed={review.value=null})
                 updateInfo?.let { info ->
                     UpdateAvailableDialog(
                         info = info,

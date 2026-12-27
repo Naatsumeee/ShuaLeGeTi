@@ -95,6 +95,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val concurrency: Int = 4,
         /** 本次导入使用的 OCR 引擎 */
         val ocrEngine: String = com.examhelper.shua.data.settings.OcrEngine.RAPID_OCR,
+        val pdfMode:Int=0,
+        val checkFirst:Boolean=false,
         val rapidOcrConcurrency: Int = 1,
         val ocrFingerprint: String? = null,
         val cachedOcrAt: Long? = null,
@@ -173,13 +175,21 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** 恢复某个已有任务（从题库 banner 点入） */
+    fun options(mode:Int, check:Boolean) {
+        _state.value = _state.value.copy(pdfMode=mode,checkFirst=check)
+    }
+    private fun persist(uri:Uri):Boolean = runCatching {
+        getApplication<Application>().contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        true
+    }.getOrDefault(false)
+
     fun resumeJob(jobId: String) {
         viewModelScope.launch {
             val job = jobDao.getById(jobId) ?: return@launch
             val preview = readPreview(job)
             _state.value = _state.value.copy(
                 stage = when (job.stage) {
-                    "DONE" -> Stage.PREVIEW
+                    "DONE","REVIEW" -> Stage.PREVIEW
                     "CANCELED" -> if (preview.isEmpty()) Stage.IDLE else Stage.PREVIEW
                     "FAILED" -> Stage.PREVIEW
                     else -> Stage.RUNNING
@@ -925,6 +935,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     if (firstJobId == null) firstJobId = jid
                     batchIds += jid
                     val stagedPath = withContext(Dispatchers.IO) {
+                        if (persist(item.uri)) return@withContext null
                         val ext = item.displayName.substringBefore(" · 第").substringAfterLast('.', "bin")
                         val target = AppStorage.importStagedSourceFile(getApplication(), jid, ext)
                         runCatching {
@@ -946,6 +957,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                             extractImages = s.extractImages
                         )
                     )
+                    if(item.displayName.contains(".pdf",true) || item.displayName.substringAfterLast('.').lowercase() in listOf("jpg","jpeg","webp","png"))
+                        com.examhelper.shua.data.importjob.ReviewStore(getApplication(),jid).options.writeText((s.pdfMode+if(s.checkFirst)10 else 0).toString())
                     ImportPipelineWorker.enqueue(
                         context = getApplication(),
                         jobId = jid,
@@ -957,6 +970,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                         concurrency = s.concurrency,
                         ocrEngine = ocrEngine,
                         ocrConcurrency = ocrConcurrency,
+                        ocrFingerprint = if(item.displayName.contains(".pdf",true)) withContext(Dispatchers.IO){OcrCache.fingerprint(getApplication(),item.uri)} else null,
                         imageBatchDir = null,
                         extractImages = s.extractImages,
                         dedupOnImport = s.dedupOnImport,
@@ -998,9 +1012,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     AppStorage.importRawFile(getApplication(), jobId).writeText(pendingRaw)
                 }
             }
-            val stagedPath = if (uri != null && s.sourceName.lowercase().endsWith(".pdf")) {
+            val stagedPath = if (uri != null && s.sourceName.substringAfterLast('.').lowercase() in listOf("pdf","jpeg","png","webp","jpg")) {
                 withContext(Dispatchers.IO) {
-                    val target = AppStorage.importStagedSourceFile(getApplication(), jobId, "pdf")
+                    if (persist(uri)) return@withContext null
+                    val target = AppStorage.importStagedSourceFile(getApplication(), jobId, s.sourceName.substringAfterLast('.',"bin"))
                     runCatching {
                         getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
                             target.outputStream().use { input.copyTo(it) }
@@ -1018,6 +1033,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     extractImages = s.extractImages
                 )
             )
+            if(batchDir!=null || uri!=null && (s.sourceName.contains(".pdf",true) || s.sourceName.substringAfterLast('.').lowercase() in listOf("jpg","jpeg","webp","png")))
+                com.examhelper.shua.data.importjob.ReviewStore(getApplication(),jobId).options.writeText((s.pdfMode+if(s.checkFirst)10 else 0).toString())
             ImportPipelineWorker.enqueue(
                 context = getApplication(),
                 jobId = jobId, uri = uri,
@@ -1135,7 +1152,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     val allCanceled = ordered.all { it.stage == "CANCELED" }
                     _state.value = _state.value.copy(
-                        job = doneJobs.lastOrNull() ?: ordered.last(),
+                        job = ordered.firstOrNull { it.stage=="REVIEW" } ?: doneJobs.lastOrNull() ?: ordered.last(),
                         batchJobs = ordered,
                         preview = mergedPreview,
                         log = newLog,
@@ -1176,7 +1193,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     parseReport = ParseReport.decode(job.parseReportJson),
                     log = newLog,
                     stage = when {
-                        job.stage == "DONE" -> Stage.PREVIEW
+                        job.stage == "DONE" || job.stage=="REVIEW" -> Stage.PREVIEW
                         job.stage == "INGEST" || job.stage == "PARSE" -> Stage.RUNNING
                         job.stage == "FAILED" -> Stage.PREVIEW
                         job.stage == "CANCELED" -> if (preview.isEmpty()) Stage.IDLE else Stage.PREVIEW
@@ -1235,10 +1252,15 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
 
     /** 取消后继续 / 失败段重跑（从 meta_*.json 恢复原始参数与页段） */
     fun resumeJob() {
-        val jid = _state.value.jobId ?: return
+        if(_state.value.jobId==null)return
+        restart(_state.value.job ?: return)
+    }
+    fun restart(job:ImportJob) {
+        val jid=job.id
         val s = _state.value
-        val job = _state.value.job
         viewModelScope.launch {
+            if(jobDao.getById(job.id)?.stage in listOf("INGEST","PARSE")) return@launch
+            jobDao.upsert(job.copy(stage="PARSE",message="等待解析",errorMessage=null))
             val meta = ImportPipelineWorker.loadMeta(getApplication(), jid)
             ImportPipelineWorker.enqueue(
                 context = getApplication(),
@@ -1266,7 +1288,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     fun save(onDone: () -> Unit) {
         val s = _state.value
         val job = s.job
-        if (s.stage == Stage.SAVING) return
+        if (s.stage == Stage.SAVING || s.job?.stage=="REVIEW" || s.batchJobs.any { it.stage=="REVIEW" }) return
 
         // 批量队列模式：所有已完成文件统一按队列顺序落库
         if (s.batchJobIds.size > 1 && s.batchJobs.isNotEmpty()) {
@@ -1404,7 +1426,12 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         }
         ImportPipelineWorker.cancel(getApplication(), jid)
         viewModelScope.launch {
-            val job = s.job ?: jobDao.getById(jid)
+            for(other in s.batchJobs.filter { it.id!=jid }) {
+                ImportPipelineWorker.cancel(getApplication(),other.id)
+                cleanupJobFiles(other)
+                jobDao.delete(other.id)
+            }
+            val job = jobDao.getById(jid)
             if (job != null) cleanupJobFiles(job)
             com.examhelper.shua.data.storage.AppStorage.deleteImportArtifacts(getApplication(), jid)
             jobDao.delete(jid)

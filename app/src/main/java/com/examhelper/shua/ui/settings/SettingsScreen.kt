@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -677,26 +678,26 @@ fun SettingsScreen(
                                         fontWeight = FontWeight.Medium
                                     )
                                     Text(
-                                        "仅影响多页 PDF 扫描件；单张照片和 ML Kit 始终单路",
+                                        "智能模式按设备能力选档，温度或内存压力过高时限速。ML Kit 固定单路",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                MonoText("${ui.rapidOcrConcurrency} 路", color = extra.terracotta)
+                                MonoText(if (ui.rapidOcrConcurrency == 0) "智能" else "${ui.rapidOcrConcurrency} 路", color = extra.terracotta)
                             }
-                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                (1..4).forEach { lanes ->
+                            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                (0..4).forEach { lanes ->
                                     FilterChip(
                                         selected = ui.rapidOcrConcurrency == lanes,
                                         onClick = {
-                                            if (lanes == 1) {
-                                                vm.setRapidOcrConcurrency(1)
+                                            if (lanes <= 1) {
+                                                vm.setRapidOcrConcurrency(lanes)
                                                 vm.clearRapidOcrInterrupted()
                                             } else {
                                                 pendingRapidOcrConcurrency = lanes
                                             }
                                         },
-                                        label = { Text("$lanes 路") }
+                                        label = { Text(if (lanes == 0) "智能" else "$lanes 路") }
                                     )
                                 }
                             }
@@ -928,7 +929,7 @@ fun SettingsScreen(
         ConfirmDialog(
             title = "启用 RapidOCR $lanes 路并发",
             text = if (lanes >= 4) {
-                "4 路会同时加载 4 套 OCR 与版面模型，低端机可能明显卡顿、内存不足或闪退。建议只在旗舰机上试用；若发生闪退，请回到这里切回 1 路。"
+                "4 路会增加识别线程与缓冲区开销，低端机可能明显卡顿、内存不足或闪退。建议只在旗舰机上试用；若发生闪退，请回到这里切回 1 路。"
             } else {
                 "多路会并行占用更多 CPU 与内存，老旧机型可能卡顿或闪退。建议先用较短扫描件测试；若发生闪退，请回到这里切回 1 路。"
             },

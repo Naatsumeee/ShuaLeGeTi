@@ -21,6 +21,7 @@ import com.examhelper.shua.data.db.ImportJob
 import com.examhelper.shua.data.generate.Cost
 import com.examhelper.shua.data.ingest.DocumentIngestor
 import com.examhelper.shua.data.model.JsonCodec
+import com.examhelper.shua.data.diagnostics.*
 import com.examhelper.shua.data.model.ParsedLine
 import com.examhelper.shua.data.parse.ChunkPlanner
 import com.examhelper.shua.data.parse.ChunkWorkResult
@@ -156,7 +157,7 @@ class ImportPipelineWorker(
                     providerId = providerId,
                     concurrency = concurrency,
                     ocrEngine = ocrEngine,
-                    ocrConcurrency = ocrConcurrency.coerceIn(1, 4),
+                    ocrConcurrency = ocrConcurrency.coerceIn(0, 4),
                     ocrFingerprint = ocrFingerprint,
                     reuseCachedOcr = reuseCachedOcr,
                     imageBatchDir = imageBatchDir,
@@ -178,7 +179,7 @@ class ImportPipelineWorker(
                         KEY_PROVIDER_ID to providerId,
                         KEY_CONCURRENCY to concurrency,
                         KEY_OCR_ENGINE to ocrEngine,
-                        KEY_OCR_CONCURRENCY to ocrConcurrency.coerceIn(1, 4),
+                        KEY_OCR_CONCURRENCY to ocrConcurrency.coerceIn(0, 4),
                         KEY_OCR_FINGERPRINT to (ocrFingerprint ?: ""),
                         KEY_REUSE_CACHED_OCR to reuseCachedOcr,
                         KEY_IMAGE_BATCH_DIR to (imageBatchDir ?: ""),
@@ -275,7 +276,11 @@ class ImportPipelineWorker(
         val providerId = inputData.getLong(KEY_PROVIDER_ID, -1L)
         val concurrency = inputData.getInt(KEY_CONCURRENCY, 4).coerceIn(1, 8)
         val ocrEngine = inputData.getString(KEY_OCR_ENGINE) ?: "rapidocr"
-        val requestedOcrConcurrency = inputData.getInt(KEY_OCR_CONCURRENCY, 1).coerceIn(1, 4)
+        val review = ReviewStore(applicationContext,jobId)
+        val budget = DeviceBudget(applicationContext)
+        val requestedOcrConcurrency = inputData.getInt(KEY_OCR_CONCURRENCY, 1).coerceIn(0, 4).let {
+            if(it==0) budget.level() else if(budget.limited()) 1 else it
+        }
         val rapidOcrConcurrency = if (
             ocrEngine != "mlkit" &&
             requestedOcrConcurrency > 1 &&
@@ -291,14 +296,14 @@ class ImportPipelineWorker(
             requestedOcrConcurrency
         }
         val ocrFingerprint = inputData.getString(KEY_OCR_FINGERPRINT).orEmpty()
-        val reuseCachedOcr = inputData.getBoolean(KEY_REUSE_CACHED_OCR, false)
+        val reuseCachedOcr = review.mode==0 && inputData.getBoolean(KEY_REUSE_CACHED_OCR, false)
         val extractImages = inputData.getBoolean(KEY_EXTRACT_IMAGES, false)
         val dedupOnImport = inputData.getBoolean(KEY_DEDUP_ON_IMPORT, false)
         val pageStart = inputData.getInt(KEY_PAGE_START, 1).coerceAtLeast(1)
         val rawPageEnd = inputData.getInt(KEY_PAGE_END, -1)
         val pageEnd = if (rawPageEnd > 0) rawPageEnd else null
         val isSliced = pageStart > 1 || pageEnd != null
-        val cacheFingerprint = if (isSliced && ocrFingerprint.isNotBlank()) {
+        val cacheFingerprint = if (review.mode!=0) "" else if (isSliced && ocrFingerprint.isNotBlank()) {
             "${ocrFingerprint}_p${pageStart}-${pageEnd ?: "end"}"
         } else ocrFingerprint
         val stagedSourcePath = inputData.getString(KEY_STAGED_SOURCE_PATH)?.takeIf { it.isNotBlank() }
@@ -357,7 +362,15 @@ class ImportPipelineWorker(
                     try {
                         // 增量追加写盘至 raw_*.part，仅完成后原子改名为 raw_*.txt；
                         // 修复旧版第 1 页就写 raw.txt 导致 !raw.exists() 断点续传成死代码的 Bug。
+                        LocalDiagnostics.record(DiagnosticEvent.OCR_START)
+                        val startTime = android.os.SystemClock.elapsedRealtime()
+                        var baseline = -1
+                        var baseTime = startTime
                         val ingestor = DocumentIngestor(applicationContext, ocr).apply {
+                            audit.mode = review.mode
+                            audit.enabled = review.options.exists()
+                            audit.throttle = budget::limited
+                            audit.save = { n,entry -> review.note(n).writeText(entry) }
                             this.extractImages = extractImages
                             this.pageStart = pageStart
                             this.pageEnd = pageEnd
@@ -384,7 +397,19 @@ class ImportPipelineWorker(
                                 progressFile.writeText(page.toString())
                             }
                         }
-                        val ingestProgress: suspend (com.examhelper.shua.data.ingest.IngestProgress) -> Unit = { p ->
+                        val ingestProgress: suspend (com.examhelper.shua.data.ingest.IngestProgress) -> Unit = { event ->
+                            val p = if(event.stage=="ocr" && event.total>0) {
+                                val now=android.os.SystemClock.elapsedRealtime()
+                                if(baseline<0){ baseline=event.current; baseTime=now }
+                                val elapsed=(now-baseTime)/1000.0
+                                val count=event.current-baseline
+                                val avg=elapsed/count.coerceAtLeast(1)
+                                val sec=(avg*(event.total-event.current)).toInt().coerceAtLeast(0)
+                                val eta=if(count<3) "正在估算" else "预计剩余 "+sec/60+"分"+sec%60+"秒"
+                                val improvements=ingestor.audit.notes.values.count { it.startsWith("+") }
+                                val details="$ocrEngine · "+ocr.displayLanes+" 路 · "+budget.status+" · 已运行 "+(now-startTime)/1000+" 秒 · "+("%.1f".format(avg))+" 秒/页 · 自动优化 "+improvements+" 页"
+                                event.copy(message="OCR "+event.current+"/"+event.total+" 页 · "+event.current*100/event.total+"% · "+eta+"\n"+details)
+                            } else event
                             runCatching {
                                 updateJob(jobId) {
                                     it.copy(
@@ -396,7 +421,7 @@ class ImportPipelineWorker(
                                 }
                             }
                             runCatching {
-                                setForeground(foregroundInfo(p.message, p.current, p.total))
+                                setForeground(foregroundInfo(p.message.substringBefore('\n'), p.current, p.total))
                             }
                         }
                         val freshText = if (imageBatchDir != null) {
@@ -408,7 +433,7 @@ class ImportPipelineWorker(
                         } else {
                             ingestor.ingest(sourceUri!!, ingestProgress)
                         }
-                        if (ingestor.usedOcr && cacheFingerprint.isNotBlank()) {
+                        if (ingestor.usedOcr && cacheFingerprint.isNotBlank() && !extractImages && ingestor.audit.notes.values.all { it.isBlank() || it.startsWith("+") }) {
                             OcrCache.write(applicationContext, cacheFingerprint, ocrEngine, freshText)
                         }
                         ocrSucceeded = true
@@ -430,9 +455,19 @@ class ImportPipelineWorker(
                     raw.writeText(text, Charsets.UTF_8)
                     rawPart.delete()
                 }
-                stagedFile?.delete()
+                LocalDiagnostics.record(DiagnosticEvent.OCR_END)
+                if (!review.options.exists()) stagedFile?.delete()
             }
 
+            if(review.options.exists() && !review.ready.exists()) {
+                if(review.assess(raw.readText())) {
+                    LocalDiagnostics.record(DiagnosticEvent.OCR_REVIEW)
+                    updateJob(jobId) { it.copy(stage="REVIEW",rawTextPath=raw.absolutePath,message="识别完成，请检查原文后继续解析") }
+                    notifyDone(jobId,bankName,-1)
+                    return Result.success()
+                }
+                review.ready.writeText("ok")
+            }
             // ---------- 阶段 2：解析 ----------
             val parsed = parsedFile(jobId)
             val text = raw.readText()
@@ -494,6 +529,14 @@ class ImportPipelineWorker(
                 )
             }
 
+            if (review.options.exists()) {
+                val prompt = container.settings.settings.first().customParsePrompt
+                val key = OcrCache.fingerprint((provider.id.toString()+"|"+provider.model+"|"+prompt+"|"+dedupOnImport).toByteArray())
+                if(review.previous.exists() && review.profile.exists() && review.profile.readText()!=key && parsed.exists() && parsed.length()>1) {
+                    return fail(jobId,"解析配置已变化，请恢复原模型或重新确认全文解析")
+                }
+                review.profile.writeText(key)
+            }
             val chunkList = ChunkPlanner.plan(text, LlmQuestionParser.CHUNK_SIZE)
             val chunks = chunkList.map { it.text }
             val doneChunks = if (parsed.exists()) {
@@ -754,6 +797,7 @@ class ImportPipelineWorker(
 
             if (isStopped) {
                 drainTail()
+                if(review.previous.exists()) return fail(jobId,"已取消")
                 updateJob(jobId) {
                     val u = parser.snapshotUsage()
                     it.copy(
@@ -771,6 +815,8 @@ class ImportPipelineWorker(
 
             // 跨块收口：同一道题被相邻分段重复解析的合并成一条；原文答案集中
             // 给在文末的，按题号回填到前面缺答案的题目上。
+            if(review.previous.exists() && failCount>0) return fail(jobId,"重解析有失败段")
+            if(review.options.exists() && parsed.exists()) parsed.copyTo(review.original,true)
             var finalLines = JsonCodec.readParsedLines(parsed)
             var totalParsed = finalLines.size
             var dedupRemoved = 0
@@ -827,6 +873,7 @@ class ImportPipelineWorker(
                 return fail(jobId, "AI 解析全部失败（$detail）")
             }
             if (finalLines.isEmpty()) {
+                if(review.previous.exists()) return fail(jobId,"未识别到题目")
                 runCatching { parsed.writeText("") }
                 val report = ParseReportBuilder.build(chunkList, text, emptyList(), failedChunks)
                 drainTail()
@@ -884,11 +931,15 @@ class ImportPipelineWorker(
                         costYuan?.let { " · 参考成本 ${Cost.format(it)} 元" }.orEmpty()
                 )
             }
+            review.finish()
             notifyDone(jobId, bankName, totalParsed)
             return Result.success()
         } catch (e: kotlinx.coroutines.CancellationException) {
             streamTailScope?.cancel()
-            updateJob(jobId) { it.copy(stage = "CANCELED", message = "已取消（进度已保存，可继续）") }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                val restored=review.rollback()
+                updateJob(jobId) { if(restored) it.copy(stage="DONE",message="已恢复上次预览") else it.copy(stage = "CANCELED", message = "已取消（进度已保存，可继续）") }
+            }
             throw e
         } catch (e: Exception) {
             streamTailScope?.cancel()
@@ -897,6 +948,11 @@ class ImportPipelineWorker(
     }
 
     private suspend fun fail(jobId: String, message: String): Result {
+        LocalDiagnostics.record(DiagnosticEvent.OCR_ERROR)
+        if (ReviewStore(applicationContext,jobId).rollback()) {
+            updateJob(jobId) { it.copy(stage="DONE",message="已恢复上次预览：$message",streamTail=null) }
+            return Result.success()
+        }
         updateJob(jobId) { it.copy(stage = "FAILED", errorMessage = message) }
         return Result.failure()
     }
@@ -1025,6 +1081,7 @@ class ImportPipelineWorker(
         }
         val questions = offlineParsed
         if (questions.isEmpty()) {
+            if(ReviewStore(applicationContext,jobId).previous.exists()) return fail(jobId,"未识别到题目")
             parsed.writeText("")
             updateJob(jobId) {
                 it.copy(
@@ -1075,6 +1132,7 @@ class ImportPipelineWorker(
                 }
             )
         }
+        ReviewStore(applicationContext,jobId).finish()
         notifyDone(jobId, bankName, questions.size)
         return Result.success()
     }
@@ -1139,10 +1197,11 @@ class ImportPipelineWorker(
                 NotificationChannel(CHANNEL_ID, "题库导入", NotificationManager.IMPORTANCE_LOW)
             )
             nm.notify(
-                NOTIFICATION_ID + 1,
+                if(count<0) jobId.hashCode() else NOTIFICATION_ID + 1,
                 Notification.Builder(applicationContext, CHANNEL_ID)
-                    .setContentTitle("解析完成：${count}题")
-                    .setContentText("《$bankName》已就绪，点击回到应用确认导入")
+                    .setContentIntent(android.app.PendingIntent.getActivity(applicationContext,jobId.hashCode(),android.content.Intent(applicationContext,com.examhelper.shua.MainActivity::class.java).putExtra("reviewJob",jobId).addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP),android.app.PendingIntent.FLAG_IMMUTABLE))
+                    .setContentTitle(if(count<0) "识别结果待检查" else "解析完成：${count}题")
+                    .setContentText(if(count<0) "《$bankName》请复核后继续" else "《$bankName》已就绪，点击回到应用确认导入")
                     .setSmallIcon(R.drawable.ic_launcher_foreground)
                     .setAutoCancel(true)
                     .build()
