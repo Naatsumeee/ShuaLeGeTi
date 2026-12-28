@@ -79,26 +79,27 @@ object ChunkPlanner {
         planInternal(text,size,overlapLines,false)
 
     /** 新导入缩短章节优先窗口。旧任务和其他调用方保留原切点。 */
-    internal fun importPlan(text: String, size: Int, compact: Boolean) =
-        planInternal(text, size, DEFAULT_OVERLAP_LINES, false, compact = compact)
+    internal fun importPlan(text: String, size: Int, compact: Boolean, grouped: Boolean = false) =
+        planInternal(text, size, DEFAULT_OVERLAP_LINES, false, compact = compact, grouped = grouped)
 
     /** Only boundaries that no later page can move. Never submit a partial last question. */
     internal fun stablePrefix(text: String, size: Int): List<Chunk> =
         planInternal(text,size,DEFAULT_OVERLAP_LINES,true)
 
     // Stable cuts are always on a boundary, so the only state crossing a cut is its heading.
-    internal class Cursor(private val size: Int, private val compact: Boolean = false) {
+    internal class Cursor(private val size: Int, private val compact: Boolean = false, private val grouped: Boolean = false) {
         private val tail = StringBuilder()
         private var offset = 0
         private var count = 0
         private var heading: String? = null
+        private var lastSection: String? = null
         private var threshold = size
 
         fun append(delta: String): List<Chunk> {
             tail.append(delta)
             if (tail.length < threshold) return emptyList()
             val source = tail.toString()
-            val parts = planInternal(source, size, DEFAULT_OVERLAP_LINES, true, heading, compact)
+            val parts = planInternal(source, size, DEFAULT_OVERLAP_LINES, true, heading, compact, grouped, lastSection)
             if (parts.isEmpty()) {
                 threshold = tail.length + if (compact) 1 else size / 3
                 return emptyList()
@@ -108,6 +109,10 @@ object ChunkPlanner {
             val consumed = parts.last().endLine + 1
             val lines = source.lines()
             heading = sectionOf(lines, consumed - 1, heading)
+            if (grouped) {
+                val last = (consumed - 1 downTo 0).firstOrNull { isSectionStart(lines[it]) }
+                if (last != null) lastSection = lines[last].trim()
+            }
             offset += consumed
             tail.clear()
             tail.append(lines.subList(consumed, lines.size).joinToString("\n"))
@@ -116,7 +121,54 @@ object ChunkPlanner {
         }
     }
 
-    private fun planInternal(text: String, size: Int, overlapLines: Int, partial: Boolean, inherited: String? = null, compact: Boolean = false): List<Chunk> {
+    private val sharedRange = Regex(
+        """^\s*[（(【\[]?\s*第?\s*(\d{1,4})\s*[-~～—–至]\s*(\d{1,4})\s*题?\s*[）)】\]]?\s*(?:共用|共享|共答|共用下列)(?:以下|下列)?(?:题干|病例|材料|备选答案|选项|备选项|答案)"""
+    )
+    private val pageLine = Regex("""\[\[PG:\d+]]""")
+
+    // Only forward evidence: a later page must never change an already dispatched cut.
+    private fun protectGroups(lines: List<String>, bound: BooleanArray, sections: BooleanArray, inherited: String?) {
+        var range = IntRange.EMPTY
+        var heading = inherited.orEmpty()
+        var pageTop = false
+        for ((i, line) in lines.withIndex()) {
+            val text = line.trim()
+            if (text.isEmpty()) continue
+            if (pageLine.matches(text)) {
+                pageTop = true
+                continue
+            }
+            val repeated = pageTop && sections[i] && text == heading
+            pageTop = false
+            if (repeated) {
+                sections[i] = false
+                bound[i] = false
+                continue
+            }
+            if (sections[i]) {
+                heading = text
+                range = IntRange.EMPTY
+            }
+            val group = sharedRange.find(text)
+            if (group != null) {
+                val first = group.groupValues[1].toInt()
+                val last = group.groupValues[2].toInt()
+                if (first > 0 && last - first in 1..49) {
+                    range = first..last
+                    bound[i] = true
+                }
+            } else if (!range.isEmpty() && bound[i]) {
+                val id = questionStartRe.find(text)?.groupValues?.drop(1)?.firstNotNullOfOrNull { it.toIntOrNull() }
+                if (id != null && id in range) bound[i] = false else range = IntRange.EMPTY
+            }
+        }
+    }
+
+    private fun planInternal(
+        text: String, size: Int, overlapLines: Int, partial: Boolean,
+        inherited: String? = null, compact: Boolean = false,
+        grouped: Boolean = false, lastSection: String? = null
+    ): List<Chunk> {
         if (text.isBlank()) return emptyList()
         if (text.length <= size) return if (partial) emptyList() else listOf(Chunk(0, text, 0, 0, sectionOf(text.lines())))
 
@@ -124,6 +176,7 @@ object ChunkPlanner {
         val n = lines.size
         val bound = BooleanArray(n) { isBoundary(lines[it]) }
         val sectionLine = BooleanArray(n) { isSectionStart(lines[it]) }
+        if (grouped) protectGroups(lines, bound, sectionLine, lastSection)
 
         val chunks = mutableListOf<Chunk>()
         var start = 0
@@ -169,9 +222,9 @@ object ChunkPlanner {
             }
 
             if (end < n) {
+                var extra = 0
                 val hardLimit = run {
                     var probe = end
-                    var extra = 0
                     while (probe < n && extra < hardCap) {
                         extra += lines[probe].length + 1
                         probe++
@@ -204,7 +257,7 @@ object ChunkPlanner {
                         }
                         probe++
                     }
-                    if (found > start) found else end
+                    if (found > start) found else if (grouped && hardLimit == n && extra < hardCap) n else end
                 }
             }
 

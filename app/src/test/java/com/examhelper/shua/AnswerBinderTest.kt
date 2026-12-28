@@ -159,7 +159,7 @@ class AnswerBinderTest {
     }
 
     @Test
-    fun `题号全缺但答案表刚好覆盖时按章内序号兜底`() {
+    fun `题号全缺即使答案数量吻合也不猜顺序`() {
         val raw = """
             第一章 绪论
             三、参考答案
@@ -167,8 +167,7 @@ class AnswerBinderTest {
         """.trimIndent()
         val items = listOf(obj("第一章 绪论", null), obj("第一章 绪论", null))
         val bound = AnswerBinder.bind(raw, items)
-        assertEquals("B", bound[0])
-        assertEquals("C", bound[1])
+        assertTrue(bound.isEmpty())
     }
 
     @Test

@@ -302,6 +302,19 @@ object LayoutAnalyzer {
         }
     }
 
+    // Three independent bands need two clear corridors across the entire section.
+    internal fun threeColumnCuts(boxes: List<Box>, width: Int): List<Int> {
+        if (width <= 0 || boxes.size < 6) return emptyList()
+        val bands = boxes.groupBy { (it.centerX * 3 / width).coerceIn(0, 2) }
+        if (bands.size != 3 || bands.values.any { it.size < 2 }) return emptyList()
+        return (0..1).map { i ->
+            val left = bands.getValue(i).maxOf { it.right }
+            val right = bands.getValue(i + 1).minOf { it.left }
+            if (right - left < width * .02) return emptyList()
+            (left + right) / 2
+        }
+    }
+
     /**
      * 找栏缝：把文本块投影到 x 轴（按高度加权，长段落权重更大），
      * 在页面中部找覆盖率接近 0 的最宽连续区间。

@@ -1365,7 +1365,7 @@ private fun ParseMissingAnswerRow(missing: MissingAnswer) {
                 )
             }
             Text(
-                missing.stemPreview,
+                listOfNotNull(missing.reason, missing.stemPreview).joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,

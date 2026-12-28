@@ -131,25 +131,65 @@ class MlKitOcrEngine : OcrProvider {
 
             if (pageWidth <= 0) return kept.joinToString("\n") { it.text }
 
-            // OCR 将每个表格单元格输出为独立块。只有表头、题号和答案完整匹配才按行拼表。
-            if (kept.any { "题号" in it.text } && kept.any { "答案" in it.text }) {
-                val rows = visualRows(kept)
-                val title = rows.indexOfFirst { row ->
-                    row.size == 1 && com.examhelper.shua.data.parse.AnswerSheet.isRegionStart(row.single().text)
-                }
-                if (title >= 0 && rows.drop(title+1).firstOrNull()?.firstOrNull()?.text?.trim()?.startsWith("题号")==true) {
-                    val table = rows.drop(title+1).joinToString("\n") { row -> row.joinToString(" ") { it.text } }
-                    val normalized = com.examhelper.shua.data.parse.AnswerGrid.normalize(table)
-                    if (normalized!=table) {
-                        val prefix = rows.take(title).flatten()
-                        val before = orderedByLayout(prefix,resolveColumns(prefix,pageWidth,layout))
-                        return prependChapterHeaders(chapterHeaders,listOf(before,rows[title].single().text,normalized)
-                            .filter(String::isNotBlank).joinToString("\n"))
-                    }
-                }
+            val rows = visualRows(kept)
+            val out = mutableListOf<String>()
+            val section = mutableListOf<OcrBlock>()
+            fun flush() {
+                if (section.isEmpty()) return
+                val local = if (section.size >= 4 && section.size < kept.size) {
+                    val cuts = LayoutAnalyzer.detectGutters(section.mapNotNull { it.box }, pageWidth)
+                    layout.copy(columnCuts = cuts, analyzed = true, repairedOptions = false)
+                } else layout
+                out += orderedByLayout(section, resolveColumns(section, pageWidth, local))
+                section.clear()
             }
-            return prependChapterHeaders(chapterHeaders, orderedByLayout(kept, resolveColumns(kept,pageWidth,layout)))
+            var i = 0
+            while (i < rows.size) {
+                val row = rows[i++]
+                val first = row.first().text.trim()
+                if (first == "题号" && row.size > 1 || first == "答案" && row.size >= 3 &&
+                    row.drop(1).all { answerCell.matches(it.text.trim()) }) {
+                    flush()
+                    val header = row.joinToString(" ") { it.text }
+                    val vertical = "答案" in header
+                    val table = mutableListOf(header)
+                    while (i < rows.size) {
+                        val next = rows[i]
+                        val cells = next.map { it.text.trim() }
+                        if (vertical) {
+                            if (cells.size != row.size || cells.size % 2 != 0 ||
+                                cells.chunked(2).any { it[0].toIntOrNull() == null || !answerCell.matches(it[1]) }) break
+                        } else if (cells.first() != "答案") break
+                        if (next.size == row.size && row.size > 1 && next.indices.any { k ->
+                            val x = next[k].box!!.centerX
+                            row.indices.any { j -> kotlin.math.abs(x - row[j].box!!.centerX) <
+                                kotlin.math.abs(x - row[k].box!!.centerX) }
+                        }) {
+                            // Keep ambiguous cells on separate lines so text binding cannot silently zip them.
+                            table += cells.joinToString("\n")
+                            i++
+                            break
+                        }
+                        table += cells.joinToString(" ")
+                        i++
+                        if (!vertical) break
+                    }
+                    val raw = table.joinToString("\n")
+                    // Preserve the header for validation across page boundaries and unlabelled grids.
+                    out += raw
+                } else if (row.size == 1 && (row.single().box!!.width >= pageWidth * .72 ||
+                        com.examhelper.shua.data.parse.AnswerSheet.isRegionStart(first) ||
+                        LayoutAnalyzer.isChapterHeader(first) && kotlin.math.abs(row.single().box!!.centerX - pageWidth/2) < pageWidth/8)) {
+                    flush()
+                    out += first
+                } else section.addAll(row)
+            }
+            flush()
+            out.addAll(kept.filter { it.box == null }.map { it.text })
+            return prependChapterHeaders(chapterHeaders, out.joinToString("\n"))
         }
+
+        private val answerCell = Regex("""[A-H]{1,8}|正确|错误|对|错""")
 
         private val stem = Regex("""^\s*[（(]?\d{1,4}\s*[.)）．、]""")
         private val label = Regex("""(?:^|\s|(?<=[\d\u4e00-\u9fff]))([A-F])\s*(?:[.．、:：)）]|(?=\d|[\u4e00-\u9fff]))""")
@@ -157,6 +197,17 @@ class MlKitOcrEngine : OcrProvider {
         // 空白带有可能落在同行的 C 和 D 之间。右侧存在独立题目时优先保留栏序。
         internal fun resolveColumns(blocks:List<OcrBlock>, width:Int, layout:PageLayout):PageLayout {
             if (layout.repairedOptions) return layout
+            val cuts = LayoutAnalyzer.threeColumnCuts(blocks.mapNotNull { it.box }, width)
+            if (cuts.size == 2) {
+                val triple = layout.copy(columnCuts = cuts)
+                val numbers = blocks.filter { it.box != null }.sortedBy { it.box!!.top }
+                    .groupBy { LayoutAnalyzer.columnOf(it.box!!, triple) }
+                    .toSortedMap().values.map { column ->
+                        column.mapNotNull { stem.find(it.text)?.value?.filter(Char::isDigit)?.toIntOrNull() }
+                    }
+                if (numbers.size == 3 && numbers.all { it.size >= 2 } &&
+                    numbers.flatten().zipWithNext().all { (a, b) -> b == a + 1 }) return triple
+            }
             val proposed = if (layout.analyzed) layout.columnCuts
                 else LayoutAnalyzer.detectGutters(blocks.mapNotNull { it.box }, width)
             // 通栏选项或题干会填平投影。只有两侧各有独立连续题号才重建被遮住的栏缝。

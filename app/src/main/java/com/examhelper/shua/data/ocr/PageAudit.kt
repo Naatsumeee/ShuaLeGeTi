@@ -64,6 +64,17 @@ object PageRules {
     private val answer = Regex("""(?:参考)?答案\s*[:：]?\s*([A-F]+)""")
 
     fun structure(text:String):String {
+        // Only flag a horizontal grid when both rows are visible on this page.
+        if ("题号" in text && "答案" in text) {
+            val table = text.lines().dropWhile { !it.trimStart().startsWith("题号") }
+            val header = table.firstOrNull()
+            val values = table.getOrNull(1)
+            if (header != null && values != null && values.trimStart().startsWith("答案")) {
+                val pair = header + "\n" + values
+                if (com.examhelper.shua.data.parse.AnswerGrid.normalize(pair) == pair)
+                    return "答案表题号与答案未能对齐，请核对"
+            }
+        }
         val starts = question.findAll(text).toList()
         val parts = if (starts.isEmpty()) listOf(text) else starts.mapIndexed { i,m ->
             text.substring(m.range.first,starts.getOrNull(i+1)?.range?.first ?: text.length)

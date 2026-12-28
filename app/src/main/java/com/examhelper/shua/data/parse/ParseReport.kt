@@ -19,7 +19,8 @@ data class MissingAnswer(
     val pages: List<Int> = emptyList(),
     val chapter: String? = null,
     val number: Int? = null,
-    val stemPreview: String
+    val stemPreview: String,
+    val reason: String? = null
 )
 
 @Serializable
@@ -47,11 +48,13 @@ object ParseReportBuilder {
         lines: List<ParsedLine>,
         failedChunks: List<FailedChunk>
     ): ParseReport {
+        val issues = AnswerCoverage.bindingIssues(rawText, lines)
+        val rawLines = rawText.lines()
         val pagesByChunk = chunks.associate { chunk ->
-            chunk.index to pagesIn(rawText, chunk)
+            chunk.index to pagesIn(rawLines, chunk)
         }
-        val missing = lines.mapNotNull { line ->
-            if (!line.answer.isNullOrBlank()) return@mapNotNull null
+        val missing = lines.mapIndexedNotNull { index, line ->
+            if (!line.answer.isNullOrBlank()) return@mapIndexedNotNull null
             MissingAnswer(
                 chunkIndex = line.chunkIndex,
                 pages = listOfNotNull(line.page).ifEmpty {
@@ -59,14 +62,14 @@ object ParseReportBuilder {
                 },
                 chapter = line.chapter,
                 number = line.number,
-                stemPreview = line.stem.take(80)
+                stemPreview = line.stem.take(80),
+                reason = issues[index]
             )
         }
         return ParseReport(failedChunks, missing)
     }
 
-    private fun pagesIn(rawText: String, chunk: ChunkPlanner.Chunk): List<Int> {
-        val rawLines = rawText.lines()
+    private fun pagesIn(rawLines: List<String>, chunk: ChunkPlanner.Chunk): List<Int> {
         val from = chunk.startLine.coerceAtLeast(0)
         val to = chunk.endLine.coerceAtMost(rawLines.lastIndex)
         if (from > to) return emptyList()

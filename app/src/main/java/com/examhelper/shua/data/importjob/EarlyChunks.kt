@@ -33,7 +33,7 @@ internal suspend fun guardedParse(
 internal typealias Answers = List<LlmQuestionParser.QuestionDto>
 
 /** The channel carries a high-water mark, never page contents. Skipped notifications are harmless. */
-internal class EarlyChunks(private val dir: File, private val profile: String, private val compact: Boolean = false) {
+internal class EarlyChunks(private val dir: File, private val profile: String, private val compact: Boolean = false, private val grouped: Boolean = false) {
     private val updates = Channel<Long>(Channel.CONFLATED)
     @Volatile var severe = false
         private set
@@ -151,7 +151,7 @@ internal class EarlyChunks(private val dir: File, private val profile: String, p
                     limited:()->Boolean = { false },
                     finished:suspend ()->Unit = {},
                     parse:suspend (Int,String)->Result<Answers>) {
-        val cursor = ChunkPlanner.Cursor(size, compact)
+        val cursor = ChunkPlanner.Cursor(size, compact, grouped)
         var length = 0
         val warmFailed = java.util.concurrent.atomic.AtomicBoolean()
         RandomAccessFile(raw,"r").use { input ->
@@ -176,7 +176,7 @@ internal class EarlyChunks(private val dir: File, private val profile: String, p
                 val final = finalText
                 if (submitted > 0 && !severe && paused == null && final != null &&
                     final.length <= 5_000_000 && !limited()) {
-                    val plan = finalPlan ?: ChunkPlanner.importPlan(final, size, compact)
+                    val plan = finalPlan ?: ChunkPlanner.importPlan(final, size, compact, grouped)
                     total = plan.size
                     for (chunk in plan.drop(submitted)) {
                         if (paused != null) break

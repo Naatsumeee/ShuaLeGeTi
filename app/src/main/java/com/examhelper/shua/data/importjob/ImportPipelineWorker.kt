@@ -336,7 +336,7 @@ class ImportPipelineWorker(
                 "模型、提示词或请求参数已变化，已停止派发。请恢复原配置，或新建导入任务（会重新计费）。"
             }
             if (!review.profile.exists()) review.profile.replaceTextAtomically(key)
-            return EarlyChunks(review.dir, profile, review.compact)
+            return EarlyChunks(review.dir, profile, review.compact, review.grouped)
         }
         suspend fun reconcileUsage() {
             val records = container.database.aiUsageDao().forImport("import:$jobId")

@@ -8,6 +8,16 @@ data class AnswerCoverage(
     val lowCoverageChapters: List<String>
 ) {
     companion object {
+        internal fun bindingIssues(rawText: String, questions: List<ParsedLine>): Map<Int, String> {
+            if (questions.none { it.answer.isNullOrBlank() }) return emptyMap()
+            val issues = mutableMapOf<Int, String>()
+            AnswerBinder.bind(rawText, questions.map { q ->
+                AnswerBinder.Item(q.chapter, q.stem, (q.options + q.sharedOptions).map { it.key }.toSet(),
+                    q.number, q.type in setOf("SINGLE", "MULTIPLE", "JUDGE"), multipleAllowed = q.type == "MULTIPLE", judge = q.type == "JUDGE")
+            }, issues)
+            return issues
+        }
+
         fun audit(questions: List<ParsedLine>): AnswerCoverage {
             val grouped = questions.groupBy { it.chapter ?: "未分章" }
             val low = grouped.mapNotNull { (chapter, items) ->

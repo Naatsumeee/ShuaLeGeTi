@@ -573,10 +573,11 @@ class LlmQuestionParser(
             chapterOf: (T) -> String? = { null },
             numberOf: (T) -> Int? = { null },
             sharedOptionsOf: (T) -> List<QuestionOption> = { emptyList() },
-            objectiveTypeOf: (T) -> Boolean = { optionsOf(it).size >= 2 }
+            typeOf: (T) -> QuestionType?
         ) {
             if (list.none { answerOf(it).isNullOrBlank() }) return
             val items = list.map { it ->
+                val type = typeOf(it)
                 AnswerBinder.Item(
                     chapter = chapterOf(it),
                     stem = stemOf(it),
@@ -585,9 +586,9 @@ class LlmQuestionParser(
                     optionKeys = (optionsOf(it) + sharedOptionsOf(it))
                         .map { o -> o.key }.toSet(),
                     number = numberOf(it),
-                    // 题型是客观题就占着答案表的题号，哪怕 OCR 把选项整块吃掉 ——
-                    // 否则它会从序号里消失，后面所有题集体前移一位。
-                    objectiveType = objectiveTypeOf(it)
+                    objectiveType = type == QuestionType.SINGLE || type == QuestionType.MULTIPLE || type == QuestionType.JUDGE,
+                    multipleAllowed = type == QuestionType.MULTIPLE,
+                    judge = type == QuestionType.JUDGE
                 )
             }
             val bound = AnswerBinder.bind(rawText, items)
@@ -664,11 +665,8 @@ class LlmQuestionParser(
                 withAnswer = { q, ans -> q.copy(answer = ans) },
                 chapterOf = { it.chapter },
                 numberOf = { it.sourceNumber },
-                sharedOptionsOf = { it.sharedOptions },
-                objectiveTypeOf = {
-                    it.type == QuestionType.SINGLE || it.type == QuestionType.MULTIPLE ||
-                        it.type == QuestionType.JUDGE
-                }
+                typeOf = { it.type },
+                sharedOptionsOf = { it.sharedOptions }
             )
             return list.map { QuestionImageTokens.cleanAndBind(it) }
         }
@@ -748,11 +746,8 @@ class LlmQuestionParser(
                 withAnswer = { l, ans -> l.copy(answer = ans) },
                 chapterOf = { it.chapter },
                 numberOf = { it.number },
-                sharedOptionsOf = { it.sharedOptions },
-                objectiveTypeOf = {
-                    val t = runCatching { QuestionType.valueOf(it.type) }.getOrNull()
-                    t == QuestionType.SINGLE || t == QuestionType.MULTIPLE || t == QuestionType.JUDGE
-                }
+                typeOf = { runCatching { QuestionType.valueOf(it.type) }.getOrNull() },
+                sharedOptionsOf = { it.sharedOptions }
             )
             return list.map { QuestionImageTokens.cleanAndBind(it) }
         }

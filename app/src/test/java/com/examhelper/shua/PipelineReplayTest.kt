@@ -34,15 +34,18 @@ class PipelineReplayTest {
         assertEquals(1,attempts.get())
     }
 
-    @Test fun actualScanReplayWithMockModel() = runBlocking {
+    @Test fun actualScanReplayWithMockModel() = replayScan(false)
+    @Test fun groupedScanReplayWithMockModel() = replayScan(true)
+
+    private fun replayScan(grouped: Boolean) = runBlocking {
         val file = listOf(File("../.shots/app_raw13.txt"),File(".shots/app_raw13.txt")).firstOrNull { it.exists() }
         Assume.assumeNotNull(file)
         val text=file!!.readText()
         val pieces=text.split(Regex("(?m)(?=^\\[\\[PG:)")).filter { it.isNotEmpty() }
-        val plan=ChunkPlanner.importPlan(text,LlmQuestionParser.CHUNK_SIZE,true)
+        val plan=ChunkPlanner.importPlan(text,LlmQuestionParser.CHUNK_SIZE,true,grouped)
         val calls=mutableListOf<Pair<Int,String>>()
         val disk=tmp.newFile()
-        val queue=EarlyChunks(tmp.root,"scan",true)
+        val queue=EarlyChunks(tmp.root,"scan",true,grouped)
         val ready=CompletableDeferred<Unit>()
         val consumer=launch {
             queue.run(disk,LlmQuestionParser.CHUNK_SIZE,3) { index,body ->
@@ -61,7 +64,7 @@ class PipelineReplayTest {
         queue.close(text)
         consumer.join()
         assertEquals(plan.map { it.index to it.text },calls.sortedBy { it.first })
-        println("scan pages=${pieces.size} chunks=${plan.size} mock calls=${calls.size} characters=${calls.sumOf {it.second.length}}")
+        println("scan pages=${pieces.size} chunks=${plan.size} mock calls=${calls.size} characters=${calls.sumOf {it.second.length}} grouped=$grouped")
     }
 
     @Test fun compactPlanStartsBeforeTenThousandCharactersAndPreservesLegacyReceipts() {

@@ -223,7 +223,8 @@ class ChunkPlannerTest {
             indexInChunk = no,
             type = QuestionType.SINGLE.name,
             chapter = chapter,
-            stem = "第 $no 题题干",
+            number = 1, // 每章题号重新开始，no 只是全书下标
+            stem = "本章试题 $no 的题干",
             options = listOf(
                 com.examhelper.shua.data.model.QuestionOption("A", "甲"),
                 com.examhelper.shua.data.model.QuestionOption("B", "乙"),
@@ -262,7 +263,7 @@ class ChunkPlannerTest {
     }
 
     @Test
-    fun `答案表多一个越界题号时仍按顺序回填`() {
+    fun `答案表多一个越界题号时仍按题干题号回填`() {
         fun objective(no: Int) = ParsedLine(
             chunkIndex = 0,
             indexInChunk = no,

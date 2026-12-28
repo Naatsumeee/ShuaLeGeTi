@@ -119,8 +119,9 @@ object AnswerSheet {
     fun parseAllRegions(text: String): List<Pair<Int, String>> {
         val lines = text.lines()
         val starts = lines.indices.filter { isRegionStart(lines[it]) }
-        if (starts.isEmpty()) return emptyList()
         val out = mutableListOf<Pair<Int, String>>()
+        // Without a title only accept grids carrying both explicit row labels.
+        if ("题号" in text) AnswerGrid.normalize(lines.take(starts.firstOrNull() ?: lines.size).joinToString("\n"), out)
         starts.forEachIndexed { index, start ->
             val end = starts.getOrNull(index + 1) ?: lines.size
             out += parse(lines.subList(start + 1, end).joinToString("\n"))
@@ -172,12 +173,18 @@ object AnswerSheet {
                 continue
             }
 
+            if (AnswerGrid.looksLikeRange(line)) {
+                AnswerGrid.compact(line)?.let { table += it }
+                i++
+                continue
+            }
+
             // 2) 只有题号 → 答案在下一行（OCR 拆行）
             val noOnly = numberOnlyRe.find(line)
             if (noOnly != null) {
                 val no = noOnly.groupValues[1].toIntOrNull()
                 var j = i + 1
-                while (j < lines.size && lines[j].isBlank()) j++
+                while (j < lines.size && (lines[j].isBlank() || lines[j].trim().matches(Regex("""\[\[PG:\d+]]""")))) j++
                 val next = if (j < lines.size) lines[j].trim() else ""
                 val lone = loneAnswerRe.find(next)
                 if (no != null && lone != null) {
@@ -197,6 +204,8 @@ object AnswerSheet {
                 // 且残留很短，就不能因为这一个坏字符丢掉整行。
                 if (residue.isEmpty() || (pairs.size >= 3 && residue.length <= 6)) {
                     pairs.forEach { p ->
+                        // I9.C is damaged OCR, not a second answer for 9.
+                        if (line.getOrNull(p.range.first - 1) in listOf('I', 'l', 'Ｏ', 'O')) return@forEach
                         val no = p.groupValues[1].toIntOrNull()
                         if (no != null) add(no, p.groupValues[2])
                     }

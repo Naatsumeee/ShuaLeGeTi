@@ -39,15 +39,7 @@ package com.examhelper.shua.data.parse
  *
  * ## 现在的判据
  *
- * 关键观察：**字母答案表的键恰好覆盖 1..N，其中 N 正好等于本章客观题的数量**
- * （实测第六章 10 道 A1 + 10 道 A2 + 12 道 B1 = 32，答案表正好是 1..32）。
- * 所以只要「本章客观题按出现顺序数下来是第几道」，就能对上答案表的题号。
- * 这个映射不依赖题干里有没有题号，也不依赖模型输出的顺序编号。
- *
- * 三条护栏，宁可留空也不填错：
- * - 字母表必须**完整覆盖** 1..N 且无重号，才按序号填；有跳号/重号时只认
- *   「题干自带题号」（并且题号在表里唯一）；
- * - 填进去的字母必须是本题选项之一；
+ * 客观题只按章和可核对的题号绑定。题号重复、候选冲突或选项不符时保留空缺。
  * - 主观题**只按内容匹配**（2-gram 命中率），绝不按题号取字母。
  */
 object AnswerBinder {
@@ -70,12 +62,11 @@ object AnswerBinder {
         /**
          * 这道题**在原文里属于客观题**（单选/多选/判断）。
          *
-         * 不能拿 [optionKeys] 是否为空来判断：扫描件里选项被 OCR 整块吃掉的情况
-         * 很常见（实测第八章 40 道客观题只有 29 道识别出了选项），那些题仍然
-         * 占着答案表里的一个题号。用选项数当判据会让它们从序号里"消失"，
-         * 后面所有题的序号集体前移一位，整章错位。
+         * 即使 OCR 漏掉全部选项，也需要用原始题型检查同章重号。
          */
-        val objectiveType: Boolean = optionKeys.size >= 2
+        val objectiveType: Boolean = optionKeys.size >= 2,
+        val multipleAllowed: Boolean = true,
+        val judge: Boolean = false
     ) {
         /** 结构化题号优先，其次从题干前导数字兜底 */
         val questionNo: Int? get() = number ?: leadingNumber(stem)
@@ -96,7 +87,7 @@ object AnswerBinder {
      * 返回 `items 下标 → 答案`。配不上的题不会出现在结果里（留空让人工补，
      * 比填一个错答案安全）。
      */
-    fun bind(rawText: String, items: List<Item>): Map<Int, String> {
+    fun bind(rawText: String, items: List<Item>, issues: MutableMap<Int, String>? = null): Map<Int, String> {
         if (items.isEmpty()) return emptyMap()
 
         // 每章各自取自己的答案。两种排版并存，都要收：
@@ -118,14 +109,14 @@ object AnswerBinder {
         val out = HashMap<Int, String>()
         for ((key, idxs) in groupByChapter(items)) {
             val rows = rowsByChapter[key] ?: continue
-            bindChapter(items, idxs, rows, out)
+            bindChapter(items, idxs, rows, out, issues)
         }
         return out
     }
 
     /** 行内前缀表：`答案：1.B 2.C 3.A`、`参考答案 1、B 2、C` */
     private val inlineTableHeaderRe = Regex("""(?:参考)?答案\s*[:：]?\s*(.+)""")
-    private val inlinePairRe = Regex("""(\d{1,4})\s*[.、．:：)）]?\s*([A-EGH]{1,8}|对|错|正确|错误)""")
+    private val inlinePairRe = Regex("""(\d{1,4})\s*[.、．:：)）]?\s*([A-H]{1,8}|对|错|正确|错误)""")
 
     /**
      * 抽 `答案：1.B 2.C` 这种行内表。
@@ -137,7 +128,14 @@ object AnswerBinder {
         val out = mutableListOf<Pair<Int, String>>()
         for (line in span.lines()) {
             val hit = inlineTableHeaderRe.find(line) ?: continue
-            val pairs = inlinePairRe.findAll(hit.groupValues[1]).toList()
+            val payload = hit.groupValues[1]
+            if (AnswerGrid.looksLikeRange(payload)) {
+                AnswerGrid.compact(payload)?.let { out += it }
+                continue
+            }
+            val pairs = inlinePairRe.findAll(payload).filter {
+                payload.getOrNull(it.range.first - 1) !in listOf('I', 'l', 'Ｏ', 'O')
+            }.toList()
             if (pairs.size < 2) continue
             pairs.forEach { p ->
                 val no = p.groupValues[1].toIntOrNull() ?: return@forEach
@@ -160,15 +158,15 @@ object AnswerBinder {
         items: List<Item>,
         idxs: List<Int>,
         rows: List<Pair<Int, String>>,
-        out: MutableMap<Int, String>
+        out: MutableMap<Int, String>,
+        issues: MutableMap<Int, String>?
     ) {
-        // 字母答案表按题号去重（同题号只认第一次出现）；正文答案单独成一个池
-        val letters = LinkedHashMap<Int, String>()
+        val letters = linkedMapOf<Int, MutableSet<String>>()
         val prose = mutableListOf<String>()
         for ((no, ans) in rows) {
             val t = ans.trim()
             if (t.isEmpty()) continue
-            if (isLetterOnly(t)) letters.putIfAbsent(no, t)
+            if (isLetterOnly(t)) letters.getOrPut(no) { linkedSetOf() }.add(t)
             else if (t.length > 8) prose += t
         }
 
@@ -182,26 +180,21 @@ object AnswerBinder {
             byNo.getOrPut(n) { mutableListOf() } += idx
         }
         for ((n, targets) in byNo) {
-            val ans = letters[n] ?: continue
-            // 同一题号对应多道题（模型把题号判错）时，只在该章没有序号线可用时才用
+            val candidates = letters[n] ?: continue
             for (idx in targets) {
-                if (accepts(items[idx].optionKeys, ans)) out[idx] = ans
+                val reason = when {
+                    targets.size > 1 -> "同章题号重复"
+                    candidates.size > 1 -> "答案表冲突（${candidates.joinToString(" / ")}）"
+                    !items[idx].multipleAllowed && candidates.single().count { it in 'A'..'H' } > 1 -> "题型与多选答案不符"
+                    !accepts(items[idx].optionKeys, candidates.single(), items[idx].judge) -> "答案与选项不符"
+                    else -> null
+                }
+                if (reason == null) out[idx] = candidates.single()
+                else issues?.put(idx, reason)
             }
         }
-
-        // 兜底通道：按「本章第几道客观题」对上答案表的题号。
-        //
-        // 只在整个章**一道题号都取不到**时才启用（AI 解析把题号整段吞掉的场景）。
-        // 只要有部分题拿到了题号，就不能再按序号猜 —— 剩下那几道在 objective 里的
-        // 位置早已不等于它们真正的题号，`k + 1` 会整片错位（实测错填 8 条）。
-        if (byNo.isEmpty() && objective.isNotEmpty()) {
-            val sequential = letters.filterKeys { it in 1..objective.size }
-            if (sequential.size >= objective.size * 0.8) {
-                objective.forEachIndexed { k, idx ->
-                    val ans = sequential[k + 1] ?: return@forEachIndexed
-                    if (accepts(items[idx].optionKeys, ans)) out[idx] = ans
-                }
-            }
+        if (issues != null && letters.isNotEmpty()) {
+            objective.filter { items[it].questionNo == null }.forEach { issues[it] = "缺少可核对的题号" }
         }
 
         // 主观题只按内容配：题号在名词解释/简答题里同样从 1 重来，按号取必然错位
@@ -216,14 +209,16 @@ object AnswerBinder {
     }
 
     /** 答案里出现的每个字母都必须是本题选项之一；判断题文字答案放行 */
-    private fun accepts(optionKeys: Set<String>, answer: String): Boolean {
+    internal fun accepts(optionKeys: Set<String>, answer: String, judge: Boolean = false): Boolean {
+        if (answer.all { it in 'A'..'H' } && answer.toSet().size != answer.length) return false
         if (optionKeys.isEmpty()) return true
         val letters = optionKeys.map { it.trim().uppercase() }.filter { it.isNotEmpty() }.toSet()
         val tokens = answer.split(Regex("""[\s,，、/]+""")).filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return false
         return tokens.all { token ->
             val u = token.trim().uppercase()
-            u in letters || u in setOf("对", "错", "正确", "错误", "T", "F")
+            u in letters || u in setOf("对", "错", "正确", "错误") || (judge && u in setOf("T", "F")) ||
+                (u.length > 1 && u.toSet().size == u.length && u.all { it.toString() in letters })
         }
     }
 
@@ -254,8 +249,9 @@ object AnswerBinder {
         return hit.toDouble() / grams.size
     }
 
+    private val ordinal = Regex("""^\s*第\s*(\d{1,4})\s*道?题""")
     private fun leadingNumber(stem: String): Int? =
-        leadingNumberRe.find(stem)?.groupValues?.get(1)?.toIntOrNull()
+        (leadingNumberRe.find(stem) ?: ordinal.find(stem))?.groupValues?.get(1)?.toIntOrNull()
 
     /** 供调用方在题干没带题号时兜底取号（AI 输出的题干通常已被剥掉题号） */
     fun leadingNumberOf(stem: String): Int? = leadingNumber(stem)
@@ -291,7 +287,7 @@ object AnswerBinder {
             var key: String? = null
             val numbered = chapterSplitRe.find(trimmed)
             if (numbered != null) {
-                key = parseChineseNumber(numbered.groupValues[1])?.let(byNumber::get)
+                key = parseChineseNumber(numbered.groupValues[1])?.let { byNumber[it] ?: "n:$it" }
             }
             if (key == null && trimmed.length in 4..40) {
                 val normalized = bodyKey(trimmed)
