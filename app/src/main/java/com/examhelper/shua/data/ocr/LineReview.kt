@@ -48,12 +48,29 @@ internal data class LineReview(val text:String, val restored:Boolean=false, val 
             return check.takeIf { it.restored }?.copy(uncertain=true)
         }
 
+        private val proseMark = Regex("""(?<=[一-鿿])[,。?;!、.](?=[一-鿿]|$)""")
+        private fun prose(s: String) = proseMark.replace(s, "")
+
+        /** A weak secondary crop is a review hint, not evidence of multiple missing lines. */
+        fun weakAlternative(original: String, scores: FloatArray, tight: String, other: FloatArray): Boolean {
+            if (original.length < 8 || scores.size != original.length || tight.length != other.size ||
+                tight.isBlank() || answer.containsMatchIn(original) || LocalLineRepair.critical(original, tight)) return false
+            if (scores.average() < .93 || scores.any { it < .72f }) return false
+            fun protected(s: String) = s.filterNot { it.han() || it.isWhitespace() }.map { it.fold() }
+            if (protected(original) != protected(tight)) return false
+            if (original.any(Char::isDigit) && original.filter(Char::isLetterOrDigit) != tight.filter(Char::isLetterOrDigit)) return false
+            return other.average() + .06 < scores.average() || other.any { it < .50f }
+        }
+
         private fun compare(original:String, tight:String, scores:FloatArray):LineReview {
             val keep = LineReview(original)
             if (tight.isBlank() || original==tight) return keep
             val a=original.filterNot(Char::isWhitespace).map { it.fold() }.joinToString("")
             val b=tight.filterNot(Char::isWhitespace).map { it.fold() }.joinToString("")
             if (a==b) return keep
+            // Ignore punctuation between Chinese words only. Decimal points, operators,
+            // answer letters and units must never be hidden by normalization.
+            if (!answer.containsMatchIn(original) && prose(a) == prose(b)) return keep
             val warn=LineReview(original,uncertain=true)
             if (answer.containsMatchIn(original) || scores.size!=tight.length) return warn
             // Only resolve a standalone variable that was already defined on the same line.

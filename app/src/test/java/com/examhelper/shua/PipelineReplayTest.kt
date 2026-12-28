@@ -39,10 +39,10 @@ class PipelineReplayTest {
         Assume.assumeNotNull(file)
         val text=file!!.readText()
         val pieces=text.split(Regex("(?m)(?=^\\[\\[PG:)")).filter { it.isNotEmpty() }
-        val plan=ChunkPlanner.plan(text,LlmQuestionParser.CHUNK_SIZE)
+        val plan=ChunkPlanner.importPlan(text,LlmQuestionParser.CHUNK_SIZE,true)
         val calls=mutableListOf<Pair<Int,String>>()
         val disk=tmp.newFile()
-        val queue=EarlyChunks(tmp.root,"scan")
+        val queue=EarlyChunks(tmp.root,"scan",true)
         val ready=CompletableDeferred<Unit>()
         val consumer=launch {
             queue.run(disk,LlmQuestionParser.CHUNK_SIZE,3) { index,body ->
@@ -62,6 +62,28 @@ class PipelineReplayTest {
         consumer.join()
         assertEquals(plan.map { it.index to it.text },calls.sortedBy { it.first })
         println("scan pages=${pieces.size} chunks=${plan.size} mock calls=${calls.size} characters=${calls.sumOf {it.second.length}}")
+    }
+
+    @Test fun compactPlanStartsBeforeTenThousandCharactersAndPreservesLegacyReceipts() {
+        val pages = (1..16).map { n ->
+            "[[PG:$n]]\n" + (1..4).joinToString("") { j ->
+                "${(n-1)*4+j}. " + "题干".repeat(86) + "\nA.甲\nB.乙\n"
+            }
+        }
+        val prefix = pages.take(10).joinToString("")
+        val text = pages.joinToString("") + "第二章 练习\n65. 后续题\n参考答案\n1.A 2.B"
+        val old = ChunkPlanner.importPlan(text,6000,false)
+        assertEquals(ChunkPlanner.plan(text,6000), old)
+        assertTrue(ChunkPlanner.Cursor(6000).append(prefix).isEmpty())
+        val plan = ChunkPlanner.importPlan(text,6000,true)
+        val first = ChunkPlanner.Cursor(6000,true).append(prefix).single()
+        assertEquals(plan.first(),first)
+        assertTrue(first.text.length < 7000)
+        for (step in listOf(79, 731, 2000)) {
+            val cursor = ChunkPlanner.Cursor(6000,true)
+            val emitted = text.chunked(step).flatMap(cursor::append)
+            assertEquals(plan.take(emitted.size),emitted)
+        }
     }
 
     @Test fun endAnswersAfterOutOfOrderCompletion() {

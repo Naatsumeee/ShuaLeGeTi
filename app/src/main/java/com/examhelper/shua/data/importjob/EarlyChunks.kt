@@ -33,7 +33,7 @@ internal suspend fun guardedParse(
 internal typealias Answers = List<LlmQuestionParser.QuestionDto>
 
 /** The channel carries a high-water mark, never page contents. Skipped notifications are harmless. */
-internal class EarlyChunks(private val dir: File, private val profile: String) {
+internal class EarlyChunks(private val dir: File, private val profile: String, private val compact: Boolean = false) {
     private val updates = Channel<Long>(Channel.CONFLATED)
     @Volatile var severe = false
         private set
@@ -63,12 +63,21 @@ internal class EarlyChunks(private val dir: File, private val profile: String) {
         return "AI 已完成 $completed${total?.let { "/$it" }.orEmpty()} 段 · 处理中 ${active.get()} 段 · 暂计 $questions 题$reason"
     }
 
+    fun waitingStatus(): String = when {
+        paused != null -> "OCR 已完成 · $paused"
+        severe -> "OCR 已完成 · 正在保存已发出的分段，稍后复核"
+        active.get() > 0 -> "OCR 已完成 · AI 正在处理 ${active.get()} 段"
+        else -> "OCR 已完成 · 正在整理分段"
+    }
+
     fun publish(bytes:Long, blocked:Boolean) {
         if (blocked) severe = true
         updates.trySend(bytes)
     }
     private var finalText: String? = null
-    fun close(text: String? = null) {
+    private var finalPlan: List<ChunkPlanner.Chunk>? = null
+    fun close(text: String? = null, plan: List<ChunkPlanner.Chunk>? = null) {
+        finalPlan = plan
         finalText = text
         updates.close()
     }
@@ -142,7 +151,7 @@ internal class EarlyChunks(private val dir: File, private val profile: String) {
                     limited:()->Boolean = { false },
                     finished:suspend ()->Unit = {},
                     parse:suspend (Int,String)->Result<Answers>) {
-        val cursor = ChunkPlanner.Cursor(size)
+        val cursor = ChunkPlanner.Cursor(size, compact)
         var length = 0
         val warmFailed = java.util.concurrent.atomic.AtomicBoolean()
         RandomAccessFile(raw,"r").use { input ->
@@ -167,7 +176,7 @@ internal class EarlyChunks(private val dir: File, private val profile: String) {
                 val final = finalText
                 if (submitted > 0 && !severe && paused == null && final != null &&
                     final.length <= 5_000_000 && !limited()) {
-                    val plan = ChunkPlanner.plan(final, size)
+                    val plan = finalPlan ?: ChunkPlanner.importPlan(final, size, compact)
                     total = plan.size
                     for (chunk in plan.drop(submitted)) {
                         if (paused != null) break

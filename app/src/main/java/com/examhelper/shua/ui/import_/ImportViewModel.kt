@@ -976,7 +976,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                         )
                     )
                     if(item.displayName.contains(".pdf",true) || item.displayName.substringAfterLast('.').lowercase() in listOf("jpg","jpeg","webp","png"))
-                        com.examhelper.shua.data.importjob.ReviewStore(getApplication(),jid).options.writeText((s.pdfMode+when { s.checkFirst -> 10; s.overlapAi && effectiveParseMode=="ai" -> 20; else -> 0 }).toString())
+                        com.examhelper.shua.data.importjob.ReviewStore(getApplication(),jid).initializeOptions(s.pdfMode + when {
+                            s.checkFirst -> 10
+                            s.overlapAi && effectiveParseMode == "ai" -> 20
+                            else -> 0
+                        })
                     ImportPipelineWorker.enqueue(
                         context = getApplication(),
                         jobId = jid,
@@ -1052,7 +1056,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 )
             )
             if(batchDir!=null || uri!=null && (s.sourceName.contains(".pdf",true) || s.sourceName.substringAfterLast('.').lowercase() in listOf("jpg","jpeg","webp","png")))
-                com.examhelper.shua.data.importjob.ReviewStore(getApplication(),jobId).options.writeText((s.pdfMode+when { s.checkFirst -> 10; s.overlapAi && effectiveParseMode=="ai" -> 20; else -> 0 }).toString())
+                com.examhelper.shua.data.importjob.ReviewStore(getApplication(),jobId).initializeOptions(s.pdfMode + when {
+                    s.checkFirst -> 10
+                    s.overlapAi && effectiveParseMode == "ai" -> 20
+                    else -> 0
+                })
             ImportPipelineWorker.enqueue(
                 context = getApplication(),
                 jobId = jobId, uri = uri,

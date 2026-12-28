@@ -20,7 +20,8 @@ data class OcrBlock(
     val disputed: Boolean = false,
     val irregular: Boolean = false,
     val weakInterior: Boolean = false,
-    val critical: Boolean = false
+    val critical: Boolean = false,
+    val weakAlternative: Boolean = false
 )
 
 data class OcrPageResult(

@@ -37,6 +37,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -335,7 +336,7 @@ class ImportPipelineWorker(
                 "模型、提示词或请求参数已变化，已停止派发。请恢复原配置，或新建导入任务（会重新计费）。"
             }
             if (!review.profile.exists()) review.profile.replaceTextAtomically(key)
-            return EarlyChunks(review.dir,profile)
+            return EarlyChunks(review.dir, profile, review.compact)
         }
         suspend fun reconcileUsage() {
             val records = container.database.aiUsageDao().forImport("import:$jobId")
@@ -346,6 +347,7 @@ class ImportPipelineWorker(
             }
         }
         var activePrefetch:EarlyChunks? = null
+        var ocrPlan: List<ChunkPlanner.Chunk>? = null
         var prefetchConfig:Pair<com.examhelper.shua.data.db.LlmProvider,String>? = null
 
         try {
@@ -497,7 +499,12 @@ class ImportPipelineWorker(
                                 early.run(rawPart,LlmQuestionParser.CHUNK_SIZE,concurrency,budget::limited,finished = {
                                     val u = client.snapshotUsage()
                                     updateJob(jobId) { job ->
-                                        job.copy(message=job.message.withAiProgress(early.status(budget.limited())), streamTail=early.preview(),
+                                        val draining = job.stage == "PARSE"
+                                        job.copy(
+                                            message = if (draining) early.waitingStatus() else job.message.withAiProgress(early.status(budget.limited())),
+                                            doneUnits = if (draining) early.completed else job.doneUnits,
+                                            parsedCount = if (draining) early.questions else job.parsedCount,
+                                            streamTail = early.preview(),
                                             cacheHitTokens=initialHit+u.normalizedCacheHit(),
                                             cacheMissTokens=initialMiss+u.cacheMissTokens,
                                             outputTokens=initialOut+u.completionTokens)
@@ -513,7 +520,8 @@ class ImportPipelineWorker(
                                     val preview = early.preview()
                                     val status = early.status(budget.limited())
                                     updateJob(jobId) { job ->
-                                        job.copy(streamTail = preview, message = job.message.withAiProgress(status))
+                                        job.copy(streamTail = preview, message = if (job.stage == "PARSE")
+                                            early.waitingStatus() else job.message.withAiProgress(status))
                                     }
                                 }
                             }
@@ -521,9 +529,18 @@ class ImportPipelineWorker(
                             overlapped = early.completed > 0
                             ocr.close()
                             val reviewNeeded = ingestor.audit.notes.values.any { it.startsWith("!") }
-                            early.close(source.takeUnless { reviewNeeded })
+                            if (!consumer.isCompleted && source.length <= MAX_RAW_TEXT_CHARS) {
+                                if (!reviewNeeded) ocrPlan = review.plan(source)
+                                val total = ocrPlan?.size ?: 0
+                                updateJob(jobId) { job ->
+                                    job.copy(stage = "PARSE", message = early.waitingStatus(),
+                                        totalUnits = total, doneUnits = early.completed, parsedCount = early.questions)
+                                }
+                                runCatching { setForeground(foregroundInfo(early.waitingStatus(), early.completed, total)) }
+                            }
+                            early.close(source.takeUnless { reviewNeeded }, ocrPlan)
                             consumer.join()
-                            progress.cancel()
+                            progress.cancelAndJoin()
                             source
                         }
                         if (ingestor.usedOcr && cacheFingerprint.isNotBlank() && !extractImages && ingestor.audit.notes.values.all { it.isBlank() || it.startsWith("+") }) {
@@ -619,7 +636,7 @@ class ImportPipelineWorker(
             val effectiveParsePrompt = prefetchConfig?.second ?: currentPrompt()
             val prepared = activePrefetch ?: prefetch(provider,effectiveParsePrompt)
             reconcileUsage()
-            val chunkList = ChunkPlanner.plan(text, LlmQuestionParser.CHUNK_SIZE)
+            val chunkList = ocrPlan ?: review.plan(text)
             val chunks = chunkList.map { it.text }
             // Only trust legacy JSONL for segments without a durable result. A killed append
             // may have persisted just the first question of a segment.
@@ -653,15 +670,17 @@ class ImportPipelineWorker(
                 )
             }
 
+            val earlyDone = activePrefetch?.completed ?: 0
+            val initialDone = maxOf(earlyDone, doneChunks.size)
             updateJob(jobId) {
                 it.copy(
-                    stage = "PARSE", message = "AI 解析（${provider.name}）",
-                    totalUnits = chunks.size, doneUnits = doneChunks.size,
+                    stage = "PARSE", message = if (earlyDone > 0) "正在整理已解析的分段" else "AI 解析（${provider.name}）",
+                    totalUnits = chunks.size, doneUnits = initialDone,
                     rawTextPath = raw.absolutePath, parsedPath = parsed.absolutePath,
                     streamTail = null
                 )
             }
-            runCatching { setForeground(foregroundInfo("AI 解析中 ${doneChunks.size}/${chunks.size}", doneChunks.size, chunks.size)) }
+            runCatching { setForeground(foregroundInfo("AI 解析中 $initialDone/${chunks.size}", initialDone, chunks.size)) }
 
 
             val parser = LlmQuestionParser(
@@ -850,18 +869,19 @@ class ImportPipelineWorker(
                     updateJob(jobId) {
                         val u = parser.snapshotUsage()
                         it.copy(
-                            doneUnits = completed,
-                            parsedCount = parsedSoFar,
+                            doneUnits = maxOf(initialDone, completed),
+                            parsedCount = maxOf(activePrefetch?.questions ?: 0, parsedSoFar),
                             // base + 本轮增量：断点续传不会把之前累计的用量冲掉
                             cacheHitTokens = baseHit + u.normalizedCacheHit().toLong(),
                             cacheMissTokens = baseMiss + u.cacheMissTokens.toLong(),
                             outputTokens = baseOut + u.completionTokens.toLong(),
-                            message = "AI 解析 ${provider.name}：已处理 $completed/${chunks.size} 段" +
+                            message = if (completed < initialDone) "正在整理已解析的分段"
+                                else "AI 解析 ${provider.name}：已处理 $completed/${chunks.size} 段" +
                                 " · 成功 $okCount 段 · 失败 $failCount 段"
                         )
                     }
                     runCatching {
-                        setForeground(foregroundInfo("AI 解析已处理 $completed/${chunks.size} 段", completed, chunks.size))
+                        if (completed >= initialDone) setForeground(foregroundInfo("AI 解析已处理 $completed/${chunks.size} 段", completed, chunks.size))
                     }
                 }
             )

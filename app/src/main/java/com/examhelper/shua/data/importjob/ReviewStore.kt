@@ -16,6 +16,13 @@ class ReviewStore(val ctx:Context,val id:String) {
     val parsed = AppStorage.importParsedFile(ctx,id)
     val report = File(dir,"pages")
     val options = File(dir,"options")
+    private val compactPlan = File(dir, "plan-v2")
+    val compact get() = compactPlan.exists()
+
+    fun initializeOptions(value: Int) {
+        compactPlan.createNewFile()
+        options.writeText(value.toString())
+    }
     val original = File(dir,"chunks")
     val previous = File(dir,"previous")
     val profile = File(dir,"profile")
@@ -69,7 +76,7 @@ class ReviewStore(val ctx:Context,val id:String) {
         report.writeText(lines.joinToString("\n"))
         return lines.any { it.substringAfter(':').startsWith("!") } || options.readText().toInt() in 10..12
     }
-    fun plan(text:String) = ChunkPlanner.plan(text,LlmQuestionParser.CHUNK_SIZE)
+    fun plan(text:String) = ChunkPlanner.importPlan(text, LlmQuestionParser.CHUNK_SIZE, compact)
     fun keys(text:String) = plan(text).map {
         OcrCache.fingerprint((it.section.orEmpty()+"\n"+it.text).toByteArray())
     }

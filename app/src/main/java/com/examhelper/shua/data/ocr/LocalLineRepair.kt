@@ -105,10 +105,10 @@ internal object LocalLineRepair {
                 }
                 val confirmed=read?.let { confirm(old.text,it.text,it.charScores,units[old.text.trim()]) }
                 if(confirmed!=null) {
-                    blocks[i]=old.copy(text=confirmed.text,suspect=true,disputed=true,restored=true)
+                    blocks[i]=old.copy(text=confirmed.text,suspect=true,disputed=true,restored=true,weakAlternative=false)
                     changed=true
                 } else if(rank>=3 || read!=null && read.text.length>old.text.length) {
-                    blocks[i]=old.copy(suspect=true,disputed=true)
+                    blocks[i]=old.copy(suspect=true,disputed=true,weakAlternative=false)
                 }
             } catch(e:CancellationException) { throw e }
               catch(_:Exception) { blocks[i]=old.copy(suspect=true,disputed=true) }

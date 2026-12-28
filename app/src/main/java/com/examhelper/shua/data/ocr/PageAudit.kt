@@ -10,6 +10,18 @@ object PageRules {
         it.startsWith("!") && !it.startsWith("!请核对数字、符号或否定词")
     }
 
+    fun conflict(blocks: List<OcrBlock>): String {
+        val disputed = blocks.count { it.disputed }
+        val strong = blocks.count { it.critical || (it.disputed && !it.weakAlternative) }
+        return when {
+            strong >= 3 && strong * 5 >= blocks.size -> "!多行识别不一致，可能漏字，请对照原图"
+            blocks.any { it.critical } -> "!请核对数字、符号或否定词，$disputed 行识别存疑"
+            strong > 0 -> "有 $disputed 行疑似漏字或误识别，请核对"
+            disputed > 0 -> "有 $disputed 行复读可信度较低，已保留原文"
+            else -> ""
+        }
+    }
+
     val marker = Regex("""(?m)^\[\[PG:(\d+)]]\r?$""")
     fun split(raw: String): Map<Int,String> {
         val marks = marker.findAll(raw).toList()
@@ -146,14 +158,8 @@ class PageAudit {
             val order = selected.layout
             val repair = if(order.repairedOptions) "+已恢复同行选项顺序" else ""
             val restored = selected.blocks.count { it.restored }
-            val disputed = selected.blocks.count { it.disputed }
             val correction = if(restored>0) "+已复核修正 $restored 行" else ""
-            val conflict = when {
-                selected.blocks.any { it.critical } && !(disputed>=3 && disputed*5>=selected.blocks.size) -> "!请核对数字、符号或否定词，$disputed 行识别存疑"
-                disputed>=3 && disputed*5>=selected.blocks.size -> "!多行识别不一致，可能漏字，请对照原图"
-                disputed>0 -> "有 $disputed 行疑似漏字或误识别，请核对"
-                else -> ""
-            }
+            val conflict = PageRules.conflict(selected.blocks)
             val findings = listOf(note,PageRules.structure(selected.text),comparison,repair,conflict,correction).filter { it.isNotBlank() }
             val warnings = findings.filterNot { it.startsWith('+') }.sortedByDescending { it.startsWith('!') }
             note = (warnings + findings.filter { it.startsWith('+') }).joinToString(" · ")

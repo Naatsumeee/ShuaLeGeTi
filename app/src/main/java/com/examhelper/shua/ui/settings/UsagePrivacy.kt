@@ -32,7 +32,7 @@ internal fun UsagePrivacy(first: Boolean = false, close: () -> Unit = {}) {
             title = { Text("欢迎使用刷了个题") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("愿意分享使用次数、时长和当天是否学习，帮助我们改进体验吗？统计不含题目和答案，可随时关闭。")
+                    Text("愿意分享部分使用数据和学习数据，帮助我们改进体验吗？数据收集承诺不包含题库、AI对话内容和API Key等隐私信息，可随时关闭。感谢您的支持！")
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(agreed, { agreed = it }, Modifier.semantics {
                             contentDescription = "同意用户协议和隐私政策"
@@ -43,7 +43,7 @@ internal fun UsagePrivacy(first: Boolean = false, close: () -> Unit = {}) {
                 }
             },
             confirmButton = {
-                Button(enabled = agreed, onClick = { UsageTracker.choose(true, false) }) { Text("参与统计") }
+                Button(enabled = agreed, onClick = { UsageTracker.choose(true, details = true, performance = true) }) { Text("参与全部统计") }
             },
             dismissButton = {
                 TextButton(onClick = { UsageTracker.choose(false, false) }) { Text("暂不参与") }
@@ -113,7 +113,7 @@ private fun UsageDocument(name: String, back: () -> Unit) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (name == "用户协议") {
-                    Text("刷了个题提供本地题库管理、文字识别、练习和学习统计。你可以不参与使用统计，全部功能照常可用。")
+                    Text("刷了个题提供本地题库管理、文字识别、练习和学习统计。首次选择「参与全部统计」将授权基础统计、功能使用明细和 OCR 性能统计，具体范围见《隐私政策》。你可以不参与，全部功能照常可用。")
                     Text("请只导入和分享有权使用的内容。向第三方 AI 发送资料前，请确认有权提供这些内容，并移除不必要的个人信息。")
                     Text("AI 功能使用你配置的服务，费用及额度由服务商决定。边识别边解析会在识别结束前发送分段。取消、超时或补发时，服务商可能已计费。")
                     Text("文字识别和 AI 结果可能有误。请核对题干、选项和答案，尤其是数字、单位和否定词。重要资料请及时导出备份。")
@@ -124,7 +124,7 @@ private fun UsageDocument(name: String, back: () -> Unit) {
                     Text("使用 AI 时，应用会按功能将相关原文、题目、作答或对话发送给你配置的模型服务，并使用对应密钥鉴权。检查更新需要访问更新源。联网服务会接收到 IP 地址等连接信息。")
                     Text("可选使用统计", style = MaterialTheme.typography.titleSmall)
                     Text("选择参与后，应用按北京时间向 naatsumeee.top（Cloudflare）发送随机安装标识、日期、应用版本、前台次数与时长、当天是否学习，用于统计活跃和留存。统计不含题库内容、答案、文件名、图片、对话或密钥。")
-                    Text("以下两项默认关闭，可在设置中分别开启。功能统计记录当天用过的功能类别，如刷题、测试、导入和番茄钟。OCR 性能统计按类别汇总引擎、并发路数、页数与耗时区间、解析方式、是否提前完成分段、限速及任务结果。")
+                    Text("首次选择「参与全部统计」即同时开启基础统计、功能使用明细和 OCR 性能统计。选择「暂不参与」则全部关闭，不影响正常使用。可在设置中分别调整以下两项。功能统计记录当天用过的功能类别，如刷题、测试、导入和番茄钟。OCR 性能统计按类别汇总引擎、并发路数、页数与耗时区间、解析方式、是否提前完成分段、限速及任务结果。")
                     Text("保存与删除", style = MaterialTheme.typography.titleSmall)
                     Text("离线最多补报最近 7 天。服务器保留 45 天明细，连续 90 天未活跃后清理安装索引。汇总数字长期保留。")
                     Text("在「设置 → 关于 → 隐私与使用统计」可关闭统计并清空待发数据。本机保留随机标识，方便请求删除关联明细。删除需要联网，完成前请保留应用数据。服务器保留 8 天防重放标记。")

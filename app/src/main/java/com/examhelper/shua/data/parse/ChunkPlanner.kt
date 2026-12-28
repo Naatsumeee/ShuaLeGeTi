@@ -78,12 +78,16 @@ object ChunkPlanner {
     fun plan(text: String, size: Int, overlapLines: Int = DEFAULT_OVERLAP_LINES): List<Chunk> =
         planInternal(text,size,overlapLines,false)
 
+    /** 新导入缩短章节优先窗口。旧任务和其他调用方保留原切点。 */
+    internal fun importPlan(text: String, size: Int, compact: Boolean) =
+        planInternal(text, size, DEFAULT_OVERLAP_LINES, false, compact = compact)
+
     /** Only boundaries that no later page can move. Never submit a partial last question. */
     internal fun stablePrefix(text: String, size: Int): List<Chunk> =
         planInternal(text,size,DEFAULT_OVERLAP_LINES,true)
 
     // Stable cuts are always on a boundary, so the only state crossing a cut is its heading.
-    internal class Cursor(private val size: Int) {
+    internal class Cursor(private val size: Int, private val compact: Boolean = false) {
         private val tail = StringBuilder()
         private var offset = 0
         private var count = 0
@@ -94,9 +98,9 @@ object ChunkPlanner {
             tail.append(delta)
             if (tail.length < threshold) return emptyList()
             val source = tail.toString()
-            val parts = planInternal(source, size, DEFAULT_OVERLAP_LINES, true, heading)
+            val parts = planInternal(source, size, DEFAULT_OVERLAP_LINES, true, heading, compact)
             if (parts.isEmpty()) {
-                threshold = tail.length + size / 3
+                threshold = tail.length + if (compact) 1 else size / 3
                 return emptyList()
             }
             val result = parts.map { it.copy(index = count++, startLine = it.startLine + offset,
@@ -107,12 +111,12 @@ object ChunkPlanner {
             offset += consumed
             tail.clear()
             tail.append(lines.subList(consumed, lines.size).joinToString("\n"))
-            threshold = tail.length + size / 3
+            threshold = if (compact) size else tail.length + size / 3
             return result
         }
     }
 
-    private fun planInternal(text: String, size: Int, overlapLines: Int, partial: Boolean, inherited: String? = null): List<Chunk> {
+    private fun planInternal(text: String, size: Int, overlapLines: Int, partial: Boolean, inherited: String? = null, compact: Boolean = false): List<Chunk> {
         if (text.isBlank()) return emptyList()
         if (text.length <= size) return if (partial) emptyList() else listOf(Chunk(0, text, 0, 0, sectionOf(text.lines())))
 
@@ -175,10 +179,18 @@ object ChunkPlanner {
                     probe
                 }
 
-                // 先找下一个章节标题：整章成块，避免同一章的题被切到两块里
-                val nextSection = (end until hardLimit).firstOrNull { sectionLine[it] }
-                // 若当前前缀还未覆盖找章节的整个窗口，后来的章节可能改变切点。
-                if (partial && nextSection == null && hardLimit >= n) break
+                // 新任务只优先等待约 400 字内的章节，之后在首个完整题号处切。
+                // 前缀和全文必须看到同一个窗口；没有题号仍沿用原来的硬上限。
+                var sectionLimit = hardLimit
+                if (compact) {
+                    sectionLimit = end
+                    var chars = 0
+                    while (sectionLimit < hardLimit && chars < minOf(400, size / 10)) {
+                        chars += lines[sectionLimit++].length + 1
+                    }
+                }
+                val nextSection = (end until sectionLimit).firstOrNull { sectionLine[it] }
+                if (partial && nextSection == null && sectionLimit >= n) break
                 end = if (nextSection != null) {
                     nextSection
                 } else {
