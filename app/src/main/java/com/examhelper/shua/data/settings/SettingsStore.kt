@@ -29,6 +29,7 @@ data class AppSettings(
     val ocrEngine: String = OcrEngine.RAPID_OCR,
     /** RapidOCR 页级并行数；默认 1，实验档 2..4。ML Kit 始终单路。 */
     val rapidOcrConcurrency: Int = 1,
+    val ocrTier: com.examhelper.shua.data.ocr.OcrTier = com.examhelper.shua.data.ocr.OcrTier.PRECISE,
     val speedModeSeconds: Int = 2,
     val sanShengLiuBu: Boolean = false, // 三省六部模式开关
     val parseConcurrency: Int = 4,      // AI 解析分块并发数
@@ -99,6 +100,7 @@ data class AppSettings(
 class SettingsStore(private val context: Context) {
     private object Keys {
         val OCR_ENGINE = stringPreferencesKey("ocr_engine")
+        val OCR_TIER = stringPreferencesKey("rapid_ocr_tier")
         val RAPID_OCR_CONCURRENCY = intPreferencesKey("rapid_ocr_concurrency")
         val SPEED_SECONDS = intPreferencesKey("speed_seconds")
         val SAN_SHENG = booleanPreferencesKey("san_sheng_liu_bu")
@@ -135,6 +137,7 @@ class SettingsStore(private val context: Context) {
     val settings: Flow<AppSettings> = context.dataStore.data.map { p ->
         AppSettings(
             ocrEngine = p[Keys.OCR_ENGINE] ?: OcrEngine.RAPID_OCR,
+            ocrTier = com.examhelper.shua.data.ocr.OcrTier.parse(p[Keys.OCR_TIER]),
             rapidOcrConcurrency = (p[Keys.RAPID_OCR_CONCURRENCY] ?: if (p.asMap().isEmpty()) 0 else 1).coerceIn(0, 4),
             speedModeSeconds = (p[Keys.SPEED_SECONDS] ?: 2).coerceIn(1, 10),
             sanShengLiuBu = p[Keys.SAN_SHENG] ?: false,
@@ -193,6 +196,8 @@ class SettingsStore(private val context: Context) {
     }
 
     suspend fun setOcrEngine(v: String) = context.dataStore.edit { it[Keys.OCR_ENGINE] = v }
+    suspend fun setOcrTier(value: com.examhelper.shua.data.ocr.OcrTier) = context.dataStore.edit { it[Keys.OCR_TIER] = value.name }
+
     suspend fun setRapidOcrConcurrency(v: Int) =
         context.dataStore.edit { it[Keys.RAPID_OCR_CONCURRENCY] = v.coerceIn(0, 4) }
     suspend fun setSpeedSeconds(v: Int) = context.dataStore.edit { it[Keys.SPEED_SECONDS] = v.coerceIn(1, 10) }

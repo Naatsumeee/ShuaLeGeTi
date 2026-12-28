@@ -15,9 +15,9 @@ internal object LocalLineRepair {
             if (it in '！'..'～') it - 0xfee0 else it
         }.joinToString("")
         fun signature(s:String)=criticalToken.findAll(tokens(s)).map { it.value }.toList()
-        return signature(a)!=signature(b)
+        return signature(a)!=signature(b) || FormulaGuard.sensitiveChange(a,b)
     }
-    private val criticalToken=Regex("""[0-9]+(?:[.][0-9]+)?|[不无非未否错除禁勿忌±+−-]""")
+    private val criticalToken=Regex("""(?:参考)?答案[:：]?[A-H]{1,8}|[0-9]+(?:[.][0-9]+)?|[不无非未否错除禁勿忌±+−-]""")
 
     fun missingUnits(text:String, repeated:MutableSet<String> = mutableSetOf()):Map<String,String> {
         val groups = mutableMapOf<String,String>()
@@ -75,13 +75,21 @@ internal object LocalLineRepair {
     ):OcrPageResult {
         val repeated=mutableSetOf<String>()
         val units=missingUnits(page.text,repeated)
-        val reviewed=if (repeated.isEmpty()) page else page.copy(blocks=page.blocks.map {
-            if (it.text.trim() in repeated) it.copy(suspect=true,disputed=true,critical=true) else it
+        val reviewed=page.copy(blocks=page.blocks.map {
+            when {
+                it.text.trim() in repeated -> it.copy(suspect=true,disputed=true,critical=true)
+                it.text.trim() in units && engine.tier.repairLimit == 0 -> it.copy(suspect=true, disputed=true)
+                else -> it
+            }
         })
         val targets=page.blocks.indices.mapNotNull { i ->
-            val rank=priority(page.blocks[i],units)
+            val block = page.blocks[i]
+            val box = block.box
+            val formula = box != null && box.height in 9..180 && box.width in 20..2200 &&
+                page.layout.formulaBoxes.any { FormulaGuard.overlaps(box, it) }
+            val rank = maxOf(if (formula) 3 else 0, priority(block,units))
             if(rank>0) i to rank else null
-        }.sortedByDescending { it.second }.take(5)
+        }.sortedByDescending { it.second }.take(engine.tier.repairLimit)
         if (com.examhelper.shua.BuildConfig.DEBUG)
             android.util.Log.d("LocalLineRepair","candidates="+targets.size+" units="+units.size)
         if (targets.isEmpty()) return reviewed
@@ -99,7 +107,7 @@ internal object LocalLineRepair {
                 val stretch=if (old.weakInterior && !old.irregular && rank<=2) 1.24f else 1f
                 val patch=render?.invoke(rect,stretch) ?: Bitmap.createBitmap(source,rect.left,rect.top,rect.width,rect.height)
                 val read=try { engine.readLine(patch) } finally { if (patch!==source) patch.recycle() }
-                if (read!=null && critical(old.text,read.text)) {
+                if (read!=null && critical(old.text,FormulaGuard.normalize(read.text))) {
                     old=old.copy(suspect=true,disputed=true,critical=true)
                     blocks[i]=old
                 }
@@ -107,7 +115,7 @@ internal object LocalLineRepair {
                 if(confirmed!=null) {
                     blocks[i]=old.copy(text=confirmed.text,suspect=true,disputed=true,restored=true,weakAlternative=false)
                     changed=true
-                } else if(rank>=3 || read!=null && read.text.length>old.text.length) {
+                } else if(rank>=3 && read?.text?.let(FormulaGuard::normalize) != old.text || read!=null && read.text.length>old.text.length) {
                     blocks[i]=old.copy(suspect=true,disputed=true,weakAlternative=false)
                 }
             } catch(e:CancellationException) { throw e }

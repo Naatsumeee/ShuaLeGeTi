@@ -670,6 +670,8 @@ fun SettingsScreen(
                         )
                         if (ui.ocrEngine == OcrEngine.RAPID_OCR) {
                             DividerLine()
+                            com.examhelper.shua.ui.import_.TierPicker(ui.ocrTier, vm::setOcrTier)
+                            DividerLine()
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Column(Modifier.weight(1f)) {
                                     Text(

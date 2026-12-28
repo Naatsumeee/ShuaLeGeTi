@@ -21,7 +21,8 @@ internal data class ReviewDraft(val source:String, val edits:Map<Int,String>, va
 
     fun eligible(pages:Map<Int,String>) = candidates.filter { (k,v) ->
         k in pages && k !in edits && !pages.getValue(k).contains("[[IMG:") && !v.contains("[[") &&
-            v.isNotBlank() && com.examhelper.shua.data.ocr.PageRules.structure(v).isEmpty()
+            v.isNotBlank() && !com.examhelper.shua.data.ocr.LocalLineRepair.critical(pages.getValue(k), v) &&
+            com.examhelper.shua.data.ocr.PageRules.structure(v).isEmpty()
     }
 
     companion object {

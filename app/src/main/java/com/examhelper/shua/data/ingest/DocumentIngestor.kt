@@ -676,16 +676,20 @@ class DocumentIngestor(
         result: com.examhelper.shua.data.ocr.OcrPageResult
     ): String {
         val dir = imageOutputDir
-        if (!extractImages || dir == null || result.layout.figureBoxes.isEmpty()) {
-            return result.text
-        }
+        if (!extractImages || dir == null) return result.text
+        val formulas = com.examhelper.shua.data.ocr.FormulaGuard.uncertain(result).filter { box ->
+            box.width >= 16 && box.height >= 8 && result.layout.figureBoxes.none {
+                com.examhelper.shua.data.ocr.FormulaGuard.overlaps(box, it)
+            }
+        }.take(12)
+        if (result.layout.figureBoxes.isEmpty() && formulas.isEmpty()) return result.text
         val expandedBoxes = com.examhelper.shua.data.ocr.LayoutAnalyzer.expandFiguresWithOcrCaptions(
             figureBoxes = result.layout.figureBoxes,
             blocks = result.blocks,
             pageWidth = result.pageWidth,
             pageHeight = result.pageHeight
         )
-        val figBlocks = cropFigureBlocks(bitmap, expandedBoxes, dir, avoidTextBlocks = result.blocks)
+        val figBlocks = cropFigureBlocks(bitmap, expandedBoxes + formulas, dir, avoidTextBlocks = result.blocks)
         if (figBlocks.isEmpty()) return result.text
         return MlKitOcrEngine.rebuildReadingOrder(
             blocks = result.blocks + figBlocks,
@@ -733,7 +737,7 @@ class DocumentIngestor(
             val fileName = try {
                 com.examhelper.shua.data.storage.QuestionImageStore.saveBitmap(crop, dir)
             } finally {
-                crop.recycle()
+                if (crop !== bitmap) crop.recycle()
             }
             out += com.examhelper.shua.data.ocr.OcrBlock(
                 text = "[[IMG:$fileName]]",

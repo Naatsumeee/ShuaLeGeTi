@@ -1,5 +1,6 @@
 package com.examhelper.shua.data.importjob
 
+import com.examhelper.shua.data.ocr.OcrTier
 import java.io.File
 import java.io.RandomAccessFile
 import java.nio.file.Files
@@ -14,14 +15,22 @@ internal fun File.replaceTextAtomically(text: String) {
 }
 
 /** Only expose the bytes whose page number has also been committed. */
-internal class ImportCheckpoint(val raw: File, private val progress: File) {
+internal class ImportCheckpoint(
+    val raw: File, private val progress: File, private val tier: OcrTier = OcrTier.PRECISE
+) {
     fun restore(first: Int): Pair<Int,String> {
         if (!raw.exists()) return first to ""
         val mark = if (progress.exists()) progress.readText().trim() else ""
-        val page = mark.substringBefore(':').toIntOrNull() ?: 0
+        val fields = mark.split(':')
+        if (mark.isNotEmpty()) {
+            val saved = fields.getOrNull(2) ?: OcrTier.PRECISE.name
+            check(saved == tier.profileId) { "识别档位或版本与断点不一致，已保留原进度；请使用原配置，或新建导入任务" }
+            check(fields.size <= 3 && fields.first().toIntOrNull() != null) { "识别断点不完整，请核对原文件" }
+        }
+        val page = fields.first().toIntOrNull() ?: 0
         val length = when {
             page < first -> 0L
-            ':' in mark -> mark.substringAfter(':').toLong()
+            ':' in mark -> fields[1].toLong()
             else -> { // v1232 only stored the last page. Discard an uncommitted trailing page.
                 val text = raw.readText()
                 val pos = Regex("(?m)^\\[\\[PG:${page+1}]]").find(text)?.range?.first
@@ -36,7 +45,7 @@ internal class ImportCheckpoint(val raw: File, private val progress: File) {
     fun commit(page: Int, delta: String): Long {
         raw.outputStreamAppend(delta)
         val bytes = raw.length()
-        progress.replaceTextAtomically("$page:$bytes")
+        progress.replaceTextAtomically("$page:$bytes:${tier.profileId}")
         return bytes
     }
 

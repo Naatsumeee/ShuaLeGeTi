@@ -136,7 +136,7 @@ Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeDetectFast(JNIEnv *env, jobject 
                                                            jobject input, jint padding,
                                                            jint maxSideLen, jfloat boxScoreThresh,
                                                            jfloat boxThresh, jfloat unClipRatio,
-                                                           jboolean doAngle, jboolean mostAngle, jint recLimit) {
+                                                           jboolean doAngle, jboolean mostAngle, jint recLimit, jint reviewPolicy) {
     auto *engine = reinterpret_cast<OcrLite *>(handle);
     if (engine == nullptr || (doAngle && !engine->prepareAngle(env))) return nullptr;
     cv::Mat imgRGBA, imgBGR;
@@ -156,7 +156,7 @@ Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeDetectFast(JNIEnv *env, jobject 
     imgBGR.release();
     ScaleParam s = getScaleParam(paddingSrc, resize);
     OcrResult ocrResult = engine->detect(paddingSrc, paddingRect, s, boxScoreThresh, boxThresh,
-                                         unClipRatio, doAngle, mostAngle, false, recLimit);
+                                         unClipRatio, doAngle, mostAngle, false, recLimit, reviewPolicy);
     return OcrResultUtils(env, ocrResult, nullptr).getJObject();
 }
 

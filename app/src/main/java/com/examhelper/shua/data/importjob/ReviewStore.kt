@@ -21,9 +21,20 @@ class ReviewStore(val ctx:Context,val id:String) {
     val grouped get() = groupedPlan.exists()
     val compact get() = grouped || compactPlan.exists()
 
-    fun initializeOptions(value: Int) {
+    companion object {
+        fun readTier(dir: File): com.examhelper.shua.data.ocr.OcrTier {
+            val file = File(dir, "ocr-tier")
+            return com.examhelper.shua.data.ocr.OcrTier.parse(if (file.exists()) file.readText().trim() else null)
+        }
+    }
+    private val tierFile = File(dir, "ocr-tier")
+    val hasTier get() = tierFile.exists()
+    val tier get() = readTier(dir)
+
+    fun initializeOptions(value: Int, tier: com.examhelper.shua.data.ocr.OcrTier = com.examhelper.shua.data.ocr.OcrTier.PRECISE) {
+        if (!options.exists() && !hasTier) tierFile.replaceTextAtomically(tier.name)
         if (!compactPlan.exists() && !options.exists()) groupedPlan.createNewFile()
-        options.writeText(value.toString())
+        options.replaceTextAtomically(value.toString())
     }
     val original = File(dir,"chunks")
     val previous = File(dir,"previous")

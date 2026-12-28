@@ -25,7 +25,8 @@ import java.io.Closeable
 class RapidOcrEngine(
     context: Context,
     concurrency: Int = RapidOcrConcurrency.DEFAULT,
-    private val limited: () -> Boolean = { false }
+    private val limited: () -> Boolean = { false },
+    val tier: OcrTier = OcrTier.PRECISE
 ) : OcrProvider, Closeable {
 
     private val appContext = context.applicationContext
@@ -47,7 +48,7 @@ class RapidOcrEngine(
     override suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean): OcrPageResult {
         val worker = getOrCreateWorker()
         return permit.withPermit {
-            withContext(Dispatchers.Default) { worker.recognize(bitmap, detectOrientation, if (limited()) 2 else 0) }
+            withContext(Dispatchers.Default) { worker.recognize(bitmap, detectOrientation, if (limited()) 2 else 0, tier) }
         }
     }
 
@@ -96,13 +97,6 @@ private class RapidOcrWorker(
     private val recWorkers: Int,
     private val layoutThreads: Int
 ) : Closeable {
-    /**
-     * 检测阶段的长边上限。**这是小字漏检的关键**：PDF 页面渲染出来约 1400×1980，
-     * 这里若给 1280，A4 扫描件在检测时只剩 905px 高，10pt 的小字字高约 8px，
-     * DBNet 很容易判成噪声。给 1920 让小字有足够像素，代价是耗时约 2.25 倍（按面积）。
-     */
-    private val detectMaxSideLen: Int = 1920
-
     private val engine = com.benjaminwan.ocrlibrary.OcrEngine(
         appContext,
         threads = dbThreads,
@@ -126,25 +120,35 @@ private class RapidOcrWorker(
 
     fun readLine(bitmap: Bitmap) = engine.readLine(bitmap)
 
-    suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean, recLimit: Int): OcrPageResult = withContext(Dispatchers.Default) {
+    suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean, recLimit: Int, tier: OcrTier): OcrPageResult = withContext(Dispatchers.Default) {
         // 第一步：版面分析。给出页眉页脚、表格、公式的位置。
         // 注意栏缝**不**由它决定——段落粒度的框会把双栏并成一整块，
         // 栏缝必须等 OCR 行块出来后再算（见下面 withGutters）。
+        val layoutStart = if (BuildConfig.DEBUG) android.os.SystemClock.elapsedRealtime() else 0L
         val rawLayout = LayoutAnalyzer.analyze(layoutEngine, bitmap)
+        if (BuildConfig.DEBUG) Log.d("OcrProfileTiming", "tier=${tier.name} layoutMs=${android.os.SystemClock.elapsedRealtime()-layoutStart} detSide=${tier.detectionLongEdge}")
 
         // 跳过调试框图克隆与绘制（直接走 nativeDetectFast），省去每页 11MB Bitmap 分配与拷贝
         val result = engine.detectBoxes(
             bitmap,
-            maxSideLen = detectMaxSideLen,
+            maxSideLen = tier.detectionLongEdge, // DB input only; CRNN still crops from the original.
             doAngle = detectOrientation,
-            recLimit = recLimit
+            recLimit = recLimit,
+            reviewPolicy = tier.nativePolicy
         )
         val blocks = result.textBlocks.map { tb ->
             val xs = tb.boxPoint.map { it.x }
             val ys = tb.boxPoint.map { it.y }
             val review = LineReview.check(tb.text,tb.alternate,tb.alternateScores)
+            // A spacing gap or weak interior glyph needs a review target even
+            // when it wasn't selected for the fast profile's bounded second read.
+            val fastRisk = tier == OcrTier.FAST && (
+                tb.gap && tb.charScores.size >= 4 ||
+                    tb.charScores.size >= 3 && tb.charScores.indices.any { j ->
+                        j in 1 until tb.charScores.lastIndex && tb.charScores[j] < .65f
+                    })
             OcrBlock(
-                text = review.text,
+                text = FormulaGuard.normalize(review.text),
                 restored = review.restored,
                 disputed = review.uncertain,
                 weakAlternative = review.uncertain && !review.restored && tb.boxScore >= .8f &&
@@ -157,7 +161,7 @@ private class RapidOcrWorker(
                             j >= 3 && j < tb.text.lastIndex && tb.text[j].isLetterOrDigit() &&
                                 tb.charScores[j] < .56f
                         }),
-                suspect = review.uncertain || tb.boxScore < .60f || tb.charScores.count { it < .65f } > tb.charScores.size/5,
+                suspect = fastRisk || review.uncertain || tb.boxScore < .60f || tb.charScores.count { it < .65f } > tb.charScores.size/5,
                 box = Box.of(
                     xs.minOrNull() ?: 0, ys.minOrNull() ?: 0,
                     xs.maxOrNull() ?: 0, ys.maxOrNull() ?: 0

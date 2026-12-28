@@ -203,6 +203,48 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
         candidates.putAll(results)
         n=targets.firstOrNull()
     }
+    var local by remember { mutableStateOf<Pair<Int, ReviewRegion>?>(null) }
+    fun readRegion(page: Int, region: ReviewRegion, alternate: Boolean) = work {
+        val before = edits[page] ?: pages[page].orEmpty()
+        val line = region.line.orEmpty()
+        val candidate = withContext(Dispatchers.IO) {
+            val src = store.image(job,page,true)
+            try {
+                val pad = ((region.bottom-region.top)*src.height*.12f).toInt().coerceIn(2,12)
+                val left = ((region.left*src.width).toInt()-pad).coerceAtLeast(0)
+                val top = ((region.top*src.height).toInt()-pad).coerceAtLeast(0)
+                val right = ((region.right*src.width).toInt()+pad).coerceAtMost(src.width)
+                val bottom = ((region.bottom*src.height).toInt()+pad).coerceAtMost(src.height)
+                require(right>left && bottom>top) { "区域坐标无效，请对照原图手动修改" }
+                val patch = Bitmap.createBitmap(src,left,top,right-left,bottom-top)
+                try {
+                    val rapid = ImportPipelineWorker.loadMeta(store.ctx,job.id)?.ocrEngine != "mlkit"
+                    val engine: OcrProvider = if (rapid != alternate) RapidOcrEngine(store.ctx,1) else MlKitOcrEngine()
+                    try {
+                        if (engine is RapidOcrEngine && line.isNotBlank() && patch.width >= patch.height &&
+                            patch.width <= patch.height * 48) engine.readLine(patch)?.text.orEmpty()
+                        else engine.recognize(patch,true).text
+                    } finally { engine.close() }
+                } finally { if (patch !== src) patch.recycle() }
+            } finally { src.recycle() }
+        }.trim()
+        require(candidate.isNotBlank()) { "此处未识别到文字，已保留原文" }
+        val replacement = ReviewRegion.replaceUnique(before,line,candidate)
+        val canApply = replacement != null && replacement != before
+        val risk = if (LocalLineRepair.critical(line,candidate)) "关键文字、符号或单位有差异，请核对原图。\n" else ""
+        prompt = risk + "当前行\n" + line.ifBlank { "未定位到唯一文字行" } + "\n\n局部重读\n" + candidate +
+            when {
+                replacement == null -> "\n\n无法安全定位，请参考结果手动修改。"
+                !canApply -> "\n\n与当前内容一致。"
+                else -> "\n\n仅替换这一行，其他内容保持不变。"
+            }
+        submit = {
+            if (canApply && before == (edits[page] ?: pages[page].orEmpty())) {
+                if (replacement == pages[page]) edits.remove(page) else edits[page] = requireNotNull(replacement)
+            }
+            prompt = ""
+        }
+    }
     fun confirm()=work {
         val pair=withContext(Dispatchers.IO) {
             val raw=store.raw.readText()
@@ -261,7 +303,7 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                     Row(Modifier.horizontalScroll(rememberScrollState())) {
                         TextButton({ n=candidates.keys.minOrNull() }){ Text("待比较 "+candidates.size+" 页") }
                         TextButton({
-                            prompt="采用 "+eligible.size+" 页新结果？已手改、带配图或结构异常的页面会保留待比较。"
+                            prompt="采用 "+eligible.size+" 页新结果？已手改、带配图、关键内容有差异或结构异常的页面会保留待比较。"
                             submit={
                                 eligible.forEach { (k,t) ->
                                     if(t!=pages[k]) edits[k]=t
@@ -333,7 +375,9 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
             } else key(page) {
                 val original=pages[page].orEmpty()
                 val value=edits[page] ?: original
-                val pic:@Composable (Modifier)->Unit={mod-> Original(store,job,page,mod)}
+                val pic:@Composable (Modifier)->Unit={mod->
+                    Original(store,job,page,mod,!busy && page !in candidates) { local = page to it }
+                }
                 val editor:@Composable (Modifier)->Unit={mod->
                     Column(mod.verticalScroll(rememberScrollState())) {
                         Text(notes[page].orEmpty().replace("|","  ").replace("+","").trimStart('!'))
@@ -342,9 +386,10 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                             fun tags(s:String)=tokens.findAll(s).map { it.value }.toList()
                             if(tags(t)==tags(original)) {
                                 if(t==original)edits.remove(page) else edits[page]=t
+                                candidates.remove(page)
                             } else error="请保留配图及页码标记"
                         },Modifier.fillMaxWidth(),label={Text("识别原文 · 可编辑")},enabled=!busy,maxLines=12)
-                        TextButton({edits.remove(page)}){Text("恢复原文")}
+                        TextButton({edits.remove(page);candidates.remove(page)}, enabled=!busy && page in edits){Text("恢复原文")}
                         candidates[page]?.let { new ->
                             val start=value.commonPrefixWith(new).length
                             val end=value.drop(start).commonSuffixWith(new.drop(start)).length
@@ -356,6 +401,8 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                                 ),start,text.length-end)
                             }
                             if(value==new) Text("新结果与当前内容一致") else {
+                                if (LocalLineRepair.critical(value,new))
+                                    Text("关键数字、符号、否定词或答案有差异，请对照原图。", color=MaterialTheme.colorScheme.error)
                                 Text("当前差异")
                                 Text(diff(value,true).subSequence(start,value.length-end))
                                 Text("新结果")
@@ -377,22 +424,31 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                     else Column { pic(Modifier.weight(1f).fillMaxWidth());editor(Modifier.weight(1f)) }
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    TextButton({n=page-1},enabled=page-1 in notes){Text("上一页")}
+                    TextButton({n=page-1},enabled=!busy && page-1 in notes){Text("上一页")}
                     Button({method=true},enabled=!busy){Text("重新识别")}
-                    TextButton({n=page+1},enabled=page+1 in notes){Text("下一页")}
+                    TextButton({n=page+1},enabled=!busy && page+1 in notes){Text("下一页")}
                 }
             }
         }
+    }
+    local?.let { (page, region) ->
+        AlertDialog({ local=null }, title={Text("只重读红框区域")}, text={
+            Column {
+                Text("在本机识别。先比较新旧文字，确认后再修改草稿。")
+                TextButton({local=null;readRegion(page,region,false)}) { Text("高清重读") }
+                TextButton({local=null;readRegion(page,region,true)}) { Text("换用备用引擎") }
+            }
+        },confirmButton={TextButton({local=null}) { Text("取消") }})
     }
     if(method) AlertDialog({method=false},title={Text("重新识别")},text={
         Column { listOf("标准识别","高清识别","增强对比度","切换引擎").forEachIndexed { i,t ->
             TextButton({method=false;recognize(i)}){ Text(t) }
         } }
     },confirmButton={TextButton({method=false}){Text("取消")}})
-    if(prompt.isNotEmpty()) AlertDialog({prompt=""},text={Text(prompt)},confirmButton={Button(submit){Text("确认")}},dismissButton={TextButton({prompt=""}){Text("取消")}})
+    if(prompt.isNotEmpty()) AlertDialog({prompt=""},text={Text(prompt,Modifier.verticalScroll(rememberScrollState()))},confirmButton={Button(submit){Text("确认")}},dismissButton={TextButton({prompt=""}){Text("取消")}})
 }
 
-@Composable private fun Original(store:ReviewStore,job:ImportJob,page:Int,mod:Modifier) {
+@Composable private fun Original(store:ReviewStore,job:ImportJob,page:Int,mod:Modifier, canRead:Boolean, onRead:(ReviewRegion)->Unit) {
     var bitmap by remember { mutableStateOf<Bitmap?>(null) }
     var unavailable by remember { mutableStateOf("") }
     var generation by remember { mutableIntStateOf(0) }
@@ -443,6 +499,10 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                             style=androidx.compose.ui.graphics.drawscope.Stroke((if(index==focus) 2.dp else 1.dp).toPx()/zoom))
                     }
                 })
+            regions.getOrNull(focus)?.let { region ->
+                FilledTonalButton({onRead(region)}, Modifier.align(androidx.compose.ui.Alignment.BottomStart),
+                    enabled=canRead) { Text("重读此处") }
+            }
             if(regions.isNotEmpty() && viewport.width>0 && viewport.height>0) FilledTonalButton({
                 focus=(focus+1)%regions.size
                 val r=regions[focus]
@@ -456,7 +516,7 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                 }
                 pan=Offset(shift((r.left+r.right)/2,b.width.toFloat(),w),shift((r.top+r.bottom)/2,b.height.toFloat(),h))
             },Modifier.align(androidx.compose.ui.Alignment.BottomEnd)) {
-                Text(if(focus<0) "低可信区域 "+regions.size else "下一处 "+(focus+1)+"/"+regions.size)
+                Text(if(focus<0) "定位待核对区域 "+regions.size else "下一处 "+(focus+1)+"/"+regions.size)
             }
         }
     }

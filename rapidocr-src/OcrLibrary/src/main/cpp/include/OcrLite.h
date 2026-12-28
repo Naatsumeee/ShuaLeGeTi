@@ -32,7 +32,7 @@ public:
     OcrResult detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
                      float boxScoreThresh, float boxThresh,
                      float unClipRatio, bool doAngle, bool mostAngle,
-                     bool drawBoxImg = true, int recLimit = 0);
+                     bool drawBoxImg = true, int recLimit = 0, int reviewPolicy = 0);
 
 private:
     bool isLOG = true;

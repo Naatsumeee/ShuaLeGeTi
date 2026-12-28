@@ -58,12 +58,12 @@ class OcrEngine(
         )
     }
 
-    fun detectBoxes(input: Bitmap, maxSideLen: Int, doAngle: Boolean = this.doAngle, recLimit: Int = 0): OcrResult {
+    fun detectBoxes(input: Bitmap, maxSideLen: Int, doAngle: Boolean = this.doAngle, recLimit: Int = 0, reviewPolicy: Int = 0): OcrResult {
         check(handle != 0L) { "RapidOCR 已释放" }
         return nativeDetectFast(
             handle, input, padding, maxSideLen,
             boxScoreThresh, boxThresh,
-            unClipRatio, doAngle, mostAngle, recLimit
+            unClipRatio, doAngle, mostAngle, recLimit, reviewPolicy
         )
     }
 
@@ -92,7 +92,7 @@ class OcrEngine(
         handle: Long,
         input: Bitmap, padding: Int, maxSideLen: Int,
         boxScoreThresh: Float, boxThresh: Float,
-        unClipRatio: Float, doAngle: Boolean, mostAngle: Boolean, recLimit: Int
+        unClipRatio: Float, doAngle: Boolean, mostAngle: Boolean, recLimit: Int, reviewPolicy: Int
     ): OcrResult
 
     private external fun nativeBenchmark(handle: Long, input: Bitmap, loop: Int): Double

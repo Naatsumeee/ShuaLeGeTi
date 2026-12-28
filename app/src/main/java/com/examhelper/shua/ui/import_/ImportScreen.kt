@@ -697,8 +697,9 @@ fun ImportScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 EngineTab("ML Kit · 快", state.ocrEngine == "mlkit", Modifier.weight(1f)) { vm.setOcrEngine("mlkit") }
-                                EngineTab("RapidOCR · 准", state.ocrEngine == "rapidocr", Modifier.weight(1f)) { vm.setOcrEngine("rapidocr") }
+                                EngineTab("RapidOCR", state.ocrEngine == "rapidocr", Modifier.weight(1f)) { vm.setOcrEngine("rapidocr") }
                             }
+                            if (state.ocrEngine != "mlkit") TierPicker(state.ocrTier, vm::setOcrTier, true)
                             if (state.ocrEngine != "mlkit" && state.rapidOcrConcurrency > 1) {
                                 Text(
                                     "实验性 ${state.rapidOcrConcurrency} 路并发",

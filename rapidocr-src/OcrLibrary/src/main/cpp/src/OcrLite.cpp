@@ -1,4 +1,5 @@
 #include <stdexcept>
+#include <algorithm>
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
 #include "OcrLite.h"
@@ -107,6 +108,35 @@ int inkHeight(const cv::Mat &img, int *inkWidth = nullptr) {
     return bottom-top+1;
 }
 
+// Fast needs one readable crop: preserve its full width, including punctuation and
+// end glyphs outside the DB contour. Remove only genuinely blank outer rows.
+cv::Mat fastLineCrop(const cv::Mat &image) {
+    if (image.empty() || image.type() != CV_8UC3 || image.rows < 16 ||
+        image.cols < 2 * image.rows) return image;
+    int top = image.rows, bottom = -1;
+    for (int y = 0; y < image.rows; ++y) {
+        const auto *row = image.ptr<unsigned char>(y);
+        int dark = 0;
+        for (int x = 0; x < image.cols; ++x) {
+            if (row[3*x+1] < 215) ++dark;
+        }
+        // High-density, dark or noisy rows are unsafe to trim.
+        if (dark > image.cols/2) return image;
+        if (dark > 0) {
+            top = std::min(top, y);
+            bottom = std::max(bottom, y);
+        }
+    }
+    const int h = bottom - top + 1;
+    if (top < 2 || bottom >= image.rows-2 || h < 8) return image;
+    const int pad = std::max(2, h/12);
+    top = std::max(0, top-pad);
+    bottom = std::min(image.rows-1, bottom+pad);
+    const int cropHeight = bottom-top+1;
+    if (cropHeight >= image.rows || image.cols > 80 * cropHeight) return image;
+    return image.rowRange(top, bottom+1);
+}
+
 // Short printed choices: keep the wide crop if the visible width already
 // accounts for every glyph. Never shortcut numeric, Latin or formula content.
 bool completeChoice(const TextLine &line, const cv::Mat &image, int han) {
@@ -205,7 +235,7 @@ OcrResult OcrLite::readLine(cv::Mat &rgb) {
 OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
                           float boxScoreThresh, float boxThresh,
                           float unClipRatio, bool doAngle, bool mostAngle,
-                          bool drawBoxImg, int recLimit) {
+                          bool drawBoxImg, int recLimit, int reviewPolicy) {
 
     cv::Mat textBoxPaddingImg;
     int thickness = 0;
@@ -271,7 +301,14 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
     std::vector<int> heights(partImages.size());
     size_t accepted=0, rechecked=0;
     std::vector<unsigned char> skipped(partImages.size());
-    if (!doAngle) {
+    size_t fastTrim = 0;
+    if (!doAngle && reviewPolicy == 2) {
+        for (size_t i=0; i<partImages.size(); ++i) {
+            firstPass[i] = fastLineCrop(partImages[i]);
+            if (firstPass[i].rows < partImages[i].rows) ++fastTrim;
+        }
+    }
+    if (!doAngle && reviewPolicy != 2) {
         for (size_t i=0; i<partImages.size(); ++i) {
             if (textBoxes[i].tight.size()!=4) continue;
             const int h=inkHeight(partImages[i]);
@@ -285,6 +322,20 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
     }
     std::vector<TextLine> alternates;
     auto retry = [&](size_t i, const TextLine &line) -> cv::Mat {
+        // Fast limits extra reads to a deterministic, page-wide cost budget below.
+        if (reviewPolicy == 2) return {};
+        if (reviewPolicy == 1) {
+            const auto &s = line.text;
+            const bool key = s.find_first_of("0123456789+-=") != std::string::npos ||
+                s.find("答案") != std::string::npos || s.find("不") != std::string::npos ||
+                s.find("非") != std::string::npos || s.find("无") != std::string::npos ||
+                s.find("未") != std::string::npos || s.find("错") != std::string::npos ||
+                s.find("禁") != std::string::npos || s.find("除") != std::string::npos;
+            constexpr float threshold = .84f;
+            bool weak = line.charScores.empty();
+            for (float score : line.charScores) if (score < threshold) { weak = true; break; }
+            if (!weak && !key && line.regularSpacing) return {};
+        }
         if (heights[i]) {
             if (completeLine(line, firstPass[i].cols, heights[i])) {
                 skipped[i] = 1;
@@ -307,6 +358,69 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
         return crop;
     };
     auto textLines = crnnNet.getTextLines(firstPass, retry, alternates, recLimit);
+    size_t fastRetryWidth = 0, fastRetryBudget = 0;
+    if (reviewPolicy == 2 && !doAngle) {
+        // Rank after all first reads, so parallel worker completion order cannot
+        // change which lines get a second crop. Bound model work by actual 48px
+        // input widths as well as count; a long question costs more than a choice.
+        auto widthCost = [](const cv::Mat &img) -> size_t {
+            return img.empty() ? 0 : std::max<size_t>(1, size_t(48.f*img.cols/std::max(1,img.rows)));
+        };
+        size_t baseWidth = 0;
+        for (const auto &img : firstPass) baseWidth += widthCost(img);
+        fastRetryBudget = size_t(baseWidth * .28f);
+        struct Candidate { size_t index; float rank; };
+        std::vector<Candidate> candidates;
+        for (size_t i=0; i<textLines.size(); ++i) {
+            if (textBoxes[i].tight.size()!=4) continue;
+            const auto &line = textLines[i];
+            const auto &s = line.text;
+            int han = 0;
+            for (unsigned char c : s) if (c>=0xe4 && c<=0xe9) ++han;
+            if (han<3 || line.charScores.size()<5) continue;
+            const auto prefix = s.find_first_not_of("0123456789");
+            const bool numbered = prefix>0 && prefix<=4 &&
+                (s[prefix]=='.' || s.compare(prefix,3,"．")==0 || s.compare(prefix,3,"、")==0);
+            int weak = 0;
+            for (size_t j=1; j+1<line.charScores.size(); ++j) if (line.charScores[j]<.84f) ++weak;
+            int inkWidth = 0;
+            const int h = inkHeight(partImages[i], &inkWidth);
+            const float glyphUnits = float(line.charScores.size()+han);
+            const float pitch = h>0 ? 2.f*inkWidth/(glyphUnits*h) : 1.f;
+            const float geometryRisk = std::clamp((pitch-1.08f)*18.f,0.f,6.f);
+            const bool suspect = !line.regularSpacing || weak>0 || geometryRisk>0.f;
+            if (!numbered && !suspect) continue;
+            // A numbered line gets priority over routine choices only when its
+            // first read is suspect. Other text lines can use spare budget.
+            const float rank = (numbered ? (suspect? 5.f : 1.f) : 0.f) +
+                (!line.regularSpacing ? 4.f : 0.f) + std::min(weak,3)*1.5f + geometryRisk;
+            candidates.push_back({i, rank});
+        }
+        std::stable_sort(candidates.begin(), candidates.end(), [](const Candidate &a,const Candidate &b){
+            return a.rank>b.rank;
+        });
+        std::vector<size_t> indices;
+        std::vector<cv::Mat> crops;
+        for (const auto &candidate : candidates) {
+            if (indices.size()>=6) break;
+            const size_t i = candidate.index;
+            auto crop = getRotateCropImage(src,textBoxes[i].tight);
+            if (crop.empty() || crop.rows<8 || crop.cols>80*crop.rows) continue;
+            const size_t cost = widthCost(crop);
+            if (cost>fastRetryBudget-fastRetryWidth) continue;
+            fastRetryWidth+=cost;
+            indices.push_back(i);
+            crops.emplace_back(std::move(crop));
+        }
+        if (!crops.empty()) {
+            std::vector<TextLine> unused;
+            auto reads = crnnNet.getTextLines(crops, [](size_t,const TextLine&){ return cv::Mat{}; }, unused, recLimit);
+            for (size_t j=0;j<reads.size();++j) {
+                textLines[indices[j]].time += reads[j].time;
+                alternates[indices[j]] = std::move(reads[j]);
+            }
+        }
+    }
     for (size_t i=0; i<textLines.size(); ++i) {
         if (!alternates[i].text.empty()) {
             ++rechecked;
@@ -352,8 +466,8 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
 
     double endTime = getCurrentTime();
     double fullTime = endTime - startTime;
-    LOGI("OcrTiming: db=%.0fms crop=%.0fms angle=%.0fms crnn=%.0fms total=%.0fms boxes=%zu accepted=%zu recheck=%zu dbT=%d recW=%d xnn=(db:%d,rec:%d)",
-         dbNetTime, cropTime, angleTime, crnnTime, fullTime, textBlocks.size(), accepted, rechecked,
+    LOGI("OcrTiming: db=%.0fms crop=%.0fms angle=%.0fms crnn=%.0fms total=%.0fms boxes=%zu accepted=%zu recheck=%zu fastTrim=%zu fastRetryWidth=%zu/%zu dbT=%d recW=%d xnn=(db:%d,rec:%d)",
+         dbNetTime, cropTime, angleTime, crnnTime, fullTime, textBlocks.size(), accepted, rechecked, fastTrim, fastRetryWidth, fastRetryBudget,
          dbNet.getNumThread(), crnnNet.getNumThread(),
          dbNet.isXnnpackEnabled() ? 1 : 0,
          crnnNet.isXnnpackEnabled() ? 1 : 0);

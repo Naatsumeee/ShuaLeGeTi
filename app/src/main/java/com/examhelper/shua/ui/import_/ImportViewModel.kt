@@ -102,6 +102,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val checkFirst:Boolean=false,
         val overlapAi:Boolean=false,
         val rapidOcrConcurrency: Int = 1,
+        val ocrTier: com.examhelper.shua.data.ocr.OcrTier = com.examhelper.shua.data.ocr.OcrTier.PRECISE,
         val ocrFingerprint: String? = null,
         val cachedOcrAt: Long? = null,
         val checkingOcrCache: Boolean = false,
@@ -166,6 +167,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 // 尊重设置页选的引擎，别把用户的选择覆盖成默认值
                 ocrEngine = prefs.ocrEngine,
                 rapidOcrConcurrency = prefs.rapidOcrConcurrency,
+                ocrTier = prefs.ocrTier,
                 providersReady = providers.any { it.enabled }
             )
             // 自动恢复进行中的任务（切走/重开后回来自动续上；不恢复批量新增临时任务）
@@ -787,6 +789,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             providersReady = _state.value.providersReady,
             concurrency = _state.value.concurrency,
             ocrEngine = _state.value.ocrEngine,
+            ocrTier = _state.value.ocrTier,
             rapidOcrConcurrency = _state.value.rapidOcrConcurrency
         )
         viewModelScope.launch {
@@ -884,6 +887,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             providersReady = _state.value.providersReady,
             concurrency = _state.value.concurrency,
             ocrEngine = _state.value.ocrEngine,
+            ocrTier = _state.value.ocrTier,
             rapidOcrConcurrency = _state.value.rapidOcrConcurrency,
             targetBankId = _state.value.targetBankId,
             targetBankName = _state.value.targetBankName,
@@ -980,7 +984,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                             s.checkFirst -> 10
                             s.overlapAi && effectiveParseMode == "ai" -> 20
                             else -> 0
-                        })
+                        }, s.ocrTier)
                     ImportPipelineWorker.enqueue(
                         context = getApplication(),
                         jobId = jid,
@@ -1060,7 +1064,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     s.checkFirst -> 10
                     s.overlapAi && effectiveParseMode == "ai" -> 20
                     else -> 0
-                })
+                }, s.ocrTier)
             ImportPipelineWorker.enqueue(
                 context = getApplication(),
                 jobId = jobId, uri = uri,
@@ -1097,6 +1101,12 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setOcrTier(tier: com.examhelper.shua.data.ocr.OcrTier) {
+        if (tier == _state.value.ocrTier) return
+        _state.value = _state.value.copy(ocrTier = tier)
+        setOcrEngine(_state.value.ocrEngine)
+    }
+
     fun setOcrEngine(v: String) {
         _state.value = _state.value.copy(
             ocrEngine = v,
@@ -1117,10 +1127,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun refreshOcrCache(uri: Uri, engine: String) {
         val version = ++ocrCacheCheckVersion
+        val cacheKey = _state.value.ocrTier.cacheKey(engine)
         viewModelScope.launch {
             val fingerprint = withContext(Dispatchers.IO) { OcrCache.fingerprint(getApplication(), uri) }
             val cachedAt = withContext(Dispatchers.IO) {
-                OcrCache.find(getApplication(), fingerprint, engine)?.createdAt
+                OcrCache.find(getApplication(), fingerprint, cacheKey)?.createdAt
             }
             if (version != ocrCacheCheckVersion || _state.value.pendingUri != uri) return@launch
             val hit = fingerprint != null && cachedAt != null
@@ -1270,6 +1281,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 providersReady = _state.value.providersReady,
                 concurrency = _state.value.concurrency,
                 ocrEngine = _state.value.ocrEngine,
+                ocrTier = _state.value.ocrTier,
                 rapidOcrConcurrency = _state.value.rapidOcrConcurrency
             )
             onCanceled?.invoke()
@@ -1449,6 +1461,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 providersReady = s.providersReady,
                 concurrency = s.concurrency,
                 ocrEngine = s.ocrEngine,
+                ocrTier = s.ocrTier,
                 rapidOcrConcurrency = s.rapidOcrConcurrency,
                 targetBankId = s.targetBankId,
                 targetBankName = s.targetBankName,
@@ -1473,6 +1486,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 providersReady = s.providersReady,
                 concurrency = s.concurrency,
                 ocrEngine = s.ocrEngine,
+                ocrTier = s.ocrTier,
                 rapidOcrConcurrency = s.rapidOcrConcurrency,
                 targetBankId = s.targetBankId,
                 targetBankName = s.targetBankName,

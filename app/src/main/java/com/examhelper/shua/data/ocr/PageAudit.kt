@@ -172,36 +172,64 @@ class PageAudit {
         try {
             if (limited) kotlinx.coroutines.delay(180)
             val start = android.os.SystemClock.elapsedRealtime()
+            val tier = (engine as? RapidOcrEngine)?.tier ?: OcrTier.PRECISE
+            val quality = if (photo && !limited && engine is RapidOcrEngine) PhotoQuality.preview(b) else null
             val first = engine.recognize(b,photo)
+            val firstEnd = android.os.SystemClock.elapsedRealtime()
             val body = first.text.count { it.isLetterOrDigit() } < 5 && first.layout.figureBoxes.isEmpty() && printed(b)
             fun reason(r:OcrPageResult) = PageRules.suspect(r.text,body,r.poor)
             var note = reason(first)
             var result:String? = null
             var selected = first
-            if (note.isNotBlank() && !limited && !throttle()) {
+            val uneven = quality != null && (quality.warning.isNotEmpty() || quality.degrees != 0f)
+            if ((note.isNotBlank() || uneven && first.blocks.any { it.suspect }) &&
+                tier.retry(body || note.startsWith("!") || uneven && first.poor && tier == OcrTier.BALANCED) && !limited && !throttle()) {
                 LocalDiagnostics.record(DiagnosticEvent.OCR_RETRY)
                 val hd = first.poor && b.width.toLong()*b.height < 3500000
-                val alt = if(body && !photo) Bitmap.createBitmap(b,0,0,b.width,b.height,Matrix().apply { postRotate(180f) },true) else enhanced(b,hd)
+                val adjust = uneven && b.width.toLong()*b.height <= 3500000
+                var degrees = if (adjust) quality?.degrees ?: 0f else 0f
+                val alt = when {
+                    adjust -> {
+                        val copy = Bitmap.createBitmap(b.width,b.height,Bitmap.Config.ARGB_8888)
+                        val scanner = com.benjaminwan.ocrlibrary.DocumentScanner
+                        val ok = try {
+                            scanner.processPage(b,copy,null,scanner.MODE_COLOR_WHITEBOARD,0,degrees)
+                        } catch (_: RuntimeException) { false }
+                        if (ok) copy else {
+                            degrees = 0f
+                            copy.recycle()
+                            enhanced(b,hd)
+                        }
+                    }
+                    body && !photo -> Bitmap.createBitmap(b,0,0,b.width,b.height,Matrix().apply { postRotate(180f) },true)
+                    else -> enhanced(b,hd)
+                }
                 try {
                     val retry = try { engine.recognize(alt,true) }
                         catch(e:kotlinx.coroutines.CancellationException){ throw e }
                         catch(_:Exception){ null }
+                    val changedKey = retry != null && !body && LocalLineRepair.critical(first.text,retry.text)
+                    if (changedKey) note = listOf(note, "复读的关键内容有差异，已保留初次识别，请核对")
+                        .filter(String::isNotBlank).joinToString(" · ")
                     if (retry != null && reason(retry).isEmpty() &&
                         retry.text.isNotBlank() && retry.text.length >= first.text.length*0.9 &&
                         (!body || retry.text.count { it.isLetterOrDigit() } >= 15) &&
+                        !changedKey &&
                         PageRules.structure(retry.text).isEmpty()) {
-                        selected = retry
-                        result = consume(alt,retry)
-                        note = "+已优化 · 原因：$note"
+                        selected = if (photo) PhotoQuality.restore(retry,b.width,b.height,degrees) else retry
+                        result = consume(if (photo) b else alt,selected)
+                        note = "+已优化 · 原因：" + note.ifBlank { "照片质量" }
                     }
                 } finally { alt.recycle() }
             }
+            val retryEnd = android.os.SystemClock.elapsedRealtime()
             if (result==null && !limited && engine is RapidOcrEngine && !throttle()) {
                 selected = LocalLineRepair.repair(first,engine,b,render)
             }
+            val localEnd = android.os.SystemClock.elapsedRealtime()
             var verified = 0
             if (!photo && !limited && result == null && engine is RapidOcrEngine &&
-                PageRules.pauseDispatch(PageRules.conflict(selected.blocks)) && !throttle()) {
+                tier.verify(PageRules.pauseDispatch(PageRules.conflict(selected.blocks))) && !throttle()) {
                 val lines = independentLines(b)
                 if (lines.isNotEmpty()) {
                     selected = selected.copy(blocks = selected.blocks.map { block ->
@@ -212,6 +240,9 @@ class PageAudit {
                     })
                 }
             }
+            val verifyEnd = android.os.SystemClock.elapsedRealtime()
+            val formulas = FormulaGuard.uncertain(selected)
+            val formulaNote = if (formulas.isEmpty()) "" else "公式或上下标待核对，请查看原图"
             val text = result ?: consume(b,selected)
             val layer = verifyLayers.remove(n)
             val comparison = layer?.let { PageRules.compareLayer(it,selected.text) }.orEmpty()
@@ -220,19 +251,27 @@ class PageAudit {
             val restored = selected.blocks.count { it.restored }
             val correction = if(restored>0) "+已复核修正 $restored 行" else ""
             val conflict = PageRules.conflict(selected.blocks)
+            val fastSuspects = if (tier == OcrTier.FAST) selected.blocks.count { it.suspect } else 0
+            val fastNote = if (fastSuspects > 0) "快速档有 $fastSuspects 行疑似漏字或误识，请核对原图及数字、单位、否定词" else ""
             val checked = if (verified > 0) "+双引擎核对一致 $verified 行" else ""
-            val findings = listOf(note,PageRules.structure(selected.text),comparison,repair,conflict,correction,checked).filter { it.isNotBlank() }
+            val findings = listOf(note,quality?.warning.orEmpty(),formulaNote,PageRules.structure(selected.text),comparison,repair,conflict,fastNote,correction,checked).filter { it.isNotBlank() }
             val warnings = findings.filterNot { it.startsWith('+') }.sortedByDescending { it.startsWith('!') }
             note = (warnings + findings.filter { it.startsWith('+') }).joinToString(" · ")
-            val source = if(engine is RapidOcrEngine) "RapidOCR" else "ML Kit"
-            val columns = if(order.columnCount==1) "单栏" else "双栏"
+            val source = if(engine is RapidOcrEngine) "RapidOCR · ${tier.label}" else "ML Kit"
+            val columns = when(order.columnCount) { 1 -> "单栏"; 3 -> "三栏"; else -> "双栏" }
             val detail = listOfNotNull(source,columns,if(layer!=null) "已核对文字层" else null).joinToString(" · ")
             LocalDiagnostics.page(OcrSample(n,b.width,b.height,android.os.SystemClock.elapsedRealtime()-start,first.poor))
             notes[n] = note
             val seconds = (android.os.SystemClock.elapsedRealtime()-start)/1000.0
-            saveRegions(n, selected.blocks.asSequence().filter { it.suspect }.mapNotNull { block ->
-                block.box?.let { ReviewRegion.from(it,selected.pageWidth,selected.pageHeight,result!=null && body && !photo) }
-            }.take(60).toList())
+            val rotated = result!=null && body && !photo
+            fun region(box: Box) = ReviewRegion.from(box,selected.pageWidth,selected.pageHeight,rotated)
+            val targets = selected.blocks.filter { block ->
+                block.suspect || block.box?.let { b -> formulas.any { FormulaGuard.overlaps(b, it) } } == true
+            }.mapNotNull { block -> block.box?.let(::region)?.copy(line = block.text) }
+            saveRegions(n, (targets + formulas.mapNotNull(::region)).distinct().take(60))
+            if (com.examhelper.shua.BuildConfig.DEBUG) android.util.Log.i("OcrAuditTiming",
+                "OcrAuditTiming: page=$n tier=$tier first=${firstEnd-start}ms retry=${retryEnd-firstEnd}ms " +
+                    "local=${localEnd-retryEnd}ms verify=${verifyEnd-localEnd}ms total=${android.os.SystemClock.elapsedRealtime()-start}ms")
             save(n,note+"|"+detail+" · "+String.format(java.util.Locale.ROOT,"%.2f 秒",seconds))
             return text
         } finally { if (limited) gate.unlock() }

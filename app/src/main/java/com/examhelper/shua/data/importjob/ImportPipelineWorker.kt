@@ -279,6 +279,8 @@ class ImportPipelineWorker(
         val concurrency = inputData.getInt(KEY_CONCURRENCY, 4).coerceIn(1, 8)
         val ocrEngine = inputData.getString(KEY_OCR_ENGINE) ?: "rapidocr"
         val review = ReviewStore(applicationContext,jobId)
+        val tier = if (ocrEngine == "mlkit") com.examhelper.shua.data.ocr.OcrTier.PRECISE else review.tier
+        val cacheEngine = tier.cacheKey(ocrEngine)
         val budget = DeviceBudget(applicationContext)
         val began = android.os.SystemClock.elapsedRealtime()
         val day = com.examhelper.shua.data.analytics.day(System.currentTimeMillis()).toString()
@@ -330,7 +332,8 @@ class ImportPipelineWorker(
         } +
             if(dedupOnImport) com.examhelper.shua.data.parse.QuestionDeduplicator.DEDUP_PROMPT_SUFFIX else ""
         fun prefetch(provider:com.examhelper.shua.data.db.LlmProvider,system:String): EarlyChunks {
-            val profile = listOf(provider.id,provider.model,provider.baseUrl,provider.requestParamsJson,system).joinToString("\n")
+            val profile = listOf(provider.id,provider.model,provider.baseUrl,provider.requestParamsJson,system).joinToString("\n") +
+                if (review.hasTier && ocrEngine != "mlkit") "\nocr=$cacheEngine" else ""
             val key = OcrCache.fingerprint(profile.toByteArray())
             check(!review.profile.exists() || review.profile.readText() == key) {
                 "模型、提示词或请求参数已变化，已停止派发。请恢复原配置，或新建导入任务（会重新计费）。"
@@ -374,7 +377,7 @@ class ImportPipelineWorker(
                     it.copy(stage = "INGEST", message = "正在识别文件内容", totalUnits = 0, doneUnits = 0)
                 }
                 val cachedText = if (!extractImages && reuseCachedOcr && cacheFingerprint.isNotBlank()) {
-                    OcrCache.read(applicationContext, cacheFingerprint, ocrEngine)
+                    OcrCache.read(applicationContext, cacheFingerprint, cacheEngine)
                 } else {
                     null
                 }
@@ -396,7 +399,7 @@ class ImportPipelineWorker(
                     } else {
                         com.examhelper.shua.data.ocr.RapidOcrEngine(
                             applicationContext,
-                            rapidOcrConcurrency, budget::limited
+                            rapidOcrConcurrency, budget::limited, tier
                         )
                     }
                     val guardStarted = ocrEngine != "mlkit" && ocr.displayLanes > 1
@@ -429,7 +432,7 @@ class ImportPipelineWorker(
                         }
                         val progressFile = com.examhelper.shua.data.storage.AppStorage
                             .importOcrProgressFile(applicationContext, jobId)
-                        val checkpoint = ImportCheckpoint(rawPart,progressFile)
+                        val checkpoint = ImportCheckpoint(rawPart,progressFile,tier)
                         val (nextPage,prefix) = checkpoint.restore(pageStart)
                         if (prefix.isNotEmpty()) {
                             resumed = true
@@ -544,7 +547,7 @@ class ImportPipelineWorker(
                             source
                         }
                         if (ingestor.usedOcr && cacheFingerprint.isNotBlank() && !extractImages && ingestor.audit.notes.values.all { it.isBlank() || it.startsWith("+") }) {
-                            OcrCache.write(applicationContext, cacheFingerprint, ocrEngine, freshText)
+                            OcrCache.write(applicationContext, cacheFingerprint, cacheEngine, freshText)
                         }
                         ocrSucceeded = true
                         freshText
