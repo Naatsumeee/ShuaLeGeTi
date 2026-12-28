@@ -19,8 +19,7 @@ void CrnnNet::setNumThread(int numOfThread) {
     // 48x320 小裁片上每层做多线程同步反而拖慢；Session 设为单线程 CPU EP，
     // 由 getTextLines 用 std::thread 池共享同一个 Session 并行识别多行（省 ~400MB 内存且实测最快）。
     sessionOptions = Ort::SessionOptions();
-    // Variable line widths do not have a stable allocation pattern.
-    sessionOptions.DisableMemPattern();
+    // Repeated line widths can reuse ORT’s default allocation plan.
     sessionOptions.SetIntraOpNumThreads(1);
     sessionOptions.SetInterOpNumThreads(1);
     sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
