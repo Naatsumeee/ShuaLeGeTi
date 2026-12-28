@@ -1,6 +1,8 @@
 #include "AngleNet.h"
 #include "OcrUtils.h"
 #include <atomic>
+#include <memory>
+#include <stdexcept>
 #include <numeric>
 #include <thread>
 
@@ -27,6 +29,8 @@ void AngleNet::setNumThread(int numOfThread) {
 void AngleNet::initModel(AAssetManager *mgr, const std::string &name) {
     int dbModelDataLength = 0;
     void *dbModelData = getModelDataFromAssets(mgr, name.c_str(), dbModelDataLength);
+    std::unique_ptr<void, decltype(&free)> model(dbModelData, &free);
+    if (!model || dbModelDataLength <= 0) throw std::runtime_error("Missing AngleNet model");
     // 同一进程里这些网络也可能被重复 init（每 new 一次 OcrEngine 都会走），
     // 先释放旧 session，否则每导入一次就多泄漏一组 ONNX 会话。
     if (session != nullptr) {
@@ -35,7 +39,6 @@ void AngleNet::initModel(AAssetManager *mgr, const std::string &name) {
     }
     session = new Ort::Session(ortEnv, dbModelData, dbModelDataLength,
                                sessionOptions);
-    free(dbModelData);
     inputNamesPtr = getInputNames(session);
     outputNamesPtr = getOutputNames(session);
     inputNames.clear();

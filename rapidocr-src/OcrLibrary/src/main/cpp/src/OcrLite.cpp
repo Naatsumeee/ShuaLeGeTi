@@ -1,3 +1,4 @@
+#include <stdexcept>
 #include <android/asset_manager.h>
 #include <android/asset_manager_jni.h>
 #include "OcrLite.h"
@@ -6,6 +7,25 @@
 OcrLite::OcrLite() {}
 
 OcrLite::~OcrLite() {}
+
+bool OcrLite::prepareAngle(JNIEnv *env) {
+    try {
+        std::call_once(angleOnce, [this]() {
+            if (!manager || !assets) throw std::runtime_error("AngleNet assets unavailable");
+            angleNet.setNumThread(angleThreads);
+            angleNet.initModel(manager, angleName);
+        });
+        return true;
+    } catch (const std::exception &) {
+        env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), "AngleNet load failed");
+        return false;
+    }
+}
+
+void OcrLite::releaseAssets(JNIEnv *env) {
+    if (assets) env->DeleteGlobalRef(assets);
+    assets = nullptr;
+}
 
 void OcrLite::init(JNIEnv *jniEnv, jobject assetManager, int numThread, std::string detName,
                    std::string clsName, std::string recName, std::string keysName,
@@ -21,19 +41,17 @@ void OcrLite::init(JNIEnv *jniEnv, jobject assetManager, int numThread, std::str
     dbNet.setNumThread(numThread);
     dbNet.initModel(mgr, detName);
 
-    Logger("--- Init AngleNet ---\n");
-    angleNet.setNumThread(numThread);
-    angleNet.initModel(mgr, clsName);
+    // Upright PDF pages and readLine do not need an orientation classifier.
+    angleName = clsName;
+    angleThreads = numThread;
 
     Logger("--- Init CrnnNet ---\n");
     crnnNet.setNumThread(actualRecWorkers);
     crnnNet.initModel(mgr, recName, keysName);
 
-    LOGI("初始化完成! dbT=%d recW=%d xnn=(db:%d,cls:%d,rec:%d)",
-         dbNet.getNumThread(), crnnNet.getNumThread(),
-         dbNet.isXnnpackEnabled() ? 1 : 0,
-         angleNet.isXnnpackEnabled() ? 1 : 0,
-         crnnNet.isXnnpackEnabled() ? 1 : 0);
+    assets = jniEnv->NewGlobalRef(assetManager);
+    manager = mgr;
+    LOGI("OCR initialized dbT=%d recW=%d (lazy angle)", dbNet.getNumThread(), crnnNet.getNumThread());
 }
 
 /*void OcrLite::initLogger(bool isDebug) {
@@ -187,7 +205,7 @@ OcrResult OcrLite::readLine(cv::Mat &rgb) {
 OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
                           float boxScoreThresh, float boxThresh,
                           float unClipRatio, bool doAngle, bool mostAngle,
-                          bool drawBoxImg) {
+                          bool drawBoxImg, int recLimit) {
 
     cv::Mat textBoxPaddingImg;
     int thickness = 0;
@@ -288,7 +306,7 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
         if (angles[i].index == 1) crop = matRotateClockWise180(crop);
         return crop;
     };
-    auto textLines = crnnNet.getTextLines(firstPass, retry, alternates);
+    auto textLines = crnnNet.getTextLines(firstPass, retry, alternates, recLimit);
     for (size_t i=0; i<textLines.size(); ++i) {
         if (!alternates[i].text.empty()) {
             ++rechecked;

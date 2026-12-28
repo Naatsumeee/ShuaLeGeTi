@@ -19,6 +19,8 @@ void CrnnNet::setNumThread(int numOfThread) {
     // 48x320 小裁片上每层做多线程同步反而拖慢；Session 设为单线程 CPU EP，
     // 由 getTextLines 用 std::thread 池共享同一个 Session 并行识别多行（省 ~400MB 内存且实测最快）。
     sessionOptions = Ort::SessionOptions();
+    // Variable line widths do not have a stable allocation pattern.
+    sessionOptions.DisableMemPattern();
     sessionOptions.SetIntraOpNumThreads(1);
     sessionOptions.SetInterOpNumThreads(1);
     sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
@@ -146,18 +148,17 @@ TextLine CrnnNet::scoreToTextLine(const float *outputData, size_t dataSize, int 
     return {std::move(strRes), std::move(scores), 0.0, regular};
 }
 
-TextLine CrnnNet::getTextLine(const cv::Mat &src, Ort::Session *sess) const {
+TextLine CrnnNet::getTextLine(const cv::Mat &src, Ort::Session *sess, cv::Mat &srcResize,
+                              std::vector<float> &inputTensorValues) const {
     if (sess == nullptr || src.empty() || src.rows <= 0 || src.cols <= 0) {
         return {"", {}, 0.0};
     }
     float scale = (float) dstHeight / (float) src.rows;
     int dstWidth = (std::max)(1, int((float) src.cols * scale));
 
-    cv::Mat srcResize;
     resize(src, srcResize, cv::Size(dstWidth, dstHeight));
 
-    std::vector<float> inputTensorValues = substractMeanNormalize(srcResize, meanValues,
-                                                                  normValues);
+    normalizeInto(srcResize, meanValues, normValues, inputTensorValues);
 
     std::array<int64_t, 4> inputShape{1, srcResize.channels(), srcResize.rows, srcResize.cols};
 
@@ -183,7 +184,8 @@ TextLine CrnnNet::getTextLine(const cv::Mat &src, Ort::Session *sess) const {
 }
 
 std::vector<TextLine> CrnnNet::getTextLines(const std::vector<cv::Mat> &images,
-                                            const RetryCrop &retry, std::vector<TextLine> &alternates) {
+                                            const RetryCrop &retry, std::vector<TextLine> &alternates,
+                                            int workerLimit) {
     std::lock_guard<std::mutex> lock(poolMutex);
     const size_t count = images.size();
     std::vector<TextLine> lines(count);
@@ -206,19 +208,24 @@ std::vector<TextLine> CrnnNet::getTextLines(const std::vector<cv::Mat> &images,
     }
     std::atomic<size_t> cursor{0};
     auto worker = [&]() {
+        // Each thread owns its scratch until this page completes, including retries.
+        // No tensor view escapes getTextLine or crosses a concurrent Run.
+        cv::Mat resized;
+        std::vector<float> input;
         for (;;) {
             const auto slot = cursor.fetch_add(1, std::memory_order_relaxed);
             if (slot >= count) break;
             const auto i = order[slot];
             const double start = getCurrentTime();
-            lines[i] = getTextLine(images[i], session);
+            lines[i] = getTextLine(images[i], session, resized, input);
             auto extra = retry(i, lines[i]);
-            if (!extra.empty()) alternates[i] = getTextLine(extra, session);
+            if (!extra.empty()) alternates[i] = getTextLine(extra, session, resized, input);
             lines[i].time = getCurrentTime() - start;
         }
     };
     std::vector<std::thread> workers;
-    const size_t concurrency = std::min<size_t>(numThread, count);
+    const int limit = workerLimit > 0 ? std::min(numThread, workerLimit) : numThread;
+    const size_t concurrency = std::min<size_t>(limit, count);
     for (size_t w=1; w<concurrency; ++w) workers.emplace_back(worker);
     worker();
     for (auto &thread : workers) thread.join();

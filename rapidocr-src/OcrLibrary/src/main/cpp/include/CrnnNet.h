@@ -24,7 +24,8 @@ public:
 
     using RetryCrop = std::function<cv::Mat(size_t, const TextLine &)>;
     std::vector<TextLine> getTextLines(const std::vector<cv::Mat> &images,
-                                       const RetryCrop &retry, std::vector<TextLine> &alternates);
+                                       const RetryCrop &retry, std::vector<TextLine> &alternates,
+                                       int workerLimit = 0);
 
     int getNumThread() const { return numThread; }
 
@@ -51,7 +52,8 @@ private:
 
     TextLine scoreToTextLine(const float *outputData, size_t dataSize, int h, int w) const;
 
-    TextLine getTextLine(const cv::Mat &src, Ort::Session *sess) const;
+    TextLine getTextLine(const cv::Mat &src, Ort::Session *sess, cv::Mat &srcResize,
+                         std::vector<float> &inputTensorValues) const;
 };
 
 

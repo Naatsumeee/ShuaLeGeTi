@@ -24,7 +24,8 @@ import java.io.Closeable
  */
 class RapidOcrEngine(
     context: Context,
-    concurrency: Int = RapidOcrConcurrency.DEFAULT
+    concurrency: Int = RapidOcrConcurrency.DEFAULT,
+    private val limited: () -> Boolean = { false }
 ) : OcrProvider, Closeable {
 
     private val appContext = context.applicationContext
@@ -46,7 +47,7 @@ class RapidOcrEngine(
     override suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean): OcrPageResult {
         val worker = getOrCreateWorker()
         return permit.withPermit {
-            withContext(Dispatchers.Default) { worker.recognize(bitmap, detectOrientation) }
+            withContext(Dispatchers.Default) { worker.recognize(bitmap, detectOrientation, if (limited()) 2 else 0) }
         }
     }
 
@@ -86,9 +87,8 @@ class RapidOcrEngine(
 }
 
 /**
- * 共享单实例 OCR 原生会话：DbNet / LayoutNet / AngleNet 各持 1 份会话（内部由 C++ mutex 串行），
- * CrnnNet 持 recWorkers 份单线程 XNNPACK 会话池。两页流水线并发时，一页在 CrnnNet 识别文字，
- * 下一页可同时在 LayoutNet/DbNet 检测文本框，避免多路复制全套模型权重导致内存翻倍。
+ * 页面共用一套会话。DbNet / LayoutNet / AngleNet 分别串行，AngleNet 按需加载。
+ * CRNN 在单个会话内按行并行，压力期间限制线程数，不重建模型。
  */
 private class RapidOcrWorker(
     private val appContext: Context,
@@ -126,7 +126,7 @@ private class RapidOcrWorker(
 
     fun readLine(bitmap: Bitmap) = engine.readLine(bitmap)
 
-    suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean = true): OcrPageResult = withContext(Dispatchers.Default) {
+    suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean, recLimit: Int): OcrPageResult = withContext(Dispatchers.Default) {
         // 第一步：版面分析。给出页眉页脚、表格、公式的位置。
         // 注意栏缝**不**由它决定——段落粒度的框会把双栏并成一整块，
         // 栏缝必须等 OCR 行块出来后再算（见下面 withGutters）。
@@ -136,7 +136,8 @@ private class RapidOcrWorker(
         val result = engine.detectBoxes(
             bitmap,
             maxSideLen = detectMaxSideLen,
-            doAngle = detectOrientation
+            doAngle = detectOrientation,
+            recLimit = recLimit
         )
         val blocks = result.textBlocks.map { tb ->
             val xs = tb.boxPoint.map { it.x }

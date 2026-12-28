@@ -22,7 +22,9 @@ Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeCreate(JNIEnv *env, jobject thiz
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeRelease(JNIEnv *env, jobject thiz, jlong handle) {
-    delete reinterpret_cast<OcrLite *>(handle);
+    auto *engine = reinterpret_cast<OcrLite *>(handle);
+    if (engine) engine->releaseAssets(env);
+    delete engine;
 }
 
 /**
@@ -67,6 +69,7 @@ Java_com_benjaminwan_ocrlibrary_LayoutEngine_nativeDetect(JNIEnv *env, jobject t
     cv::Mat imgRGBA, imgBGR;
     bitmapToMat(env, input, imgRGBA);
     cv::cvtColor(imgRGBA, imgBGR, cv::COLOR_RGBA2BGR);
+    imgRGBA.release();
     boxes = layout->detect(imgBGR, scoreThresh);
 
     jobjectArray result = env->NewObjectArray((jsize) boxes.size(), floatArrayClass, NULL);
@@ -100,7 +103,7 @@ Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeDetect(JNIEnv *env, jobject thiz
                                                        jfloat boxThresh, jfloat unClipRatio,
                                                        jboolean doAngle, jboolean mostAngle) {
     auto *engine = reinterpret_cast<OcrLite *>(handle);
-    if (engine == nullptr) return nullptr;
+    if (engine == nullptr || (doAngle && !engine->prepareAngle(env))) return nullptr;
     Logger("padding(%d),maxSideLen(%d),boxScoreThresh(%f),boxThresh(%f),unClipRatio(%f),doAngle(%d),mostAngle(%d)",
            padding, maxSideLen, boxScoreThresh, boxThresh, unClipRatio, doAngle, mostAngle);
     cv::Mat imgRGBA, imgBGR, imgOut;
@@ -133,9 +136,9 @@ Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeDetectFast(JNIEnv *env, jobject 
                                                            jobject input, jint padding,
                                                            jint maxSideLen, jfloat boxScoreThresh,
                                                            jfloat boxThresh, jfloat unClipRatio,
-                                                           jboolean doAngle, jboolean mostAngle) {
+                                                           jboolean doAngle, jboolean mostAngle, jint recLimit) {
     auto *engine = reinterpret_cast<OcrLite *>(handle);
-    if (engine == nullptr) return nullptr;
+    if (engine == nullptr || (doAngle && !engine->prepareAngle(env))) return nullptr;
     cv::Mat imgRGBA, imgBGR;
     bitmapToMat(env, input, imgRGBA);
     cv::cvtColor(imgRGBA, imgBGR, cv::COLOR_RGBA2BGR);
@@ -153,7 +156,7 @@ Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeDetectFast(JNIEnv *env, jobject 
     imgBGR.release();
     ScaleParam s = getScaleParam(paddingSrc, resize);
     OcrResult ocrResult = engine->detect(paddingSrc, paddingRect, s, boxScoreThresh, boxThresh,
-                                         unClipRatio, doAngle, mostAngle, false);
+                                         unClipRatio, doAngle, mostAngle, false, recLimit);
     return OcrResultUtils(env, ocrResult, nullptr).getJObject();
 }
 
@@ -177,7 +180,7 @@ extern "C" JNIEXPORT jdouble JNICALL
 Java_com_benjaminwan_ocrlibrary_OcrEngine_nativeBenchmark(JNIEnv *env, jobject thiz, jlong handle,
                                                           jobject input, jint loop) {
     auto *engine = reinterpret_cast<OcrLite *>(handle);
-    if (engine == nullptr) return 0;
+    if (engine == nullptr || !engine->prepareAngle(env)) return 0;
     int padding = 50;
     int paddingRect= 0;
     float boxScoreThresh = 0.6;

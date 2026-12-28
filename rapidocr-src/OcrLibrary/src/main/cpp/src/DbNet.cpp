@@ -14,6 +14,9 @@ DbNet::~DbNet() {
 void DbNet::setNumThread(int numOfThread) {
     numThread = (std::max)(1, numOfThread);
     sessionOptions = Ort::SessionOptions();
+    // Full-resolution activations dwarf the model. Do not pin their peak between pages.
+    sessionOptions.DisableCpuMemArena();
+    sessionOptions.DisableMemPattern();
     sessionOptions.SetIntraOpNumThreads(numThread);
     sessionOptions.SetInterOpNumThreads(1);
     sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
@@ -120,6 +123,7 @@ DbNet::getTextBoxes(cv::Mat &src, ScaleParam &s, float boxScoreThresh, float box
                                                                   normValues);
 
     std::array<int64_t, 4> inputShape{1, srcResize.channels(), srcResize.rows, srcResize.cols};
+    srcResize.release();
 
     auto memoryInfo = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeCPU);
 
@@ -152,13 +156,12 @@ DbNet::getTextBoxes(cv::Mat &src, ScaleParam &s, float boxScoreThresh, float box
     //-----boxThresh-----
     const double maxValue = 255;
     const double threshold = boxThresh * 255;
-    cv::Mat thresholdMat;
-    cv::threshold(cBufMat, thresholdMat, threshold, maxValue, cv::THRESH_BINARY);
+    cv::threshold(cBufMat, cBufMat, threshold, maxValue, cv::THRESH_BINARY);
 
     //-----dilate-----
     cv::Mat dilateMat;
     cv::Mat dilateElement = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(2, 2));
-    cv::dilate(thresholdMat, dilateMat, dilateElement);
+    cv::dilate(cBufMat, dilateMat, dilateElement);
 
     return findRsBoxes(predMat, dilateMat, s, boxScoreThresh, unClipRatio);
 }

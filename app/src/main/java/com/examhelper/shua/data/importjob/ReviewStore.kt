@@ -135,20 +135,31 @@ class DeviceBudget(ctx:Context) {
     private val power=ctx.getSystemService(android.os.PowerManager::class.java)
     @Volatile var wasLimited=false
         private set
-    private var until=0L
-    var status="正常"
-    @Synchronized fun limited():Boolean {
-        val mem=android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
-        val hot=android.os.Build.VERSION.SDK_INT>=29 && power.currentThermalStatus>=3
-        val now=android.os.SystemClock.elapsedRealtime()
-        if(hot || mem.lowMemory || mem.availMem < maxOf(mem.threshold*2,500L*1024*1024)){
-            if(now>=until) com.examhelper.shua.data.diagnostics.LocalDiagnostics.record(com.examhelper.shua.data.diagnostics.DiagnosticEvent.OCR_LIMITED)
-            wasLimited=true
-            until=now+30000
-            status=if(hot) "温度过高 · 限速" else "内存不足 · 限速"
+    private val pressure = OcrPressure()
+    private var sampledAt = -1000L
+    @Volatile var status = "正常"
+        private set
+
+    @Synchronized fun limited(): Boolean {
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - sampledAt < 500L) return pressure.reason != null
+        sampledAt = now
+        val mem = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
+        val thermal = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else 0
+        val previouslyLimited = pressure.reason != null
+        val limited = pressure.update(now, mem.availMem, mem.threshold, mem.lowMemory, thermal)
+        if (limited && !previouslyLimited) {
+            wasLimited = true
+            com.examhelper.shua.data.diagnostics.LocalDiagnostics.record(com.examhelper.shua.data.diagnostics.DiagnosticEvent.OCR_LIMITED)
         }
-        if(now>=until) status="正常"
-        return now<until
+        status = when (pressure.reason) {
+            OcrPressure.Reason.MEMORY -> "内存保护 · 限速"
+            OcrPressure.Reason.THERMAL -> "温控保护 · 限速"
+            null -> "正常"
+        }
+        return limited
     }
-    fun level():Int = if(limited() || am.isLowRamDevice || Runtime.getRuntime().availableProcessors()<6) 1 else 2
+
+    // This is the ceiling. Transient pressure is applied per page, not frozen at startup.
+    fun level():Int = if(am.isLowRamDevice || Runtime.getRuntime().availableProcessors()<6) 1 else 2
 }

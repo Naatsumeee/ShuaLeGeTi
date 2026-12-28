@@ -554,8 +554,7 @@ class DocumentIngestor(
         onFlushed: (Int, String) -> Unit
     ) = coroutineScope {
         val lanes = ocrEngine.concurrency.coerceIn(1, pages.size.coerceAtLeast(1))
-        // 仅分发页码。先渲染再 send 会在所有 worker 繁忙时多持有一整页。
-        val pending = Channel<Int>(Channel.RENDEZVOUS)
+        val pending = OcrPageQueue(pages, audit.throttle)
         val rendererLock = Mutex()
         val pageCount = renderer.pageCount
         val recognized = Channel<RecognizedPdfPage>(lanes)
@@ -587,7 +586,11 @@ class DocumentIngestor(
             launch(Dispatchers.Default) {
                 var reusable: Bitmap? = null
                 try {
-                    for (page in pending) {
+                    pending.consume(idle = {
+                        reusable?.recycle()
+                        reusable = null
+                    }) { page ->
+                        if (page - 1 >= pageCount) throw IllegalStateException("PDF 页数不一致：无法渲染第 $page 页")
                         val bitmap = rendererLock.withLock { renderPdfPage(renderer, page, reusable) }
                         reusable = bitmap
                         val text = try {
@@ -633,16 +636,8 @@ class DocumentIngestor(
         }
 
         try {
-            for (pageIndex in pages) {
-                if (pageIndex - 1 >= pageCount) {
-                    throw IllegalStateException("PDF 页数不一致：无法渲染第 $pageIndex 页")
-                }
-                pending.send(pageIndex)
-            }
-            pending.close()
             workers.joinAll()
         } finally {
-            pending.close()
             recognized.close()
         }
         writer.join()
@@ -799,7 +794,7 @@ class DocumentIngestor(
             )
             coroutineScope {
                 val lanes = ocrEngine.concurrency.coerceIn(1, pendingPages.size.coerceAtLeast(1))
-                val queue = Channel<Int>(Channel.RENDEZVOUS)
+                val queue = OcrPageQueue(pendingPages, audit.throttle)
                 val recognized = Channel<RecognizedPdfPage>(lanes)
                 val writer = launch {
                     for (res in recognized) {
@@ -819,7 +814,7 @@ class DocumentIngestor(
                 }
                 val workers = List(lanes) {
                     launch(Dispatchers.Default) {
-                        for (pageNum in queue) {
+                        queue.consume { pageNum ->
                             val file = files[pageNum - 1]
                             val bitmap = decodeImageFile(file)
                                 ?: throw IllegalArgumentException("无法解码第 $pageNum 张图片")
@@ -833,11 +828,8 @@ class DocumentIngestor(
                     }
                 }
                 try {
-                    for (p in pendingPages) queue.send(p)
-                    queue.close()
                     workers.joinAll()
                 } finally {
-                    queue.close()
                     recognized.close()
                 }
                 writer.join()

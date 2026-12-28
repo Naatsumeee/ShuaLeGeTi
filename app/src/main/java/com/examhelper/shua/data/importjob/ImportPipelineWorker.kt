@@ -293,7 +293,7 @@ class ImportPipelineWorker(
             else -> ImportSample.Mode.SERIAL
         }
         val requestedOcrConcurrency = inputData.getInt(KEY_OCR_CONCURRENCY, 1).coerceIn(0, 4).let {
-            if(it==0) budget.level() else if(budget.limited()) 1 else it
+            if (it == 0) budget.level() else it
         }
         val rapidOcrConcurrency = if (
             ocrEngine != "mlkit" &&
@@ -396,7 +396,7 @@ class ImportPipelineWorker(
                     } else {
                         com.examhelper.shua.data.ocr.RapidOcrEngine(
                             applicationContext,
-                            rapidOcrConcurrency
+                            rapidOcrConcurrency, budget::limited
                         )
                     }
                     val guardStarted = ocrEngine != "mlkit" && ocr.displayLanes > 1
@@ -457,7 +457,7 @@ class ImportPipelineWorker(
                                 val sec=(avg*(event.total-event.current)).toInt().coerceAtLeast(0)
                                 val eta=if(count<3) "正在估算" else "预计剩余 "+sec/60+"分"+sec%60+"秒"
                                 val improvements=ingestor.audit.notes.values.count { it.startsWith("+") }
-                                val details="$ocrEngine · "+ocr.displayLanes+" 路 · "+budget.status+" · 已运行 "+(now-startTime)/1000+" 秒 · "+("%.1f".format(avg))+" 秒/页 · 自动优化 "+improvements+" 页"
+                                val details="$ocrEngine · "+(if (budget.limited()) 1 else ocr.displayLanes)+" 路 · "+budget.status+" · 已运行 "+(now-startTime)/1000+" 秒 · "+("%.1f".format(avg))+" 秒/页 · 自动优化 "+improvements+" 页"
                                 val earlyLabel = activePrefetch?.let { " · " + it.status(budget.limited()) }.orEmpty()
                                 event.copy(message="OCR "+event.current+"/"+event.total+" 页 · "+event.current*100/event.total+"% · "+eta+earlyLabel+"\n"+details)
                             } else event
