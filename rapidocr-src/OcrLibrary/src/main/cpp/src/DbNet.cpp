@@ -16,8 +16,7 @@ void DbNet::setNumThread(int numOfThread) {
     sessionOptions = Ort::SessionOptions();
     // Full-resolution activations dwarf the model. Do not pin their peak between pages.
     sessionOptions.DisableCpuMemArena();
-    // Reuse the allocation plan on successive pages of the same shape.
-    sessionOptions.EnableMemPattern();
+    sessionOptions.DisableMemPattern();
     sessionOptions.SetIntraOpNumThreads(numThread);
     sessionOptions.SetInterOpNumThreads(1);
     sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);

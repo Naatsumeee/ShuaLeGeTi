@@ -61,6 +61,41 @@ class OcrBudgetTest {
         assertEquals(pages, started)
     }
 
+    @Test fun pressureMidPageDrainsExistingWorkBeforeAdmittingMore() = runBlocking {
+        var limited = false
+        val queue = OcrPageQueue((1..6).toList()) { limited }
+        val firstPair = CompletableDeferred<Unit>()
+        val holdSecond = CompletableDeferred<Unit>()
+        val idle = CompletableDeferred<Unit>()
+        val claimed = mutableListOf<Int>()
+        val finished = mutableListOf<Int>()
+        val workers = List(2) {
+            launch {
+                queue.consume(idle = { idle.complete(Unit) }) { page ->
+                    claimed += page
+                    when (page) {
+                        1 -> firstPair.await()
+                        2 -> {
+                            limited = true
+                            firstPair.complete(Unit)
+                            holdSecond.await()
+                        }
+                        else -> assertEquals(page - 1, finished.size)
+                    }
+                    finished += page
+                }
+            }
+        }
+        withTimeout(2500) {
+            idle.await()
+            assertEquals(listOf(1,2), claimed)
+            assertEquals(listOf(1), finished)
+            holdSecond.complete(Unit)
+            workers.joinAll()
+        }
+        assertEquals((1..6).toList(), finished)
+    }
+
     @Test fun cancelWhileWaitingDoesNotClaimAnotherPage() = runBlocking {
         val queue = OcrPageQueue(listOf(1,2)) { true }
         val first = launch(start = CoroutineStart.UNDISPATCHED) { queue.consume { awaitCancellation() } }
