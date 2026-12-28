@@ -68,6 +68,16 @@ class MlKitOcrEngine : OcrProvider {
         recognizerInstance = null
     }
 
+    // Keep the original line rectangles for independent checks, without paragraph merging.
+    internal suspend fun linesForReview(bitmap: Bitmap): List<OcrBlock> {
+        val text = recognizer.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
+        return text.textBlocks.flatMap { block ->
+            block.lines.mapNotNull { line ->
+                line.boundingBox?.let { OcrBlock(line.text, Box.of(it.left, it.top, it.right, it.bottom)) }
+            }
+        }
+    }
+
     override suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean): OcrPageResult {
         val text: Text = recognizer.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
         val blocks = text.textBlocks.mapNotNull { b ->

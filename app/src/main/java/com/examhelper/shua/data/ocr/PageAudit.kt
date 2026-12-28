@@ -10,6 +10,28 @@ object PageRules {
         it.startsWith("!") && !it.startsWith("!请核对数字、符号或否定词")
     }
 
+    // Compare whole lines in the same physical row. Repeated text elsewhere on the page
+    // is not evidence, nor is a match that drops a decimal point, operator or answer letter.
+    internal fun corroborated(block: OcrBlock, lines: List<OcrBlock>): Boolean {
+        val rect = block.box ?: return false
+        if (!block.disputed || block.restored || rect.height <= 0 || rect.width <= 0) return false
+        fun normalize(s: String) = s.filterNot(Char::isWhitespace).map {
+            if (it in '！'..'～') it - 0xfee0 else it
+        }.joinToString("")
+        val original = normalize(block.text)
+        if (original.length < 4) return false
+        val sameRow = lines.filter { line ->
+            val box = line.box ?: return@filter false
+            kotlin.math.abs(box.centerY - rect.centerY) <= minOf(rect.height, box.height) / 2 &&
+                box.centerX in rect.left..rect.right && box.height in rect.height / 2..rect.height * 2
+        }.sortedBy { it.box!!.left }
+        if (sameRow.isEmpty()) return false
+        val margin = rect.height
+        if (kotlin.math.abs(sameRow.first().box!!.left - rect.left) > margin ||
+            kotlin.math.abs(sameRow.last().box!!.right - rect.right) > margin) return false
+        return original == normalize(sameRow.joinToString("") { it.text })
+    }
+
     fun conflict(blocks: List<OcrBlock>): String {
         val disputed = blocks.count { it.disputed }
         val strong = blocks.count { it.critical || (it.disputed && !it.weakAlternative) }
@@ -107,6 +129,20 @@ class PageAudit {
     var throttle: () -> Boolean = { false }
     var saveRegions: (Int,List<ReviewRegion>)->Unit = { _,_ -> }
     var save: (Int,String)->Unit = { _,_ -> }
+    private val verifierGate = kotlinx.coroutines.sync.Mutex()
+    private suspend fun independentLines(bitmap: Bitmap): List<OcrBlock> {
+        verifierGate.lock()
+        try {
+            if (throttle()) return emptyList()
+            val verifier = MlKitOcrEngine()
+            return try { verifier.linesForReview(bitmap) } finally { verifier.close() }
+        } catch (cancel: kotlinx.coroutines.CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            return emptyList() // Fail closed: retain all warnings if the verifier is unavailable.
+        } finally { verifierGate.unlock() }
+    }
+
     private val gate = kotlinx.coroutines.sync.Mutex()
     private fun printed(b:Bitmap):Boolean {
         var rows = 0
@@ -152,6 +188,19 @@ class PageAudit {
             if (result==null && !limited && engine is RapidOcrEngine && !throttle()) {
                 selected = LocalLineRepair.repair(first,engine,b,render)
             }
+            var verified = 0
+            if (!photo && !limited && result == null && engine is RapidOcrEngine &&
+                PageRules.pauseDispatch(PageRules.conflict(selected.blocks)) && !throttle()) {
+                val lines = independentLines(b)
+                if (lines.isNotEmpty()) {
+                    selected = selected.copy(blocks = selected.blocks.map { block ->
+                        if (PageRules.corroborated(block, lines)) {
+                            verified++
+                            block.copy(disputed = false, critical = false, suspect = false)
+                        } else block
+                    })
+                }
+            }
             val text = result ?: consume(b,selected)
             val layer = verifyLayers.remove(n)
             val comparison = layer?.let { PageRules.compareLayer(it,selected.text) }.orEmpty()
@@ -160,7 +209,8 @@ class PageAudit {
             val restored = selected.blocks.count { it.restored }
             val correction = if(restored>0) "+已复核修正 $restored 行" else ""
             val conflict = PageRules.conflict(selected.blocks)
-            val findings = listOf(note,PageRules.structure(selected.text),comparison,repair,conflict,correction).filter { it.isNotBlank() }
+            val checked = if (verified > 0) "+双引擎核对一致 $verified 行" else ""
+            val findings = listOf(note,PageRules.structure(selected.text),comparison,repair,conflict,correction,checked).filter { it.isNotBlank() }
             val warnings = findings.filterNot { it.startsWith('+') }.sortedByDescending { it.startsWith('!') }
             note = (warnings + findings.filter { it.startsWith('+') }).joinToString(" · ")
             val source = if(engine is RapidOcrEngine) "RapidOCR" else "ML Kit"

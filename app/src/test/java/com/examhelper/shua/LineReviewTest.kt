@@ -64,6 +64,21 @@ class LineReviewTest {
         assertFalse(PageRules.pauseDispatch(notice))
     }
 
+    @Test fun crossCheckNeedsSameLineAndExactSensitiveTokens() {
+        val row = Box(10,100,510,140)
+        val block = OcrBlock("1. 不少于 3.5 毫克",row,disputed=true,critical=true)
+        fun match(s:String, box:Box=row) = PageRules.corroborated(block,listOf(OcrBlock(s,box)))
+        assertTrue(match("1．不少于3.5毫克"))
+        assertFalse(match("1. 少于 3.5 毫克"))
+        assertFalse(match("1. 不少于 35 毫克"))
+        assertFalse(match("1. 不少于 3.5 克"))
+        assertFalse(match(block.text, Box(10,160,510,200)))
+        assertFalse(match(block.text, Box(550,100,1050,140)))
+        assertFalse(PageRules.corroborated(block.copy(restored=true),listOf(block)))
+        assertTrue(PageRules.corroborated(block,listOf(
+            OcrBlock("3.5 毫克", Box(260,100,510,140)), OcrBlock("1．不少于",Box(10,100,250,140)))))
+    }
+
     @Test fun punctuationDoesNotTriggerRepair() {
         assertEquals(LineReview("1．单选题？"),compare("1．单选题？","1. 单选题?"))
     }
