@@ -23,6 +23,14 @@ import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
     private val review = mutableStateOf<String?>(null)
+    override fun onResume() {
+        super.onResume()
+        com.examhelper.shua.data.analytics.UsageTracker.resume()
+    }
+    override fun onPause() {
+        com.examhelper.shua.data.analytics.UsageTracker.pause()
+        super.onPause()
+    }
     override fun onNewIntent(intent:android.content.Intent) {
         super.onNewIntent(intent)
         review.value=intent.getStringExtra("reviewJob")
@@ -65,6 +73,7 @@ class MainActivity : ComponentActivity() {
                 customTheme = if (settings.customThemeEnabled) settings.customTheme else null
             ) {
                 AppRoot(fontScale = settings.fontScale, uiScale = settings.uiScale,reviewId=review.value,onReviewed={review.value=null})
+                if (updateInfo == null && review.value == null) com.examhelper.shua.ui.settings.UsagePrivacy(first = true)
                 updateInfo?.let { info ->
                     UpdateAvailableDialog(
                         info = info,

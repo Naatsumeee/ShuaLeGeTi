@@ -410,6 +410,7 @@ class StudyViewModel(
         val s = _state.value
         val q = s.session?.question ?: return
         if (s.answered) return
+        com.examhelper.shua.data.analytics.UsageTracker.feature(mode.name, study = true)
         val answerStr = selected.sorted().joinToString("")
         val hasAnswer = !q.answer.isNullOrBlank()
         val correct = if (hasAnswer) studyRepo.judge(q, answerStr) else null
@@ -477,6 +478,7 @@ class StudyViewModel(
     fun revealReference() {
         val s = _state.value
         if (s.session?.question == null || s.revealed) return
+        com.examhelper.shua.data.analytics.UsageTracker.feature(mode.name, study = true)
         LocalDiagnostics.record(DiagnosticEvent.STUDY_REVEALED)
         _state.value = s.copy(revealed = true)
     }
@@ -486,6 +488,7 @@ class StudyViewModel(
         val q = s.session?.question ?: return
         if (s.answered) return
         val duration = elapsedMs()
+        com.examhelper.shua.data.analytics.UsageTracker.feature(mode.name, study = true)
         _state.value = s.copy(answered = true, correct = correct, revealed = true)
         roundAnswers[q.id] = RoundAnswer(s.textInput.trim().take(2000), correct, System.currentTimeMillis(), 0L)
         if (!correct) roundWrongIds.add(q.id)
@@ -535,6 +538,7 @@ class StudyViewModel(
     fun next() {
         val s = _state.value
         if (s.session?.finished == true) return
+        if (mode == StudyMode.RECITE && s.session?.question != null) com.examhelper.shua.data.analytics.UsageTracker.feature(mode.name, study = true)
         val allowFinish = s.answered || s.revealed || mode == StudyMode.RECITE
         val target = stepQueueIndex(currentCursor, +1, sessionQueue.size, allowFinish)
         navigateToCursor(target)

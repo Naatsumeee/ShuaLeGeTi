@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit
  * ```
  */
 object AppStorage {
+    fun usageFile(context: Context) = File(context.noBackupFilesDir, "analytics/daily.json")
 
     private const val DIR_IMPORT = "import"
     private const val DIR_OCR = "ocr"

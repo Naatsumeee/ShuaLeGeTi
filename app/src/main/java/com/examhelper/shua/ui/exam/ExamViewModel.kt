@@ -114,6 +114,7 @@ class ExamViewModel(
     /** 交卷：逐题判分入库（带 runId 与用时），返回报告 runId */
     fun submit(onSubmitted: (String) -> Unit) {
         if (_state.value.submitting) return
+        com.examhelper.shua.data.analytics.UsageTracker.feature("exam", study = true)
         _state.value = _state.value.copy(submitting = true)
         leaveCurrent()
         viewModelScope.launch {

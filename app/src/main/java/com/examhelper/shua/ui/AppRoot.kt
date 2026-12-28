@@ -232,6 +232,18 @@ fun AppRoot(fontScale: Float = 1f, uiScale: Float = 1f, reviewId:String?=null,on
         }
         val backStackEntry by navController.currentBackStackEntryAsState()
         val currentRoute = backStackEntry?.destination?.route
+        androidx.compose.runtime.LaunchedEffect(currentRoute) {
+            val feature = when (currentRoute) {
+                Routes.WRONGBOOK -> "wrong"
+                Routes.IMPORT_TEXT, Routes.IMPORT_FILE -> "import"
+                Routes.KNOWLEDGE_TAB, Routes.KNOWLEDGE_LIST, Routes.KNOWLEDGE_DETAIL -> "knowledge"
+                Routes.BANK_NOTES -> "notes"
+                Routes.PDF_EXPORT -> "pdf"
+                Routes.GENERATE -> "generate"
+                else -> null
+            }
+            if (feature != null) com.examhelper.shua.data.analytics.UsageTracker.feature(feature)
+        }
         val configuration = LocalConfiguration.current
         androidx.compose.runtime.LaunchedEffect(configuration, effectiveScale, fontScale) {
             LocalDiagnostics.recordLayout(

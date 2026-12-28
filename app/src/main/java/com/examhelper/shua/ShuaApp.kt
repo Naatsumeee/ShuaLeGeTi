@@ -45,6 +45,7 @@ class ShuaApp : Application() {
         instance = this
         runCatching { LocalDiagnostics.install(this) }
         container = AppContainer(this)
+        com.examhelper.shua.data.analytics.UsageTracker.init(this)
         com.examhelper.shua.ui.sound.SoundFx.init(this)
         registerActivityLifecycleCallbacks(container.foregroundTracker)
         // 清理过期的临时文件（PDF 落地、拍照输出等），只删过期的，不碰正在跑的任务

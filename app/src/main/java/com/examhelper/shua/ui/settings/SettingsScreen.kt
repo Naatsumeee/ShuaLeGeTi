@@ -1529,6 +1529,14 @@ private fun AboutCard(
             AboutLine("官网", WEBSITE_URL, onClick = { onOpen(WEBSITE_URL) })
             AboutLine("项目地址", PROJECT_URL, onClick = { onOpen(PROJECT_URL) })
             AboutLine("版本", "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})", onClick = null)
+            var usageOpen by remember { mutableStateOf(false) }
+            val usage by com.examhelper.shua.data.analytics.UsageTracker.state.collectAsState()
+            AboutLine("隐私与使用统计", when {
+                usage?.deleting == true -> "等待删除"
+                usage?.choice == true -> "已开启"
+                else -> "未开启"
+            }) { usageOpen = true }
+            if (usageOpen) UsagePrivacy { usageOpen = false }
             AboutLine("诊断日志", "查看、记录与导出故障信息", onClick = onOpenDiagnostics)
             AboutLine(
                 "检查更新",

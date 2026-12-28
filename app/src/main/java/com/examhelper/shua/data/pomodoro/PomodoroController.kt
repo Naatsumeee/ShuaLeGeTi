@@ -128,6 +128,7 @@ class PomodoroController(
     }
 
     fun startFocus() {
+        com.examhelper.shua.data.analytics.UsageTracker.feature("focus")
         val cur = _state.value
         val totalMs = cur.focusMinutes * 60_000L
         val now = System.currentTimeMillis()
