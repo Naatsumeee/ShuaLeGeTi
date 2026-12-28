@@ -16,6 +16,7 @@ internal fun UsagePrivacy(first: Boolean = false, close: () -> Unit = {}) {
     val state = snapshot ?: return
     if (first && state.choice != null) return
     var details by remember(state.details) { mutableStateOf(state.details) }
+    var performance by remember(state.performance) { mutableStateOf(state.performance) }
     var deleting by remember { mutableStateOf(false) }
     fun dismiss() {
         if (first) UsageTracker.choose(false, false)
@@ -36,6 +37,11 @@ internal fun UsagePrivacy(first: Boolean = false, close: () -> Unit = {}) {
                             Text("同时分享当天使用过的功能")
                         }
                         Text("功能包括刷题模式、测试、错题本、导入、笔记、知识库、导出、AI 生成和番茄钟。不会上传题库、答案、图片、对话或密钥。")
+                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                            Checkbox(performance, { performance = it })
+                            Text("分享 OCR 导入性能统计")
+                        }
+                        Text("按区间汇总页数、耗时、引擎、路数、解析方式、是否提前完成分段、限速与任务结果。不含文件名或识别原文。")
                         Text("离线最多补报 7 天。服务器按随机标识关联每日记录，明细保留 45 天，连续 90 天未使用后清理安装索引。关闭后清空待发数据，保留本机标识供删除。")
                         if (!first && state.id != null) TextButton(onClick = { deleting = true }) { Text("删除已关联的统计数据") }
                     }
@@ -45,7 +51,7 @@ internal fun UsagePrivacy(first: Boolean = false, close: () -> Unit = {}) {
         },
         confirmButton = {
             TextButton(onClick = {
-                if (!state.deleting) UsageTracker.choose(!deleting, details, deleting)
+                if (!state.deleting) UsageTracker.choose(!deleting, details, deleting, performance)
                 close()
             }) { Text(when { state.deleting -> "知道了"; deleting -> "确认删除"; state.choice == true -> "保存"; else -> "允许统计" }) }
         },

@@ -1,10 +1,8 @@
 package com.examhelper.shua.data.parse
 
 import com.examhelper.shua.data.model.ParsedLine
+import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.launch
-import kotlin.coroutines.cancellation.CancellationException
 
 data class ChunkWorkResult(
     val index: Int,
@@ -12,45 +10,50 @@ data class ChunkWorkResult(
     val error: String? = null
 )
 
+/** One warm-up, rendezvous dispatch and a single result consumer for both import paths. */
+internal suspend fun <T,R> scheduleChunks(
+    concurrency: Int,
+    warmupRequired: Boolean,
+    produce: suspend (suspend (T) -> Unit) -> Unit,
+    parse: suspend (T) -> R,
+    onResult: suspend (R) -> Unit
+) = coroutineScope {
+    val work = Channel<T>()
+    val results = Channel<R>(concurrency.coerceAtLeast(1))
+    val owner = this
+    val writer = launch {
+        try { for (result in results) onResult(result) }
+        catch (e: CancellationException) { owner.cancel(e); throw e }
+    }
+    val workers = List(concurrency.coerceIn(1,8)) {
+        launch {
+            try { for (item in work) results.send(parse(item)) }
+            catch (e: CancellationException) { owner.cancel(e); throw e }
+        }
+    }
+    var warm = warmupRequired
+    try {
+        produce { item ->
+            currentCoroutineContext().ensureActive()
+            if (warm) {
+                warm = false
+                onResult(parse(item))
+            } else work.send(item)
+        }
+        work.close()
+        workers.joinAll()
+        results.close()
+        writer.join()
+    } finally {
+        work.cancel()
+        results.cancel()
+    }
+}
+
 suspend fun runChunkScheduler(
     indices: List<Int>,
     concurrency: Int,
     warmupRequired: Boolean,
     parse: suspend (Int) -> ChunkWorkResult,
     onResult: suspend (ChunkWorkResult) -> Unit
-) = coroutineScope {
-    if (warmupRequired && indices.isNotEmpty()) {
-        onResult(parse(indices.first()))
-    }
-
-    val poolIndices = if (warmupRequired) indices.drop(1) else indices
-    if (poolIndices.isEmpty()) return@coroutineScope
-
-    val work = Channel<Int>(Channel.UNLIMITED)
-    val results = Channel<ChunkWorkResult>(Channel.UNLIMITED)
-    try {
-        poolIndices.forEach { work.send(it) }
-        work.close()
-
-        repeat(concurrency.coerceAtLeast(1)) {
-            launch {
-                for (index in work) {
-                    try {
-                        results.send(parse(index))
-                    } catch (e: CancellationException) {
-                        // A cancelled worker otherwise looks like normal completion to its parent.
-                        results.close(e)
-                        throw e
-                    }
-                }
-            }
-        }
-
-        repeat(poolIndices.size) {
-            onResult(results.receive())
-        }
-    } finally {
-        work.cancel()
-        results.cancel()
-    }
-}
+) = scheduleChunks(concurrency, warmupRequired, { send -> indices.forEach { send(it) } }, parse, onResult)

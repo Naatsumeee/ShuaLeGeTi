@@ -53,9 +53,9 @@ internal object UsageTracker {
         state.value = next
     }
 
-    fun choose(allow: Boolean, details: Boolean, delete: Boolean = false) = dispatch {
+    fun choose(allow: Boolean, details: Boolean, delete: Boolean = false, performance: Boolean = false) = dispatch {
         val old = state.value ?: return@dispatch
-        if (old.deleting || (old.choice == allow && old.details == details && !delete)) return@dispatch
+        if (old.deleting || (old.choice == allow && old.details == details && old.performance == performance && !delete)) return@dispatch
         active?.cancel()
         active = null
         work.cancelUniqueWork(JOB)
@@ -66,7 +66,11 @@ internal object UsageTracker {
             if (delete && old.id != null) schedule(0)
         } else {
             val next = old.copy(choice = true, id = old.id ?: UUID.randomUUID().toString(), details = details,
-                days = if (details) old.days else old.days.map { it.copy(features = null, revision = it.revision + 1) })
+                performance = performance,
+                days = old.days.map {
+                    it.copy(features = it.features.takeIf { details },
+                        imports = if (performance) it.imports else emptyMap(), revision = it.revision + 1)
+                })
             save(next)
             tick = SystemClock.elapsedRealtime()
             if (foreground) {
@@ -108,6 +112,15 @@ internal object UsageTracker {
         val today = minOf(seconds, ((now - midnight) / 1000).toInt())
         if (today < seconds) record(midnight - 1, seconds = seconds - today)
         record(now, seconds = today)
+    }
+
+    fun imported(date: String, sample: ImportSample) = dispatch {
+        val old = state.value ?: return@dispatch
+        val updated = old.imported(date,sample)
+        if (updated != old) {
+            save(updated)
+            schedule(360)
+        }
     }
 
     fun feature(name: String, study: Boolean = false) = dispatch {

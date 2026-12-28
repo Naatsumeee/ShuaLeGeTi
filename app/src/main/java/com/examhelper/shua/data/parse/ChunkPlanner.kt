@@ -82,7 +82,37 @@ object ChunkPlanner {
     internal fun stablePrefix(text: String, size: Int): List<Chunk> =
         planInternal(text,size,DEFAULT_OVERLAP_LINES,true)
 
-    private fun planInternal(text: String, size: Int, overlapLines: Int, partial: Boolean): List<Chunk> {
+    // Stable cuts are always on a boundary, so the only state crossing a cut is its heading.
+    internal class Cursor(private val size: Int) {
+        private val tail = StringBuilder()
+        private var offset = 0
+        private var count = 0
+        private var heading: String? = null
+        private var threshold = size
+
+        fun append(delta: String): List<Chunk> {
+            tail.append(delta)
+            if (tail.length < threshold) return emptyList()
+            val source = tail.toString()
+            val parts = planInternal(source, size, DEFAULT_OVERLAP_LINES, true, heading)
+            if (parts.isEmpty()) {
+                threshold = tail.length + size / 3
+                return emptyList()
+            }
+            val result = parts.map { it.copy(index = count++, startLine = it.startLine + offset,
+                endLine = it.endLine + offset) }
+            val consumed = parts.last().endLine + 1
+            val lines = source.lines()
+            heading = sectionOf(lines, consumed - 1, heading)
+            offset += consumed
+            tail.clear()
+            tail.append(lines.subList(consumed, lines.size).joinToString("\n"))
+            threshold = tail.length + size / 3
+            return result
+        }
+    }
+
+    private fun planInternal(text: String, size: Int, overlapLines: Int, partial: Boolean, inherited: String? = null): List<Chunk> {
         if (text.isBlank()) return emptyList()
         if (text.length <= size) return if (partial) emptyList() else listOf(Chunk(0, text, 0, 0, sectionOf(text.lines())))
 
@@ -170,7 +200,7 @@ object ChunkPlanner {
             if (end <= start) end = start + 1 // 兜底，防死循环
             val body = lines.subList(start, end).joinToString("\n")
             if (body.isNotBlank()) {
-                val sec = sectionOf(lines, start)
+                val sec = sectionOf(lines, start, inherited)
                 // 章节标题在上一块里 → 补到本块开头，否则这一块的题会丢章节归属。
                 // 判断「本块自己就带标题」：起始行是章节行，或首行就是该标题文字。
                 val selfTitled = sec == null ||
@@ -214,7 +244,7 @@ object ChunkPlanner {
      * 落库后章节名里就带着「（一）名词解释」—— 用户报了很多次的那个 bug。
      * 现在与 [TextQuestionParser] 共用 [HeadingClassifier] 的判定。
      */
-    private fun sectionOf(lines: List<String>, from: Int = 0): String? {
+    private fun sectionOf(lines: List<String>, from: Int = 0, inherited: String? = null): String? {
         var i = from.coerceAtLeast(0)
         var ordinalFallback: String? = null
         while (i >= 0) {
@@ -225,7 +255,8 @@ object ChunkPlanner {
             }
             i--
         }
-        return ordinalFallback
+        if (inherited != null && (HeadingClassifier.hasChapterNumber(inherited) || inherited.startsWith("#"))) return inherited
+        return ordinalFallback ?: inherited
     }
 
     /** 去重键：去掉空白与标点后的小写题干（跨块重复的题只保留第一次出现的） */

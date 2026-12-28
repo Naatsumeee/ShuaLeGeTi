@@ -5,6 +5,11 @@ import com.examhelper.shua.data.diagnostics.*
 import java.util.concurrent.ConcurrentHashMap
 
 object PageRules {
+    // An isolated numeric disagreement still needs final review but should not stall unrelated pages.
+    fun pauseDispatch(note: String) = note.split(" · ").any {
+        it.startsWith("!") && !it.startsWith("!请核对数字、符号或否定词")
+    }
+
     val marker = Regex("""(?m)^\[\[PG:(\d+)]]\r?$""")
     fun split(raw: String): Map<Int,String> {
         val marks = marker.findAll(raw).toList()
@@ -144,7 +149,7 @@ class PageAudit {
             val disputed = selected.blocks.count { it.disputed }
             val correction = if(restored>0) "+已复核修正 $restored 行" else ""
             val conflict = when {
-                selected.blocks.any { it.critical } -> "!请核对数字、符号或否定词，$disputed 行识别存疑"
+                selected.blocks.any { it.critical } && !(disputed>=3 && disputed*5>=selected.blocks.size) -> "!请核对数字、符号或否定词，$disputed 行识别存疑"
                 disputed>=3 && disputed*5>=selected.blocks.size -> "!多行识别不一致，可能漏字，请对照原图"
                 disputed>0 -> "有 $disputed 行疑似漏字或误识别，请核对"
                 else -> ""

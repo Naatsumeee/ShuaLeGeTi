@@ -65,7 +65,7 @@ class LlmQuestionParser(
         provider: LlmProvider,
         chunk: String,
         onDelta: ((String) -> Unit)? = null
-    ): List<QuestionDto> = parseChunk(provider, chunk, onDelta = onDelta)
+    ): List<QuestionDto> = parseChunk(provider, chunk, singleRequest = true, onDelta = onDelta)
 
     /**
      * 本次解析累计的 token 用量。AI 解析同样计费，后台任务要靠它把
@@ -119,6 +119,7 @@ class LlmQuestionParser(
         provider: LlmProvider,
         chunk: String,
         depth: Int = 0,
+        singleRequest: Boolean = false,
         onDelta: ((String) -> Unit)? = null
     ): List<QuestionDto> {
         // 有 onDelta 就走流式：导入页要把「模型正在写什么」实时显示出来。
@@ -157,16 +158,24 @@ class LlmQuestionParser(
         } catch (e: Exception) {
             // 长块超时不要直接判整块失败：把块对半交给子调用，既缩短单次等待，
             // 也让已成功的半块落入缓存。认证/参数错误仍原样抛出，交给上层停止。
-            if (isTimeoutLike(e) && depth < MAX_SPLIT_DEPTH && chunk.length >= MIN_SPLIT_CHARS) {
+            if (!singleRequest && isTimeoutLike(e) && depth < MAX_SPLIT_DEPTH && chunk.length >= MIN_SPLIT_CHARS) {
                 val halves = ChunkPlanner.plan(chunk, chunk.length / 2, overlapLines = 8)
                 if (halves.size >= 2) {
-                    return halves.flatMap { parseChunk(provider, it.text, depth + 1, onDelta) }
+                    return halves.flatMap { parseChunk(provider, it.text, depth + 1, onDelta = onDelta) }
                 }
             }
             throw e
         }
-        val parsed = decodeQuestions(result.content)
         recordUsage(result.usage)
+        if (singleRequest) {
+            val body = stripCodeFence(result.content)
+            val start = body.indexOfFirst { it == '{' || it == '[' }
+            val end = maxOf(body.lastIndexOf('}'),body.lastIndexOf(']'))
+            if (result.truncated || start < 0 || end <= start ||
+                runCatching { json.parseToJsonElement(body.substring(start,end+1)) }.isFailure)
+                throw IncompleteModelResponseException("模型输出被截断或结构不完整")
+        }
+        val parsed = decodeQuestions(result.content)
         if (parsed.isNotEmpty()) return parsed
         // 明确返回空数组可以进入离线兜底；只有残缺/非法 JSON 才值得重试。
         // 早先把 `{"` 这种半截响应当正常空结果，外层不会再发起非流式请求，
@@ -175,7 +184,7 @@ class LlmQuestionParser(
         if (result.truncated && depth < MAX_SPLIT_DEPTH && chunk.length >= MIN_SPLIT_CHARS) {
             val halves = ChunkPlanner.plan(chunk, chunk.length / 2)
             if (halves.size >= 2) {
-                return halves.flatMap { parseChunk(provider, it.text, depth + 1, onDelta) }
+                return halves.flatMap { parseChunk(provider, it.text, depth + 1, onDelta = onDelta) }
             }
         }
         val snippet = result.content.trim().replace(Regex("""\s+"""), " ").take(120)

@@ -109,6 +109,30 @@ fun ImportScreen(
     val extra = shuaColors
     // 复制提示词是「做完了但界面无变化」的操作，必须有可见反馈
     var promptCopied by remember { mutableStateOf(false) }
+    var retry by remember { mutableStateOf<com.examhelper.shua.data.db.ImportJob?>(null) }
+    retry?.let { job ->
+        val failures = remember(job) { ParseReport.decode(job.parseReportJson).failedChunks }
+        var selected by remember(job) { mutableStateOf(failures.map { it.chunkIndex }.toSet()) }
+        AlertDialog(onDismissRequest={retry=null},
+            title={Text("补齐未完成的分段？")},
+            text={
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("完整结果会复用。断网、超时或取消时模型可能已处理请求，补发结果未知的分段可能再次收费。")
+                    failures.forEach { failure ->
+                        val i = failure.chunkIndex
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Checkbox(i in selected, { selected = if (it) selected+i else selected-i })
+                            Text("第 ${i+1} 段 · ${failure.reason}",style=MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            confirmButton={TextButton({
+                retry=null
+                vm.restart(job,confirmed=true,selected=selected.takeIf { failures.isNotEmpty() })
+            },enabled=failures.isEmpty() || selected.isNotEmpty()) { Text("确认补发") }},
+            dismissButton={TextButton({retry=null}) { Text("暂不补发") }})
+    }
     var discardConfirm by remember { mutableStateOf(false) }
     var showNextActionDialog by remember { mutableStateOf(false) }
     var reportExpanded by remember(state.jobId, state.parseReport) { mutableStateOf(false) }
@@ -241,6 +265,16 @@ fun ImportScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (!state.isInsertMode) {
+                    val history by vm.activeJobs.collectAsState()
+                    history.firstOrNull {
+                        it.targetBankId == targetBankId && it.stage in listOf("FAILED", "CANCELED") &&
+                            !it.id.startsWith(com.examhelper.shua.data.importjob.ImportPipelineWorker.INSERT_JOB_PREFIX) &&
+                            System.currentTimeMillis() - it.createdAt in 0L..604800000L
+                    }?.let { previous ->
+                        TextButton(onClick = { vm.resumeJob(previous.id) }) {
+                            Text("查看上次中断的导入 · ${previous.sourceName}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                     OutlinedTextField(
                         value = state.bankName,
                         onValueChange = vm::updateBankName,
@@ -865,7 +899,7 @@ fun ImportScreen(
                                     )
                                 }
                                 Text(
-                                    "$done/$total 段 · 已解析 ${job.parsedCount} 题",
+                                    if (job.stage == "INGEST") "识别进度 $done/$total 页" else "$done/$total 段 · 已解析 ${job.parsedCount} 题",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -892,7 +926,7 @@ fun ImportScreen(
                                 job.errorMessage?.let {
                                     Text(it, color = extra.sage, style = MaterialTheme.typography.labelSmall)
                                 }
-                                SecondaryAction("重试", Modifier.fillMaxWidth()) { vm.resumeJob() }
+                                SecondaryAction("重试", Modifier.fillMaxWidth()) { retry=job }
                             } else {
                                 // 取消后不留在「解析中」：取消本身就表示不想再等，
                                 // 直接退回上一页（进度已落库，回来可继续）。
@@ -905,7 +939,7 @@ fun ImportScreen(
                     // 生成过程预览：模型正在写什么，一眼能看到。
                     // 固定高度 + 内部滚动，不铺满整页，也不让下方「已解析」列表跟着抖。
                     val tail = job?.streamTail
-                    if (!tail.isNullOrBlank() && job?.stage in setOf("PARSE", "FAILED")) {
+                    if (!tail.isNullOrBlank() && job?.stage in setOf("INGEST", "PARSE", "FAILED")) {
                         StreamPreviewCard(tail)
                     }
                     if (state.log.isNotEmpty()) {
@@ -959,8 +993,9 @@ fun ImportScreen(
                             )
                         }
                     }
-                    if (state.job?.stage == "FAILED" || state.job?.stage == "CANCELED") {
-                        TextButton(onClick = vm::resumeJob) { Text("补齐失败段", color = extra.terracotta) }
+                    if (state.batchJobs.size <= 1 && (state.job?.stage == "FAILED" || state.job?.stage == "CANCELED" ||
+                        state.parseReport?.failedChunks?.isNotEmpty() == true)) {
+                        TextButton(onClick = {retry=state.job}) { Text("补齐失败段", color = extra.terracotta) }
                     }
                     if (state.isInsertMode && state.preview.isNotEmpty()) {
                         val allSelected = state.selectedPreviewIndices.size == state.preview.size
@@ -981,6 +1016,9 @@ fun ImportScreen(
                         color = extra.terracottaDeep
                     )
                 }
+                state.job?.errorMessage?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
                 val report = state.parseReport?.takeIf {
                     it.failedChunks.isNotEmpty() || it.missingAnswers.isNotEmpty()
                 }
@@ -993,6 +1031,12 @@ fun ImportScreen(
                     contentPadding = PaddingValues(bottom = 6.dp)
                 ) {
                     for (entry in state.batchJobs.ifEmpty { listOfNotNull(state.job) }.sortedByDescending { it.stage=="REVIEW" }) {
+                        if (state.batchJobs.size > 1 && (entry.stage in listOf("FAILED","CANCELED") ||
+                                ParseReport.decode(entry.parseReportJson).failedChunks.isNotEmpty())) {
+                            item(key="retry-"+entry.id) {
+                                TextButton({retry=entry}) { Text("补齐失败段 · ${entry.sourceName}") }
+                            }
+                        }
                         item(key="review-"+entry.id) { ReviewCard(entry,vm) }
                     }
                     if (report != null) {

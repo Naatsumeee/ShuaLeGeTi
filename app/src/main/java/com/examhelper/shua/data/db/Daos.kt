@@ -719,6 +719,9 @@ interface BalanceSnapshotDao {
 
 @Dao
 interface AiUsageDao {
+    @Query("SELECT * FROM ai_usage_records WHERE taskId = :task")
+    suspend fun forImport(task: String): List<AiUsageRecord>
+
     @Insert
     suspend fun insert(record: AiUsageRecord)
 

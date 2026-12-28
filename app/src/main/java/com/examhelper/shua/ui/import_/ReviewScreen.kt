@@ -44,18 +44,24 @@ import kotlinx.coroutines.sync.withLock
                     Text(label)
                 }
             }
-            Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                Text("解析前检查识别结果",Modifier.weight(1f))
-                Switch(s.checkFirst,{vm.options(s.pdfMode,it)})
-            }
-            Text("严重异常会暂停该文件，其他文件继续处理。",style=MaterialTheme.typography.bodySmall)
-            if (!s.checkFirst && s.pdfMode!=2) {
-                Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                    Text("识别时同步 AI 解析（实验）",Modifier.weight(1f))
-                    Switch(s.overlapAi,{ vm.options(s.pdfMode,false,it) })
+            Text("解析时机",style=MaterialTheme.typography.titleSmall)
+            val selected = when { s.checkFirst -> 1; s.overlapAi -> 2; else -> 0 }
+            val multi = pdf || s.pendingImageBatchDir != null
+            val modes = if (multi && s.pdfMode != 2) listOf(0,2,1) else listOf(0,1)
+            modes.forEach { mode ->
+                val label = when(mode) {
+                    2 -> "边识别边解析（推荐）"
+                    1 -> "识别完成后先检查"
+                    else -> "识别完成后解析"
                 }
-                Text("仅对 AI 解析生效。长文档已完成的分段会提前发送给所选模型，暂停或取消前可能已产生费用。",style=MaterialTheme.typography.bodySmall)
+                Row(Modifier.fillMaxWidth().clickable { vm.options(s.pdfMode,mode==1,mode==2) },
+                    verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
+                    RadioButton((if (selected in modes) selected else 0)==mode,null)
+                    Text(label,Modifier.padding(12.dp))
+                }
             }
+            Text(if (selected==2 && multi) "仅 AI 解析生效。已稳定的分段会提前发送，取消或复核前可能已计费。"
+                else "严重异常会暂停该文件，其他文件继续处理。", style=MaterialTheme.typography.bodySmall)
         }
     }
 }

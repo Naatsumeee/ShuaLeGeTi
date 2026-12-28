@@ -221,6 +221,9 @@ class LlmClient(
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val importClient by lazy {
+        client.newBuilder().retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
+    }
     private val openCodeSessionId: String = "ses_${UUID.randomUUID().toString().replace("-", "")}"
 
     suspend fun chat(
@@ -352,6 +355,7 @@ class LlmClient(
     ): ChatResult = withContext(Dispatchers.IO) {
         // 已经吐出过正文就不要重试了：重试会把同一段话再说一遍，
         // 界面上表现为「回答重复了两遍」，比直接报错更让人困惑。
+        val importing = usageContext.category == AiUsageCategory.IMPORT_PARSE
         var emitted = false
         val trackDelta: (String) -> Unit = { d -> emitted = true; onDelta(d) }
         var activeTemp = temperature
@@ -359,12 +363,12 @@ class LlmClient(
         val result = runCatching {
             streamOnce(
                 provider, messages, jsonMode, activeTemp, maxTokens, reasoningEffort,
-                onReasoning, trackDelta, bypassAutoTemperature = bypassAutoTemp
+                onReasoning, trackDelta, importing = importing, bypassAutoTemperature = bypassAutoTemp
             )
         }.recoverCatching { first ->
             // 部分兼容端点不认 response_format / max_tokens / stream_options，
             // 去掉这些可选字段再试一次（仍保留 stream，流式是本次的核心诉求）。
-            if (first !is LlmException || emitted) throw first
+            if (first !is LlmException || emitted || (importing && first.httpCode !in listOf(400,422))) throw first
             val (retryForTemp, suggestedTemp) = if (hasExplicitCustomTemperature(provider.requestParamsJson)) {
                 false to null
             } else {
@@ -376,10 +380,11 @@ class LlmClient(
                 val tempRetry = runCatching {
                     streamOnce(
                         provider, messages, jsonMode, activeTemp, maxTokens, reasoningEffort,
-                        onReasoning, trackDelta, bypassAutoTemperature = bypassAutoTemp
+                        onReasoning, trackDelta, importing = importing, bypassAutoTemperature = bypassAutoTemp
                     )
                 }
                 if (tempRetry.isSuccess) return@recoverCatching tempRetry.getOrThrow()
+                if (importing) throw tempRetry.exceptionOrNull() ?: first
                 if (emitted) throw first
             }
             if (!shouldFallbackOptionalParams(first)) throw first
@@ -387,18 +392,18 @@ class LlmClient(
             val second = runCatching {
                 streamOnce(
                     provider, messages, jsonMode, activeTemp, maxTokens, null,
-                    onReasoning, trackDelta, bypassAutoTemperature = bypassAutoTemp
+                    onReasoning, trackDelta, importing = importing, bypassAutoTemperature = bypassAutoTemp
                 )
             }
             if (second.isSuccess) return@recoverCatching second.getOrThrow()
             val secondErr = second.exceptionOrNull()
             // 第二级：连 response_format / max_tokens / stream_options 一起去掉
-            if (emitted || secondErr !is LlmException || !shouldFallbackOptionalParams(secondErr)) {
+            if (emitted || secondErr !is LlmException || (importing && secondErr.httpCode !in listOf(400,422)) || !shouldFallbackOptionalParams(secondErr)) {
                 throw (secondErr ?: first)
             }
             streamOnce(
                 provider, messages, false, activeTemp, null, null,
-                onReasoning, trackDelta, includeStreamOptions = false, bypassAutoTemperature = bypassAutoTemp
+                onReasoning, trackDelta, importing = importing, includeStreamOptions = false, bypassAutoTemperature = bypassAutoTemp
             )
         }.getOrThrow()
         runCatching { usageRecorder(provider, usageContext, result.usage) }
@@ -414,6 +419,7 @@ class LlmClient(
         reasoningEffort: ReasoningEffort?,
         onReasoning: (String) -> Unit,
         onDelta: (String) -> Unit,
+        importing: Boolean = false,
         includeStreamOptions: Boolean = true,
         bypassAutoTemperature: Boolean = false
     ): ChatResult {
@@ -443,7 +449,7 @@ class LlmClient(
             .post(payload.toRequestBody(jsonMediaType))
             .build()
 
-        return executeCancellable(request) { resp ->
+        return executeCancellable(request, importing) { resp ->
             if (!resp.isSuccessful) {
                 throw LlmException(
                     "HTTP ${resp.code}: ${resp.body?.string().orEmpty().take(300)}",
@@ -587,9 +593,10 @@ class LlmClient(
      */
     private suspend fun executeCancellable(
         request: Request,
+        importing: Boolean = false,
         parser: (Response) -> ChatResult
     ): ChatResult = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(request)
+        val call = (if (importing) importClient else client).newCall(request)
         continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {

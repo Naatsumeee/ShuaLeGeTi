@@ -126,6 +126,8 @@ class ReviewStore(val ctx:Context,val id:String) {
 class DeviceBudget(ctx:Context) {
     private val am=ctx.getSystemService(android.app.ActivityManager::class.java)
     private val power=ctx.getSystemService(android.os.PowerManager::class.java)
+    @Volatile var wasLimited=false
+        private set
     private var until=0L
     var status="正常"
     @Synchronized fun limited():Boolean {
@@ -134,6 +136,7 @@ class DeviceBudget(ctx:Context) {
         val now=android.os.SystemClock.elapsedRealtime()
         if(hot || mem.lowMemory || mem.availMem < maxOf(mem.threshold*2,500L*1024*1024)){
             if(now>=until) com.examhelper.shua.data.diagnostics.LocalDiagnostics.record(com.examhelper.shua.data.diagnostics.DiagnosticEvent.OCR_LIMITED)
+            wasLimited=true
             until=now+30000
             status=if(hot) "温度过高 · 限速" else "内存不足 · 限速"
         }

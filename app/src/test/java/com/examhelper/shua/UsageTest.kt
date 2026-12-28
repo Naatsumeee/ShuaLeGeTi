@@ -11,8 +11,14 @@ class UsageTest {
     @Test fun wireContract() {
         val s = enabled.copy(details = true).record(System.currentTimeMillis(),"1.10.0",1232,
             feature = "SEQUENTIAL", study = true, seconds = 83)
-        val payload = usageBody(s.days)
-        assertEquals(s.days, Json.decodeFromString<Map<String,List<UsageDay>>>(payload)["days"])
+        val sample = ImportSample(ImportSample.Mode.PIPELINE,false,2,124,360000,ImportSample.Outcome.DONE,true,true)
+        val date=s.days.single().date
+        assertEquals(s,s.imported(date,sample))
+        val withStats=s.copy(performance=true).imported(date,sample)
+        assertEquals(mapOf("PIPELINE:R:2:3:2:DONE:1:1" to 1),withStats.days.single().imports)
+        assertEquals(withStats,withStats.imported("2000-01-01",sample))
+        val payload = usageBody(withStats.days)
+        assertEquals(withStats.days, Json.decodeFromString<Map<String,List<UsageDay>>>(payload)["days"])
         assertFalse(payload.contains("local"))
         println("USAGE_FIXTURE=" + payload)
     }

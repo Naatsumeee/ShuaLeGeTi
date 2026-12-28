@@ -1,5 +1,6 @@
 package com.examhelper.shua.ui.import_
 
+import com.examhelper.shua.data.importjob.replaceTextAtomically
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -137,7 +138,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val replaceSingle: Boolean
     )
 
-    private val _state = MutableStateFlow(UiState())
+    private val strategy = application.getSharedPreferences("import_strategy", android.content.Context.MODE_PRIVATE)
+    private fun freshState() = UiState(checkFirst = strategy.getInt("mode",0)==1,
+        overlapAi = strategy.getInt("mode",0)==2)
+    private val _state = MutableStateFlow(freshState())
     val state: StateFlow<UiState> = _state
 
     private val container = (application as ShuaApp).container
@@ -179,6 +183,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
 
     /** 恢复某个已有任务（从题库 banner 点入） */
     fun options(mode:Int, check:Boolean, overlap:Boolean = _state.value.overlapAi) {
+        if (mode != 2) strategy.edit().putInt("mode", when { check -> 1; overlap -> 2; else -> 0 }).apply()
         _state.value = _state.value.copy(pdfMode=mode,checkFirst=check,overlapAi=overlap && !check && mode!=2)
     }
     private fun persist(uri:Uri):Boolean = runCatching {
@@ -193,7 +198,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             _state.value = _state.value.copy(
                 stage = when (job.stage) {
                     "DONE","REVIEW" -> Stage.PREVIEW
-                    "CANCELED" -> if (preview.isEmpty()) Stage.IDLE else Stage.PREVIEW
+                    "CANCELED" -> Stage.PREVIEW
                     "FAILED" -> Stage.PREVIEW
                     else -> Stage.RUNNING
                 },
@@ -775,7 +780,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     /** 从编辑页「在此批量新增」进入时，锁定目标题库、插入下标与目标章节。 */
     fun prepareInsertTarget(bankId: Long, insertAt: Int, insertChapter: String?) {
         val cleanChapter = insertChapter?.trim()?.takeIf { it.isNotEmpty() }
-        _state.value = UiState(
+        _state.value = freshState().copy(
             targetBankId = bankId,
             insertAt = insertAt,
             insertChapter = cleanChapter,
@@ -875,7 +880,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelChoosing() {
-        _state.value = UiState(
+        _state.value = freshState().copy(
             providersReady = _state.value.providersReady,
             concurrency = _state.value.concurrency,
             ocrEngine = _state.value.ocrEngine,
@@ -1209,7 +1214,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                         job.stage == "DONE" || job.stage=="REVIEW" -> Stage.PREVIEW
                         job.stage == "INGEST" || job.stage == "PARSE" -> Stage.RUNNING
                         job.stage == "FAILED" -> Stage.PREVIEW
-                        job.stage == "CANCELED" -> if (preview.isEmpty()) Stage.IDLE else Stage.PREVIEW
+                        job.stage == "CANCELED" -> Stage.PREVIEW
                         else -> _state.value.stage
                     }
                 )
@@ -1253,7 +1258,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
-            _state.value = UiState(
+            _state.value = freshState().copy(
                 providersReady = _state.value.providersReady,
                 concurrency = _state.value.concurrency,
                 ocrEngine = _state.value.ocrEngine,
@@ -1264,20 +1269,25 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** 取消后继续 / 失败段重跑（从 meta_*.json 恢复原始参数与页段） */
-    fun resumeJob() {
-        if(_state.value.jobId==null)return
-        restart(_state.value.job ?: return)
-    }
-    fun restart(job:ImportJob) {
+    fun restart(job:ImportJob, confirmed: Boolean = false, selected: Set<Int>? = null) {
         val jid=job.id
         val s = _state.value
         viewModelScope.launch {
             if(jobDao.getById(job.id)?.stage in listOf("INGEST","PARSE")) return@launch
-            if (job.stage!="REVIEW") withContext(Dispatchers.IO) {
-                com.examhelper.shua.data.importjob.EarlyChunks.retryFailed(AppStorage.reviewDir(getApplication(),jid))
+            val meta = ImportPipelineWorker.loadMeta(getApplication(), jid) ?: run {
+                _state.value = _state.value.copy(error = "任务配置已失效，请重新选择文件导入")
+                return@launch
+            }
+            if (confirmed) withContext(Dispatchers.IO) {
+                val dir = AppStorage.reviewDir(getApplication(),jid)
+                val selection = File(dir,"retry-selection")
+                if (selected == null) selection.delete()
+                else run {
+                    selection.replaceTextAtomically(selected.joinToString(","))
+                }
+                com.examhelper.shua.data.importjob.EarlyChunks.retryFailed(dir, selected)
             }
             jobDao.upsert(job.copy(stage="PARSE",message="等待解析",errorMessage=null))
-            val meta = ImportPipelineWorker.loadMeta(getApplication(), jid)
             ImportPipelineWorker.enqueue(
                 context = getApplication(),
                 jobId = jid,
@@ -1427,7 +1437,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val s = _state.value
         val jid = s.jobId ?: s.job?.id
         if (jid == null) {
-            _state.value = UiState(
+            _state.value = freshState().copy(
                 providersReady = s.providersReady,
                 concurrency = s.concurrency,
                 ocrEngine = s.ocrEngine,
@@ -1451,7 +1461,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             if (job != null) cleanupJobFiles(job)
             com.examhelper.shua.data.storage.AppStorage.deleteImportArtifacts(getApplication(), jid)
             jobDao.delete(jid)
-            _state.value = UiState(
+            _state.value = freshState().copy(
                 providersReady = s.providersReady,
                 concurrency = s.concurrency,
                 ocrEngine = s.ocrEngine,
