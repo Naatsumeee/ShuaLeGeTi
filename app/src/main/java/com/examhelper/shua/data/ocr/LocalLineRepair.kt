@@ -105,6 +105,8 @@ internal object LocalLineRepair {
                 else -> it
             }
         })
+        // FAST has no HD rereads. Preserve unit warnings but skip the page-wide target sort.
+        if (engine.tier.repairLimit == 0) return reviewed
         val targets=page.blocks.indices.mapNotNull { i ->
             val block = page.blocks[i]
             val box = block.box

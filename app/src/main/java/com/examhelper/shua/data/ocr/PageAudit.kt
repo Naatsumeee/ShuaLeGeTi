@@ -65,6 +65,17 @@ object PageRules {
         blocks.any { it.critical } ||
             blocks.count(::unresolved) >= 3 && pauseDispatch(conflict(blocks, layout))
 
+    // The independent verifier cannot clear short or unlocated lines. Keep their
+    // warnings, but avoid loading another full-page recognizer solely for these.
+    internal fun shouldVerify(tier: OcrTier, page: OcrPageResult): Boolean {
+        if (tier == OcrTier.FAST) return false
+        if (tier == OcrTier.BALANCED && page.blocks.none {
+                it.disputed && it.box != null && it.box.height > 0 && it.box.width > 0 &&
+                    it.text.count { c -> !c.isWhitespace() } >= 4
+            }) return false
+        return tier.verify(needsVerification(page.blocks, page.layout))
+    }
+
     val marker = Regex("""(?m)^\[\[PG:(\d+)]]\r?$""")
     fun split(raw: String): Map<Int,String> {
         val marks = marker.findAll(raw).toList()
@@ -244,7 +255,7 @@ class PageAudit {
             val localEnd = android.os.SystemClock.elapsedRealtime()
             var verified = 0
             if (!photo && !limited && result == null && engine is RapidOcrEngine &&
-                tier.verify(PageRules.needsVerification(selected.blocks, selected.layout)) && !throttle()) {
+                PageRules.shouldVerify(tier, selected) && !throttle()) {
                 val lines = independentLines(b)
                 if (lines.isNotEmpty()) {
                     selected = selected.copy(blocks = selected.blocks.map { block ->

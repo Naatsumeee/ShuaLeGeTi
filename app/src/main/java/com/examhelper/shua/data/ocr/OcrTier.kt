@@ -11,7 +11,8 @@ enum class OcrTier(val label: String, val hint: String, val repairLimit: Int, va
     val detectionLongEdge: Int get() = if (this == FAST) 1216 else 1920
     // Completed OCR caches can expire without invalidating in-flight AI receipts.
     fun receiptKey(engine: String) = if (engine == "mlkit") engine else "${engine}_d1_$profileId"
-    fun cacheKey(engine: String) = receiptKey(engine) + "_grid2"
+    fun cacheKey(engine: String) = receiptKey(engine) + "_grid2" +
+        if (engine != "mlkit" && this != PRECISE) "_selective1" else ""
     fun retry(severe: Boolean) = this == PRECISE || severe
     fun verify(critical: Boolean) = this != FAST && critical
 

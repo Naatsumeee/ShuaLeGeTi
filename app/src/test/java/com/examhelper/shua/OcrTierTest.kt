@@ -27,6 +27,19 @@ class OcrTierTest {
         OcrTier.values().forEach { assertEquals(it, OcrTier.parse(it.name)) }
     }
 
+    @Test fun balancedSkipsIneligibleChecksWithoutClearingWarnings() {
+        val short = OcrBlock("2.A", com.examhelper.shua.data.ocr.Box(0,0,50,16), critical=true, disputed=true)
+        val page = com.examhelper.shua.data.ocr.OcrPageResult(short.text, listOf(short), 200, 300)
+        assertFalse(PageRules.shouldVerify(OcrTier.BALANCED, page))
+        assertTrue(PageRules.requiresReview(PageRules.conflict(page.blocks)))
+        assertTrue(PageRules.shouldVerify(OcrTier.PRECISE, page))
+        val eligible = page.copy(blocks=listOf(short.copy(text="剂量 20 mg")))
+        assertTrue(PageRules.shouldVerify(OcrTier.BALANCED, eligible))
+        assertFalse(PageRules.shouldVerify(OcrTier.FAST, eligible))
+        assertEquals("rapidocr_d1_FAST_V5", OcrTier.FAST.receiptKey("rapidocr"))
+        assertNotEquals("rapidocr_d1_FAST_V5_grid2", OcrTier.FAST.cacheKey("rapidocr"))
+    }
+
     @Test fun recoveryAndVerificationBudgetsFollowSelectedTier() {
         assertEquals(listOf(0, 2, 5), listOf(OcrTier.FAST, OcrTier.BALANCED, OcrTier.PRECISE).map { it.repairLimit })
         assertFalse(OcrTier.FAST.verify(false))
