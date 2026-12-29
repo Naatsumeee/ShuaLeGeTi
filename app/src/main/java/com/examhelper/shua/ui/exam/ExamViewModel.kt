@@ -129,11 +129,11 @@ class ExamViewModel(
                         choice?.sorted()?.joinToString("").orEmpty()
                     else -> text.take(200)
                 }
-                val correct = if (q.answer.isNullOrBlank()) false
-                else StudyRepository.judgeAnswer(q, userAnswer.ifBlank { "∅" })
+                val hasAnswer = !q.answer.isNullOrBlank()
+                val correct = hasAnswer && StudyRepository.judgeAnswer(q, userAnswer.ifBlank { "∅" })
                 studyRepo.submitAnswer(
                     question = q, mode = StudyMode.EXAM,
-                    userAnswer = userAnswer, correct = correct,
+                    userAnswer = userAnswer, correct = correct, correctKnown = hasAnswer,
                     runId = runId, durationMs = durations[q.id]
                 )
             }

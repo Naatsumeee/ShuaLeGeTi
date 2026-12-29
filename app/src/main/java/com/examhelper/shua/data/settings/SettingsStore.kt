@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.examhelper.shua.data.db.StudyMode
@@ -80,6 +81,7 @@ data class AppSettings(
     val pomodoroEnhancedMode: Boolean = false,
     /** 错题本掌握阈值：连续做对 N 遍自动进入「已掌握」（1..5） */
     val wrongMasteryThreshold: Int = 1,
+    val autoKillBanks: Set<Long> = emptySet(),
     /** 按题库与做题模式配置的「选项乱序显示」开关（仅影响展示，不改本地库） */
     val optionShuffleModesByBank: Map<Long, Set<StudyMode>> = emptyMap(),
     /** 全局音效开关（做题判分 + 番茄钟） */
@@ -126,6 +128,7 @@ class SettingsStore(private val context: Context) {
         val POMODORO_BREAK_MIN = intPreferencesKey("pomodoro_break_min")
         val POMODORO_ENHANCED = booleanPreferencesKey("pomodoro_enhanced")
         val WRONG_MASTERY_THRESHOLD = intPreferencesKey("wrong_mastery_threshold")
+        val AUTO_KILL_BANKS = stringSetPreferencesKey("auto_kill_banks")
         val OPTION_SHUFFLE_MODES_JSON = stringPreferencesKey("option_shuffle_modes_by_bank")
         val SOUND_ENABLED = booleanPreferencesKey("sound_enabled")
         val SOUND_VOLUME = androidx.datastore.preferences.core.floatPreferencesKey("sound_volume")
@@ -175,6 +178,7 @@ class SettingsStore(private val context: Context) {
             pomodoroBreakMinutes = (p[Keys.POMODORO_BREAK_MIN] ?: 5).coerceIn(1, 30),
             pomodoroEnhancedMode = p[Keys.POMODORO_ENHANCED] ?: false,
             wrongMasteryThreshold = (p[Keys.WRONG_MASTERY_THRESHOLD] ?: 1).coerceIn(1, 5),
+            autoKillBanks = p[Keys.AUTO_KILL_BANKS].orEmpty().mapNotNull { it.toLongOrNull() }.toSet(),
             optionShuffleModesByBank = p[Keys.OPTION_SHUFFLE_MODES_JSON]?.let { raw ->
                 runCatching {
                     JsonCodec.json.decodeFromString<Map<String, List<String>>>(raw)
@@ -271,6 +275,11 @@ class SettingsStore(private val context: Context) {
         }
     suspend fun setWrongMasteryThreshold(v: Int) =
         context.dataStore.edit { it[Keys.WRONG_MASTERY_THRESHOLD] = v.coerceIn(1, 5) }
+    suspend fun setAutoKill(bankId: Long, enabled: Boolean) = context.dataStore.edit { prefs ->
+        val ids = prefs[Keys.AUTO_KILL_BANKS].orEmpty()
+        prefs[Keys.AUTO_KILL_BANKS] = if (enabled) ids + bankId.toString() else ids - bankId.toString()
+    }
+
     suspend fun setOptionShuffleModes(bankId: Long, modes: Set<StudyMode>) =
         context.dataStore.edit { prefs ->
             val current = prefs[Keys.OPTION_SHUFFLE_MODES_JSON]?.let { raw ->

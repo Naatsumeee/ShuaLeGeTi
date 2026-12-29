@@ -299,6 +299,10 @@ class BankDetailViewModel @JvmOverloads constructor(
         }
     }
 
+    fun setAutoKill(bankId: Long, enabled: Boolean) {
+        viewModelScope.launch { ShuaApp.instance.container.settings.setAutoKill(bankId, enabled) }
+    }
+
     fun setOptionShuffleModes(bankId: Long, modes: Set<com.examhelper.shua.data.db.StudyMode>) {
         viewModelScope.launch {
             ShuaApp.instance.container.settings.setOptionShuffleModes(bankId, modes)

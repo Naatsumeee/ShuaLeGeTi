@@ -192,7 +192,8 @@ class StudyRepository(
         durationMs: Long? = null,
         deferMastered: Boolean = false,
         isRebrush: Boolean = false,
-        masteryThreshold: Int? = null
+        masteryThreshold: Int? = null,
+        autoKill: Boolean = false
     ) {
         val existing = recordDao.getWrong(question.id)
         val threshold = resolveMasteryThreshold(masteryThreshold)
@@ -213,7 +214,8 @@ class StudyRepository(
             existing,
             deferMastered = deferMastered,
             isRebrush = isRebrush,
-            masteryThreshold = threshold
+            masteryThreshold = threshold,
+            autoKill = autoKill && !question.answer.isNullOrBlank()
         )
         // AI 出题绑定知识库节点时，普通做题与测试模式作答后自动累计回写节点掌握度
         if (correctKnown && !question.knowledgeNodeIdsJson.isNullOrBlank()) {

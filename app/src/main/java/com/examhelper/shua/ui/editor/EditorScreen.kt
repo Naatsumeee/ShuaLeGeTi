@@ -1501,7 +1501,7 @@ fun QuestionEditDialog(
                     ) {
                         Icon(Icons.Filled.Delete, contentDescription = null, modifier = Modifier.size(15.dp), tint = extra.sage)
                         Spacer(Modifier.width(3.dp))
-                        Text("删除题目", style = MaterialTheme.typography.labelMedium, color = extra.sage)
+                        Text("删除此题", style = MaterialTheme.typography.labelMedium, color = extra.sage)
                     }
                 } else if (isNew && onBatchInsert != null) {
                     TextButton(
@@ -1784,7 +1784,7 @@ fun QuestionEditDialog(
             title = { Text("删除题目？", style = serifTitle(17.sp, FontWeight.Medium)) },
             text = {
                 Text(
-                    "确认删除这道题目？将同时清除该题的错题、收藏、斩题及作答记录，不可恢复。",
+                    "从原题库永久删除此题？笔记、问 AI 对话、错题、收藏、斩题和作答记录也会清除，无法恢复。",
                     style = MaterialTheme.typography.bodySmall
                 )
             },

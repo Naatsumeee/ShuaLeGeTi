@@ -211,6 +211,9 @@ interface QuestionDao {
 
 @Dao
 interface ProgressDao {
+    @Query("SELECT * FROM study_progress WHERE lockedQuestionIdsJson IS NOT NULL OR randomOrderJson IS NOT NULL")
+    suspend fun lockedRounds(): List<StudyProgress>
+
     @Query("SELECT * FROM study_progress WHERE bankId = :bankId AND mode = :mode")
     suspend fun get(bankId: Long, mode: StudyMode): StudyProgress?
 
@@ -241,6 +244,9 @@ interface ProgressDao {
 
 @Dao
 interface RecordDao {
+    @Query("SELECT EXISTS(SELECT 1 FROM attempt_records WHERE questionId = :questionId AND correctKnown = 1)")
+    suspend fun hasGradedAttempt(questionId: Long): Boolean
+
     @Insert
     suspend fun insertAttempt(record: AttemptRecord)
 
@@ -583,8 +589,16 @@ interface RecordDao {
         existingWrong: WrongRecord?,
         deferMastered: Boolean = false,
         isRebrush: Boolean = false,
-        masteryThreshold: Int = 1
+        masteryThreshold: Int = 1,
+        autoKill: Boolean = false
     ) {
+        // 在写入本次作答前检查跨轮次、跨模式的已判分历史。撤斩不会重置首次机会。
+        if (autoKill && record.correctKnown && record.correct && !record.selfRated && !isRebrush &&
+            (record.mode == StudyMode.SEQUENTIAL || record.mode == StudyMode.SPEED || record.mode == StudyMode.RANDOM) &&
+            !hasGradedAttempt(record.questionId) && getKill(record.questionId) == null
+        ) {
+            addKill(KillRecord(questionId = record.questionId, bankId = record.bankId))
+        }
         insertAttempt(record)
         if (!record.correctKnown) return
         if (!record.correct) {
