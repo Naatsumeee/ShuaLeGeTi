@@ -37,6 +37,7 @@ internal class EarlyChunks(private val dir: File, private val profile: String, p
     private val updates = Channel<Long>(Channel.CONFLATED)
     @Volatile var severe = false
         private set
+    @Volatile private var waitingForGrid = false
     @Volatile var paused: String? = null
         private set
     @Volatile var completed = 0
@@ -57,6 +58,7 @@ internal class EarlyChunks(private val dir: File, private val profile: String, p
     fun status(limited: Boolean): String {
         val reason = when {
             severe -> " · 暂停提前解析，等待识别完成"
+            waitingForGrid -> " · 等待完整答案表"
             limited -> " · 资源紧张，暂停派发"
             else -> paused?.let { " · $it" }.orEmpty()
         }
@@ -85,6 +87,10 @@ internal class EarlyChunks(private val dir: File, private val profile: String, p
     @Serializable
     private data class Saved(val questions:Answers,val failed:Boolean,val offline:Boolean=false,
                              val reason:String?=null)
+
+    fun unsafeLegacyInput(old: ChunkPlanner.Chunk, safe: String, hasParsedRows: Boolean): Boolean =
+        old.text != safe && !entry(old.index, safe).exists() &&
+            (hasParsedRows || entry(old.index, old.text).exists())
 
     private fun entry(index:Int, text:String):File {
         val key=OcrCache.fingerprint((profile+"\n"+text).toByteArray())
@@ -165,6 +171,12 @@ internal class EarlyChunks(private val dir: File, private val profile: String, p
                     val bytes = ByteArray((end - input.filePointer).toInt())
                     input.readFully(bytes)
                     val delta = bytes.decodeToString()
+                    // A valid grid is not an OCR failure. Wait for the final plan so a
+                    // header split across pages cannot release unvalidated cells.
+                    if (AnswerGrid.hasHeader(delta)) {
+                        waitingForGrid = true
+                        break
+                    }
                     length += delta.length
                     if (length > 5_000_000) break
                     for (chunk in cursor.append(delta)) {
@@ -174,7 +186,7 @@ internal class EarlyChunks(private val dir: File, private val profile: String, p
                     }
                 }
                 val final = finalText
-                if (submitted > 0 && !severe && paused == null && final != null &&
+                if (submitted > 0 && !waitingForGrid && !severe && paused == null && final != null &&
                     final.length <= 5_000_000 && !limited()) {
                     val plan = finalPlan ?: ChunkPlanner.importPlan(final, size, compact, grouped)
                     total = plan.size

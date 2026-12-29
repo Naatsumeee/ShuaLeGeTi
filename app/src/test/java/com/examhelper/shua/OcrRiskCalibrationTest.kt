@@ -82,12 +82,17 @@ class OcrRiskCalibrationTest {
         assertFalse(PageRules.needsVerification(listOf(row(10, true).copy(weakAlternative = true))))
     }
 
-    @Test fun restoredCriticalRowsStillNeedReviewButDoNotAccumulateAsSevere() {
+    @Test fun restoredKeysStayVisibleWithoutForcingReviewAndStillGetVerified() {
         val blocks = (0..2).map { row(10 + it * 40, true).copy(critical = true, restored = true) }
         val note = PageRules.conflict(blocks)
-        assertTrue(PageRules.requiresReview(note))
+        assertTrue(note.contains("已修正"))
+        assertFalse(PageRules.requiresReview(note))
         assertFalse(PageRules.pauseDispatch(note))
         assertTrue(PageRules.needsVerification(blocks))
+        val mixed = PageRules.conflict(blocks + row(150, true).copy(critical = true))
+        assertTrue(PageRules.requiresReview(mixed))
+        assertTrue(mixed.contains("1 行需重点核对"))
+        assertFalse(PageRules.pauseDispatch(mixed))
     }
 
     @Test fun compoundReasonsAndDetailsPreserveSeparatePolicies() {

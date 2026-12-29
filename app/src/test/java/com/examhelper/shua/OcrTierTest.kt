@@ -37,6 +37,8 @@ class OcrTierTest {
         assertTrue(PageRules.shouldVerify(OcrTier.BALANCED, eligible))
         assertFalse(PageRules.shouldVerify(OcrTier.FAST, eligible))
         assertEquals("rapidocr_d1_FAST_V5", OcrTier.FAST.receiptKey("rapidocr"))
+        assertNotEquals("rapidocr_d1_FAST_V5_grid2_selective1", OcrTier.FAST.cacheKey("rapidocr"))
+        assertNotEquals("rapidocr_d1_PRECISE_grid2", OcrTier.PRECISE.cacheKey("rapidocr"))
         assertNotEquals("rapidocr_d1_FAST_V5_grid2", OcrTier.FAST.cacheKey("rapidocr"))
     }
 

@@ -2,9 +2,9 @@ package com.examhelper.shua.data.ocr
 
 /** Quality is fixed per import. Thermal limits and worker counts are managed independently. */
 enum class OcrTier(val label: String, val hint: String, val repairLimit: Int, val nativePolicy: Int) {
-    FAST("快速", "可能漏字，请检查数字、单位、否定词和答案。", 0, 2),
-    BALANCED("均衡", "选择性复读低可信行和关键差异。", 2, 1),
-    PRECISE("精准", "默认，适合双栏、小字和公式。", 5, 0);
+    FAST("快速", "适合清晰印刷件，可能漏字，请核对关键内容。", 0, 2),
+    BALANCED("均衡", "适合普通扫描件，重点复核存疑文字。", 2, 1),
+    PRECISE("精准", "默认，适合双栏、小字、公式和复杂题库。", 5, 0);
 
     // Leave existing balanced/precise jobs intact. Do not mix v1 fast and single-pass pages.
     val profileId: String get() = if (this == FAST) "FAST_V5" else name
@@ -12,7 +12,7 @@ enum class OcrTier(val label: String, val hint: String, val repairLimit: Int, va
     // Completed OCR caches can expire without invalidating in-flight AI receipts.
     fun receiptKey(engine: String) = if (engine == "mlkit") engine else "${engine}_d1_$profileId"
     fun cacheKey(engine: String) = receiptKey(engine) + "_grid2" +
-        if (engine != "mlkit" && this != PRECISE) "_selective1" else ""
+        if (engine == "mlkit") "" else if (this == PRECISE) "_d3" else "_selective1_d3"
     fun retry(severe: Boolean) = this == PRECISE || severe
     fun verify(critical: Boolean) = this != FAST && critical
 

@@ -299,7 +299,7 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
     double startCrnnTime = getCurrentTime();
     std::vector<cv::Mat> firstPass = partImages;
     std::vector<int> heights(partImages.size());
-    size_t accepted=0, rechecked=0;
+    size_t accepted=0, rechecked=0, balancedStemSkip=0;
     std::vector<unsigned char> skipped(partImages.size());
     size_t fastTrim = 0;
     if (!doAngle && reviewPolicy == 2) {
@@ -348,7 +348,7 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
                     int width = 0;
                     const int height = inkHeight(partImages[i], &width);
                     if (completeLine(line, width, height)) {
-                        skipped[i] = 1;
+                        skipped[i] = 2; // Count after parallel CRNN callbacks have joined.
                         return {};
                     }
                 }
@@ -377,6 +377,7 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
     };
     auto textLines = crnnNet.getTextLines(firstPass, retry, alternates, recLimit);
     size_t fastRetryWidth = 0, fastRetryBudget = 0, fastExtraReads = 0;
+    size_t baseWidth = 0, fastExtraRow = 0, fastExtraDiff = 0;
     if (reviewPolicy == 2 && !doAngle) {
         // Rank after all first reads, so parallel worker completion order cannot
         // change which lines get a second crop. Bound model work by actual 48px
@@ -384,7 +385,6 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
         auto widthCost = [](const cv::Mat &img) -> size_t {
             return img.empty() ? 0 : std::max<size_t>(1, size_t(48.f*img.cols/std::max(1,img.rows)));
         };
-        size_t baseWidth = 0;
         for (const auto &img : firstPass) baseWidth += widthCost(img);
         fastRetryBudget = size_t(baseWidth * .28f);
         struct Candidate { size_t index; float rank; bool rescue; };
@@ -448,6 +448,7 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
             fastRetryBudget = rescueBudget;
             fastRetryWidth += widthCost(deferred);
             ++fastExtraReads;
+            fastExtraRow = deferredIndex + 1; // 1-based detection order, no OCR text logged
             indices.push_back(deferredIndex);
             crops.emplace_back(std::move(deferred));
         }
@@ -456,6 +457,8 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
             auto reads = crnnNet.getTextLines(crops, [](size_t,const TextLine&){ return cv::Mat{}; }, unused, recLimit);
             for (size_t j=0;j<reads.size();++j) {
                 textLines[indices[j]].time += reads[j].time;
+                if (indices[j] + 1 == fastExtraRow && !reads[j].text.empty() &&
+                    reads[j].text != textLines[indices[j]].text) ++fastExtraDiff;
                 alternates[indices[j]] = std::move(reads[j]);
             }
         }
@@ -465,7 +468,10 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
             ++rechecked;
             // Kotlin reconciliation expects the wide read first.
             if (heights[i]) std::swap(textLines[i], alternates[i]);
-        } else if (skipped[i]) ++accepted;
+        } else if (skipped[i]) {
+            ++accepted;
+            if (skipped[i] == 2) ++balancedStemSkip;
+        }
     }
     double crnnTime = getCurrentTime() - startCrnnTime;
     if (__ENABLE_CONSOLE__) {
@@ -505,11 +511,11 @@ OcrResult OcrLite::detect(cv::Mat &src, cv::Rect &originRect, ScaleParam &scale,
 
     double endTime = getCurrentTime();
     double fullTime = endTime - startTime;
-    LOGI("OcrTiming: db=%.0fms crop=%.0fms angle=%.0fms crnn=%.0fms total=%.0fms boxes=%zu accepted=%zu recheck=%zu fastTrim=%zu fastRetryWidth=%zu/%zu fastExtra=%zu dbT=%d recW=%d xnn=(db:%d,rec:%d)",
+    LOGI("OcrTiming: db=%.0fms crop=%.0fms angle=%.0fms crnn=%.0fms total=%.0fms boxes=%zu accepted=%zu recheck=%zu fastTrim=%zu fastRetryWidth=%zu/%zu fastExtra=%zu dbT=%d recW=%d xnn=(db:%d,rec:%d) balancedStemSkip=%zu baseWidth=%zu fastExtraRow=%zu fastExtraDiff=%zu",
          dbNetTime, cropTime, angleTime, crnnTime, fullTime, textBlocks.size(), accepted, rechecked, fastTrim, fastRetryWidth, fastRetryBudget, fastExtraReads,
          dbNet.getNumThread(), crnnNet.getNumThread(),
          dbNet.isXnnpackEnabled() ? 1 : 0,
-         crnnNet.isXnnpackEnabled() ? 1 : 0);
+         crnnNet.isXnnpackEnabled() ? 1 : 0, balancedStemSkip, baseWidth, fastExtraRow, fastExtraDiff);
     Logger("=====End detect=====");
     Logger("FullDetectTime(%fms)", fullTime);
 

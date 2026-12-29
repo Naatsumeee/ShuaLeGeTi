@@ -90,7 +90,8 @@ class ReviewStore(val ctx:Context,val id:String) {
         report.writeText(lines.joinToString("\n"))
         return reviewRequested
     }
-    fun plan(text:String) = ChunkPlanner.importPlan(text, LlmQuestionParser.CHUNK_SIZE, compact, grouped)
+    fun plan(text: String) = com.examhelper.shua.data.parse.AnswerGrid.safeChunks(text, originalPlan(text))
+    fun originalPlan(text:String) = ChunkPlanner.importPlan(text, LlmQuestionParser.CHUNK_SIZE, compact, grouped)
     fun keys(text:String) = plan(text).map {
         OcrCache.fingerprint((it.section.orEmpty()+"\n"+it.text).toByteArray())
     }

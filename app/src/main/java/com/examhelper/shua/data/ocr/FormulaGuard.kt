@@ -15,8 +15,13 @@ internal object FormulaGuard {
     fun units(text: String): String =
         if ('°' !in text || '$' in text) text else celsius.replace(text) { it.groupValues[1] + "℃" }
 
+    // Only a measured body temperature with an explicit preceding cue. A lone
+    // option C, chemical notation and equations must not gain a degree symbol.
+    private val bodyTemperature = Regex("""(体温(?:记录)?(?:为|是|达|升至|降至|[:：])?[ \t]*[34][0-9](?:\.[0-9])?)C(?=$|[，。；、！？,; \t])""")
     fun normalize(input: String): String {
-        val text = units(input)
+        val folded = units(input)
+        val text = if ("体温" in folded && 'C' in folded && '$' !in folded && !complex(folded))
+            bodyTemperature.replace(folded) { it.groupValues[1] + "℃" } else folded
         if ('$' in text || complex(text) || text.none { it in elevated }) return text
         return power.replace(text) { m ->
             val exponent = m.groupValues[2].map { "0123456789-+"[elevated.indexOf(it)] }.joinToString("")

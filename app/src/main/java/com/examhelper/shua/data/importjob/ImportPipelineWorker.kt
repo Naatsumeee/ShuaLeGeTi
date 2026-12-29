@@ -580,11 +580,11 @@ class ImportPipelineWorker(
             }
             // ---------- 阶段 2：解析 ----------
             val parsed = parsedFile(jobId)
-            val text = raw.readText()
+            val originalText = raw.readText()
 
             // 标准题库表头直出（.xlsx/.csv 命中表头时跳过 AI/正则，离线可用、零成本）
             val structuredFromSheet = com.examhelper.shua.data.ingest.SpreadsheetQuestionParser
-                .decodeStructuredPayload(text)
+                .decodeStructuredPayload(originalText)
             if (structuredFromSheet != null) {
                 var sheetLines = structuredFromSheet
                 var dedupRemoved = 0
@@ -618,6 +618,7 @@ class ImportPipelineWorker(
                 return Result.success()
             }
 
+            val text = com.examhelper.shua.data.parse.AnswerGrid.forBinding(originalText)
             if (parseMode == "offline") {
                 return runOfflineParse(jobId, bankName, text, raw, parsed)
             }
@@ -639,11 +640,21 @@ class ImportPipelineWorker(
             val effectiveParsePrompt = prefetchConfig?.second ?: currentPrompt()
             val prepared = activePrefetch ?: prefetch(provider,effectiveParsePrompt)
             reconcileUsage()
-            val chunkList = ocrPlan ?: review.plan(text)
+            val chunkList = ocrPlan ?: review.plan(originalText)
             val chunks = chunkList.map { it.text }
             // Only trust legacy JSONL for segments without a durable result. A killed append
             // may have persisted just the first question of a segment.
             val prior = if (parsed.exists()) JsonCodec.readParsedLines(parsed) else emptyList()
+            if (text != originalText) {
+                // A pre-upgrade receipt/reservation for unsafe input must not be consumed
+                // or automatically reissued under the sanitized text's new fingerprint.
+                val previousIndices = prior.mapTo(mutableSetOf()) { it.chunkIndex }
+                for (old in review.originalPlan(originalText)) {
+                    if (prepared.unsafeLegacyInput(old, chunks[old.index], old.index in previousIndices)) {
+                        return fail(jobId, "旧分段含未对齐的答案表，已保留进度并停止自动重发。请核对原文和已计费请求。")
+                    }
+                }
+            }
             val kept = prior.groupBy { it.chunkIndex }.filterKeys { index ->
                 index in chunks.indices && prepared.read(index,chunks[index]) == null
             }
@@ -651,7 +662,7 @@ class ImportPipelineWorker(
             parsed.replaceTextAtomically(JsonCodec.encodeParsedLines(kept.values.flatten()))
             val selection = File(review.dir,"retry-selection")
             val selected = if (selection.exists()) selection.readText().split(',').map { it.toInt() }.toSet() else null
-            val pending = chunks.indices.filter { it !in doneChunks }
+            val pending = chunks.indices.filter { it !in doneChunks && chunks[it].isNotBlank() }
 
             // 用量基数：断点续传时把**前几轮已经记下的**用量接过来。
             //
@@ -674,7 +685,8 @@ class ImportPipelineWorker(
             }
 
             val earlyDone = activePrefetch?.completed ?: 0
-            val initialDone = maxOf(earlyDone, doneChunks.size)
+            val skippedEmpty = chunks.size - pending.size - doneChunks.size
+            val initialDone = maxOf(earlyDone, doneChunks.size) + skippedEmpty
             updateJob(jobId) {
                 it.copy(
                     stage = "PARSE", message = if (earlyDone > 0) "正在整理已解析的分段" else "AI 解析（${provider.name}）",
@@ -868,7 +880,7 @@ class ImportPipelineWorker(
                         okCount++
                     }
 
-                    val completed = okCount + failCount
+                    val completed = okCount + failCount + skippedEmpty
                     updateJob(jobId) {
                         val u = parser.snapshotUsage()
                         it.copy(

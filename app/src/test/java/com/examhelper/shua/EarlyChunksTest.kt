@@ -118,6 +118,32 @@ class EarlyChunksTest {
         assertTrue(PageRules.pauseDispatch("$risk · !正文区域几乎未识别出文字"))
     }
 
+    @Test fun brokenGridWaitsForSafePlanAndPreservesReceipts() = runBlocking {
+        val text = pages.take(3).joinToString("") + "参考答案\nA\nB\n15\n16\n题号 答案\n2 D\n3 A\n"
+        val raw = tmp.newFile().apply { writeText(text) }
+        val queue = EarlyChunks(tmp.root, "model")
+        val old = ChunkPlanner.importPlan(text, 10000, true).single()
+        val safe = AnswerGrid.safeChunks(text, listOf(old)).single()
+        assertFalse("2 D" in safe.text)
+        val requests = mutableListOf<String>()
+        queue.publish(raw.length(), false)
+        queue.close(text)
+        queue.run(raw, 120, 2) { _, input -> requests += input; success(input) }
+        assertTrue(requests.isEmpty())
+        assertFalse(queue.severe)
+        assertFalse(queue.unsafeLegacyInput(old, safe.text, false))
+        assertTrue(queue.unsafeLegacyInput(old, safe.text, true))
+        repeat(2) {
+            queue.request(0, safe.text) { requests += safe.text; success(safe.text) }
+        }
+        assertEquals(listOf(safe.text), requests)
+        assertFalse(queue.unsafeLegacyInput(old, safe.text, true))
+        val previous = EarlyChunks(tmp.root, "previous")
+        previous.request(0, text) { success(text) }
+        assertTrue(previous.unsafeLegacyInput(old, safe.text, false))
+        assertFalse(previous.unsafeLegacyInput(old, text, true))
+    }
+
     @Test fun pressureResumesButSeriousAuditStopsNewCalls() = runBlocking {
         val raw=tmp.newFile().apply {writeText(pages.joinToString(""))}
         val queue=EarlyChunks(tmp.root,"model")

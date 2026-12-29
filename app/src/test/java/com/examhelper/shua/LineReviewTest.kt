@@ -74,7 +74,11 @@ class LineReviewTest {
         assertFalse(match("1. 不少于 3.5 克"))
         assertFalse(match(block.text, Box(10,160,510,200)))
         assertFalse(match(block.text, Box(550,100,1050,140)))
-        assertFalse(PageRules.corroborated(block.copy(restored=true),listOf(block)))
+        val repaired = block.copy(restored = true)
+        assertFalse(PageRules.corroborated(repaired, listOf(block)))
+        assertFalse(PageRules.corroborated(repaired, listOf(repaired)))
+        assertTrue(PageRules.corroborated(repaired, listOf(OcrBlock(block.text, row))))
+        assertFalse(PageRules.corroborated(repaired, listOf(OcrBlock("1. 不少于 35 毫克", row))))
         assertTrue(PageRules.corroborated(block,listOf(
             OcrBlock("3.5 毫克", Box(260,100,510,140)), OcrBlock("1．不少于",Box(10,100,250,140)))))
     }

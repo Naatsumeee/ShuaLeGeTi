@@ -25,6 +25,8 @@ object PageRules {
         val original = normalize(block.text)
         if (original.length < 4) return false
         val sameRow = lines.filter { line ->
+            // A repaired line may be verified, but never by itself or another disputed read.
+            if (line === block || line.disputed || line.restored) return@filter false
             val box = line.box ?: return@filter false
             kotlin.math.abs(box.centerY - rect.centerY) <= minOf(rect.height, box.height) / 2 &&
                 box.centerX in rect.left..rect.right && box.height in rect.height / 2..rect.height * 2
@@ -47,7 +49,8 @@ object PageRules {
             blocks.filter { it.box == null }.map { listOf(it) }
         val disputed = rows.count { row -> row.any { it.disputed || it.critical } }
         val strong = rows.count { row -> row.any(::unresolved) }
-        val keys = rows.count { row -> row.any { it.critical } }
+        val keys = rows.count { row -> row.any { it.critical && !it.restored } }
+        val restoredKeys = rows.count { row -> row.any { it.critical && it.restored } }
         // Grouping several clean option boxes must not lower the original evidence threshold.
         val widespread = strong >= 3 && strong * 5 >= rows.size &&
             blocks.count(::unresolved) * 5 >= blocks.size
@@ -55,6 +58,7 @@ object PageRules {
             widespread -> "!多行识别不一致，$strong/${rows.size} 行仍有分歧，请对照原图"
             keys > 0 -> "$KEY_WARNING，$keys 行需重点核对"
             strong > 0 -> "有 $disputed 行疑似漏字或误识别，请核对"
+            restoredKeys > 0 -> "已修正的 $restoredKeys 行关键内容仍可对照原图"
             blocks.all { !it.disputed || it.restored } -> ""
             disputed > 0 -> "有 $disputed 行复读可信度较低，已保留原文"
             else -> ""
@@ -301,6 +305,7 @@ class PageAudit {
                         "local=${localEnd-retryEnd}ms verify=${verifyEnd-localEnd}ms total=${android.os.SystemClock.elapsedRealtime()-start}ms")
                 android.util.Log.i("OcrRisk", "page=$n tier=$tier limited=$limited blocks=${selected.blocks.size} " +
                     "disputed=${selected.blocks.count { it.disputed }} critical=${selected.blocks.count { it.critical }} " +
+                    "keysUnrestored="+selected.blocks.count { it.critical && !it.restored }+" " +
                     "restored=$restored verified=$verified severe=${PageRules.pauseDispatch(note)} review=${PageRules.requiresReview(note)}")
             }
             save(n,note+"|"+detail+" · "+String.format(java.util.Locale.ROOT,"%.2f 秒",seconds))

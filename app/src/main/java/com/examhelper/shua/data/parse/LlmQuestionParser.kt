@@ -98,7 +98,7 @@ class LlmQuestionParser(
         rawText: String,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): List<ParsedQuestion> {
-        val chunks = ChunkPlanner.plan(rawText, CHUNK_SIZE)
+        val chunks = ChunkPlanner.plan(AnswerGrid.forBinding(rawText), CHUNK_SIZE)
         val all = mutableListOf<ParsedQuestion>()
         chunks.forEachIndexed { i, chunk ->
             val fixed = parseChunk(provider, chunk.text)

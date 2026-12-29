@@ -98,7 +98,7 @@ object AnswerBinder {
         // 没有答案的章（答案随题标注）整章跳过，AI 本身就能给出答案。
         val chapterNames = items.mapNotNull { it.chapter }.distinct()
         val rowsByChapter = LinkedHashMap<String?, MutableList<Pair<Int, String>>>()
-        for ((key, span) in splitByChapters(rawText, chapterNames)) {
+        for ((key, span) in splitByChapters(AnswerGrid.forBinding(rawText), chapterNames)) {
             val rows = mutableListOf<Pair<Int, String>>()
             rows += AnswerSheet.parseAllRegions(span)
             rows += parseInlineTable(span)

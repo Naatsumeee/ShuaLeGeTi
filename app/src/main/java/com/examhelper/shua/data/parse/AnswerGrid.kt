@@ -53,7 +53,8 @@ internal object AnswerGrid {
                 var end = j
                 while (end < lines.size && loose(end)) end++
                 // Bare alternating pairs can also be a shifted column with the first ID missing.
-                if (i-start >= 4) unsafe.addAll(start until i)
+                val detached = i - start >= 4
+                if (detached) unsafe.addAll(start..i)
                 if (end-j >= 2) unsafe.addAll(i until end)
                 val startRow = j
                 while (j < lines.size) {
@@ -67,7 +68,10 @@ internal object AnswerGrid {
                     val pairs = mutableListOf<Pair<Int,String>>()
                     normalize(raw, pairs)
                     val dataRows = (startRow until j).count { lines[it].isNotBlank() && !page.matches(lines[it].trim()) }
-                    if ((dataRows >= 2 || cells(lines[startRow]).size != header.size) && pairs.size != dataRows * (header.size/2)) unsafe.addAll(i until j)
+                    // A contiguous-looking suffix (2 D, 3 A, ...) after detached cells
+                    // can be a shifted column. Never salvage it as a standalone table.
+                    if (detached || (dataRows >= 2 || cells(lines[startRow]).size != header.size) &&
+                        pairs.size != dataRows * (header.size/2)) unsafe.addAll(i until j)
                 }
             } else if (j < lines.size && cells(lines[j]).firstOrNull() == "答案") {
                 val raw = lines[i] + "\n" + lines[j]
@@ -81,9 +85,33 @@ internal object AnswerGrid {
         return unsafe
     }
 
+    // Hold the suffix until OCR is complete: a later row can invalidate a whole grid.
+    fun hasHeader(text: String) = "题号" in text && text.lineSequence().any {
+        it.trimStart().startsWith("题号") && cells(it).firstOrNull() == "题号"
+    }
+
     fun damaged(text: String) = "题号" in text && "答案" in text && damagedRows(text.lines()).isNotEmpty()
 
-    // Retain the raw OCR and page markers for review; exclude damaged cells only from binding.
+    // Project the rejected row numbers onto the ORIGINAL cuts, including overlapping chunks.
+    // Changing the cuts could invalidate unrelated, already billed receipts.
+    fun safeChunks(text: String, chunks: List<ChunkPlanner.Chunk>): List<ChunkPlanner.Chunk> {
+        if ("题号" !in text || "答案" !in text) return chunks
+        val unsafe = damagedRows(text.lines())
+        if (unsafe.isEmpty()) return chunks
+        return chunks.map { chunk ->
+            val context = if (chunk.section != null && chunk.text.startsWith("[章节上下文] " + chunk.section + "\n")) 1 else 0
+            val body = chunk.text.lines().mapIndexed { i, line ->
+                if (i >= context && chunk.startLine + i - context in unsafe && !page.matches(line.trim())) "" else line
+            }.joinToString("\n")
+            when {
+                body == chunk.text -> chunk
+                body.lineSequence().drop(context).all { it.isBlank() || page.matches(it.trim()) } -> chunk.copy(text = "")
+                else -> chunk.copy(text = body)
+            }
+        }
+    }
+
+    // Keep page markers and the original OCR file available for review.
     fun forBinding(text: String): String {
         if ("题号" !in text || "答案" !in text) return text
         val lines = text.lines()

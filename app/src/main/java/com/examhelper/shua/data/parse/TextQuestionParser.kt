@@ -33,7 +33,7 @@ object TextQuestionParser {
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): List<ParsedQuestion> {
         if (text.length <= OFFLINE_CHUNK_SIZE) return parse(text)
-        val chunks = ChunkPlanner.plan(text, OFFLINE_CHUNK_SIZE, overlapLines = 18)
+        val chunks = ChunkPlanner.plan(AnswerGrid.forBinding(text), OFFLINE_CHUNK_SIZE, overlapLines = 18)
         if (chunks.size <= 1) return parse(text)
 
         val merged = mutableListOf<ParsedQuestion>()
@@ -230,7 +230,7 @@ object TextQuestionParser {
         // 答案清单。这些行长得像题目（有题号），若直接进主循环会被当成题目，
         // 结果整本 684 题、答案 0 条。所以先按章切段，把每段的答案区剥离出来，
         // 只解析题目区，最后再按章回填答案。
-        val chapterSegments = splitIntoChapterSegments(text)
+        val chapterSegments = splitIntoChapterSegments(AnswerGrid.forBinding(text))
 
         // 逐段判定「题目区」与「答案区」。
         //

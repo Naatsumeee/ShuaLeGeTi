@@ -10,6 +10,35 @@ import org.junit.Test
 class ComplexScanTest {
     private fun b(text: String, x: Int, y: Int, w: Int = 70) = OcrBlock(text, Box(x, y, x + w, y + 18))
 
+    @Test fun damagedSuffixCannotReachAiOrSupplyMissingAnswers() {
+        val broken = "A\nB\nC\nD\n15\n16\nD\nA\n题号 答案\n2 D\n3 A\n4 B\n5 C\n6 D\n7 A\n8 B"
+        val body = "[[PG:1]]\n1. 首题\nA. 甲\nB. 乙\n答案：A\n2. 次题\nA. 甲\nB. 乙\n参考答案\n"
+        val raw = body + broken
+        assertTrue(AnswerSheet.parseAllRegions(raw).isEmpty())
+        val items = (1..8).map { AnswerBinder.Item(null, "$it. 题目", setOf("A","B","C","D"), it) }
+        assertTrue(AnswerBinder.bind(raw, items).isEmpty())
+        assertEquals("A", TextQuestionParser.parse(raw).first().answer)
+        for (size in listOf(32, 10000)) {
+            val plan = ChunkPlanner.importPlan(raw, size, true)
+            val safe = AnswerGrid.safeChunks(raw, plan)
+            assertEquals(plan.map { it.index to it.startLine }, safe.map { it.index to it.startLine })
+            assertFalse(safe.any { "2 D" in it.text || "8 B" in it.text })
+            assertTrue(safe.any { "答案：A" in it.text })
+        }
+        val tableOnly = "[[PG:3]]\n" + broken
+        assertTrue(AnswerGrid.safeChunks(tableOnly, ChunkPlanner.importPlan(tableOnly, 1000, true)).single().text.isEmpty())
+        val next = raw + "\n[[PG:2]]\n第二章\n参考答案\n题号 答案\n1 A\n2 B"
+        assertEquals(listOf(1 to "A", 2 to "B"), AnswerSheet.parseAllRegions(next))
+        assertTrue("[[PG:2]]" in AnswerGrid.forBinding(next))
+    }
+
+    @Test fun measuredTemperatureNeedsAnExplicitCue() {
+        assertEquals("体温记录为36.8℃，较前升高0.5C", FormulaGuard.normalize("体温记录为36.8C，较前升高0.5C"))
+        assertEquals("体温37℃", FormulaGuard.normalize("体温37C"))
+        for (s in listOf("37C", "38C", "维生素C", "体温37Ca", "体温37C+2", "体温37C型", "答案：37C"))
+            assertEquals(s, FormulaGuard.normalize(s))
+    }
+
     @Test fun detachedCellsAroundHeaderNeverShiftAnswers() {
         val broken = "9\n10\n11\n12\n答案：A\nA\nB\nC\nD\n15\n16\nB\nC\n题号 答案\nA\n2\nB\n3\nc\n4\nD\n5\nA"
         assertTrue(PageRules.pauseDispatch(PageRules.structure(broken)))
