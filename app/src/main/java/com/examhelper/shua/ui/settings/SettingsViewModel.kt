@@ -63,7 +63,7 @@ class SettingsViewModel(
         val customParsePrompt: String = "",
         val customAnswerPrompt: String = "",
         val reasoningEffort: com.examhelper.shua.data.llm.ReasoningEffort = com.examhelper.shua.data.llm.ReasoningEffort.LOW,
-        val showKnowledgeTab: Boolean = false
+        val showKnowledgeTab: Boolean = true
     )
 
     private val _ui = MutableStateFlow(UiState())

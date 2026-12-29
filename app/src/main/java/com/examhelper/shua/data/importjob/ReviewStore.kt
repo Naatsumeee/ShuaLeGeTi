@@ -71,6 +71,7 @@ class ReviewStore(val ctx:Context,val id:String) {
         return true
     }
     val mode get() = if(options.exists()) options.readText().toInt() % 10 else 0
+    val reviewRequested get() = options.exists() && PageRules.reviewRequested(options.readText().toInt())
     val overlapAi get() = options.exists() && options.readText().toInt() in 20..21
     fun note(n:Int) = File(dir,"p$n")
     fun pages() = PageRules.split(raw.readText())
@@ -87,7 +88,7 @@ class ReviewStore(val ctx:Context,val id:String) {
             "$n:$reason|"+record.substringAfter('|',"PDF 文字层")
         }
         report.writeText(lines.joinToString("\n"))
-        return lines.any { PageRules.requiresReview(it.substringAfter(':')) } || options.readText().toInt() in 10..12
+        return reviewRequested
     }
     fun plan(text:String) = ChunkPlanner.importPlan(text, LlmQuestionParser.CHUNK_SIZE, compact, grouped)
     fun keys(text:String) = plan(text).map {

@@ -5,6 +5,9 @@ import com.examhelper.shua.data.diagnostics.*
 import java.util.concurrent.ConcurrentHashMap
 
 object PageRules {
+    // Tens digit: 0 automatic, 1 inspect before parsing, 2 overlap with AI.
+    fun reviewRequested(optionCode: Int) = optionCode in 10..12
+
     // Keep the on-disk prefix readable by earlier versions. Details after | are diagnostic only.
     private const val KEY_WARNING = "!请核对数字、符号或否定词"
     private fun flags(note: String) = note.substringBefore('|').splitToSequence(" · ").filter { it.startsWith('!') }

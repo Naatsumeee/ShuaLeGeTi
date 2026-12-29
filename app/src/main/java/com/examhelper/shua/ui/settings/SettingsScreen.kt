@@ -201,7 +201,7 @@ fun SettingsScreen(
                             Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
                                 HapticSliderRow(
                                     title = "震动强度",
-                                    hint = if (fixedHardware) "硬件预设模式下仅分 轻弹(1-2) / 标准(3-4) / 强击(5)" else "",
+                                    hint = if (fixedHardware) "轻弹 1–2 · 标准 3–4 · 强击 5" else "",
                                     value = ui.hapticStrength,
                                     onChange = vm::setHapticStrength
                                 )
@@ -212,13 +212,6 @@ fun SettingsScreen(
                                         hint = "",
                                         value = ui.hapticDuration,
                                         onChange = vm::setHapticDuration
-                                    )
-                                } else {
-                                    Spacer(Modifier.height(4.dp))
-                                    Text(
-                                        "当前设备已启用马达硬件清脆预设（主动刹车），强度与时长由系统底层预设接管，故细节差异较小",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -244,7 +237,7 @@ fun SettingsScreen(
                         DividerLine()
                         SettingSwitchRow(
                             title = "连对奖励反馈",
-                            subtitle = "连对 3/5 题展示边沿轻彩花、进度火苗与「手感火热」提示",
+                            subtitle = "连对时显示彩花与火苗",
                             checked = ui.streakRewardEnabled,
                             onCheckedChange = vm::setStreakRewardEnabled
                         )
@@ -291,7 +284,7 @@ fun SettingsScreen(
                                     }
                                 }
                                 Text(
-                                    "$themeLabel · $modeLabel · 预设、字体、背景与 JSON 自定义",
+                                    "$themeLabel · $modeLabel",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -365,8 +358,8 @@ fun SettingsScreen(
                         }
                         DividerLine()
                         SettingSwitchRow(
-                            title = "底部导航显示「知识库」Tab",
-                            subtitle = "开启后底部悬浮栏固定显示知识库入口；关闭时也可从题库页顶栏或题库详情进入",
+                            title = "底部导航显示知识库",
+                            subtitle = "关闭后移至首页顶栏",
                             checked = ui.showKnowledgeTab,
                             onCheckedChange = vm::setShowKnowledgeTab
                         )
@@ -381,7 +374,7 @@ fun SettingsScreen(
                     Column {
                         SettingActionRow(
                             title = "导出学习数据",
-                            subtitle = "导出为 .shua 备份文件",
+                            subtitle = "保存为 .shua",
                             actionLabel = "导出",
                             icon = Icons.Filled.Save,
                             onClick = { exportLauncher.launch(vm.suggestedFileName()) }
@@ -389,7 +382,7 @@ fun SettingsScreen(
                         DividerLine()
                         SettingActionRow(
                             title = "导入学习数据",
-                            subtitle = "从 .shua 备份文件一键恢复",
+                            subtitle = "从 .shua 恢复",
                             actionLabel = "导入",
                             icon = Icons.Filled.FileOpen,
                             onClick = { importLauncher.launch(arrayOf("*/*")) }
@@ -397,7 +390,6 @@ fun SettingsScreen(
                         DividerLine()
                         SettingActionRow(
                             title = "清空收藏夹",
-                            subtitle = "仅清空收藏标记",
                             actionLabel = "清空",
                             icon = Icons.Filled.Delete,
                             danger = true,
@@ -406,7 +398,6 @@ fun SettingsScreen(
                         DividerLine()
                         SettingActionRow(
                             title = "重置刷题进度",
-                            subtitle = "清零当前刷题进度",
                             actionLabel = "重置",
                             icon = Icons.Filled.Refresh,
                             danger = true,
@@ -581,7 +572,7 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             w == null -> Text(
-                                "选择窗口后点「统计」查看消费记录",
+                                "选择时段后点「统计」",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -633,7 +624,7 @@ fun SettingsScreen(
                     Column {
                         SettingSwitchRow(
                             title = "三省六部模式",
-                            subtitle = "生成答案时多模型交叉验证，标注一致率与分歧",
+                            subtitle = "多模型交叉验证答案",
                             checked = ui.sanShengLiuBu,
                             enabled = providers.count { it.enabled } >= 2,
                             onCheckedChange = vm::setSanShengLiuBu
@@ -659,13 +650,13 @@ fun SettingsScreen(
                         OcrOption(
                             selected = ui.ocrEngine == OcrEngine.ML_KIT,
                             title = "ML Kit（轻量）",
-                            desc = "离线免费，速度快，印刷体效果好",
+                            desc = "适合清晰印刷体",
                             onClick = { vm.setOcrEngine(OcrEngine.ML_KIT) }
                         )
                         OcrOption(
                             selected = ui.ocrEngine == OcrEngine.RAPID_OCR,
-                            title = "RapidOCR 高精度（已内置）",
-                            desc = "PP-OCRv5 离线模型，扫描件/双栏识别更准",
+                            title = "RapidOCR",
+                            desc = "适合扫描件和双栏试卷",
                             onClick = { vm.setOcrEngine(OcrEngine.RAPID_OCR) }
                         )
                         if (ui.ocrEngine == OcrEngine.RAPID_OCR) {
@@ -680,7 +671,7 @@ fun SettingsScreen(
                                         fontWeight = FontWeight.Medium
                                     )
                                     Text(
-                                        "智能模式按设备能力选档，温度或内存压力过高时限速。ML Kit 固定单路",
+                                        "智能模式根据温度和内存调整并发",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -705,7 +696,7 @@ fun SettingsScreen(
                             }
                             if (ui.rapidOcrInterrupted) {
                                 Text(
-                                    "上次 RapidOCR 多路任务未正常结束（可能发生闪退），建议切回 1 路。",
+                                    "上次多路识别中断，建议切回 1 路。",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = extra.sage
                                 )
@@ -785,7 +776,7 @@ fun SettingsScreen(
                 PaperCard(Modifier.fillMaxWidth()) {
                     SettingActionRow(
                         title = "自定义系统提示词",
-                        subtitle = "覆盖内置的题库解析与答题生成系统提示词（留空恢复默认）",
+                        subtitle = "留空使用默认提示词",
                         actionLabel = if (showPrompts) "收起" else "展开",
                         icon = Icons.Filled.Add,
                         onClick = { showPrompts = !showPrompts }
@@ -1377,7 +1368,7 @@ private fun SettingSwitchRow(
 @Composable
 private fun SettingActionRow(
     title: String,
-    subtitle: String,
+    subtitle: String = "",
     actionLabel: String,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     danger: Boolean = false,
@@ -1410,12 +1401,11 @@ private fun SettingActionRow(
                 fontWeight = FontWeight.Medium,
                 color = if (danger) extra.sage else MaterialTheme.colorScheme.onSurface
             )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                subtitle,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            if (subtitle.isNotEmpty()) {
+                Spacer(Modifier.height(2.dp))
+                Text(subtitle, style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
         Spacer(Modifier.width(8.dp))
         Text(
@@ -1547,7 +1537,7 @@ private fun AboutCard(
             )
             AboutLine(
                 "更新日志",
-                "查看历次版本改动（共 ${RELEASE_NOTES.size} 个版本）",
+                "共 ${RELEASE_NOTES.size} 个版本",
                 onClick = { showChangelog = true }
             )
             AboutLine(

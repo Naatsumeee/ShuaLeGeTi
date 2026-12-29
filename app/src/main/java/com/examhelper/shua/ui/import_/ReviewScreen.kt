@@ -34,35 +34,40 @@ import androidx.compose.ui.text.style.TextDecoration
 import kotlinx.coroutines.sync.withLock
 
 @Composable fun AdvancedOptions(pdf:Boolean,s:ImportViewModel.UiState,vm:ImportViewModel) {
-    var open by remember { mutableStateOf(false) }
-    Column {
-        TextButton({open=!open}) { Text(if(open)"收起高级选项" else "高级选项 ▾") }
-        if(open) {
-            if(pdf) listOf("智能判断","强制 OCR（跳过缓存）","仅提取文字层（可能遗漏扫描页）").forEachIndexed { i,label ->
-                Row(Modifier.fillMaxWidth().clickable { vm.options(i,s.checkFirst) },verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                    RadioButton(s.pdfMode==i,{vm.options(i,s.checkFirst)})
-                    Text(label)
+    var open by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        TextButton({ open = !open }) { Text(if (open) "收起高级选项" else "高级选项 ▾") }
+        if (!open) return@Column
+        if (s.ocrEngine != "mlkit") TierPicker(s.ocrTier, vm::setOcrTier, true)
+        if (pdf) {
+            Text("PDF 识别方式", style = MaterialTheme.typography.titleSmall)
+            listOf("智能判断", "强制 OCR（跳过缓存）", "仅提取文字层（可能遗漏扫描页）").forEachIndexed { i, label ->
+                Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).clickable { vm.options(i, s.checkFirst) },
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    RadioButton(s.pdfMode == i, null, Modifier.padding(end = 10.dp))
+                    Text(label, style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            Text("解析时机",style=MaterialTheme.typography.titleSmall)
-            val selected = when { s.checkFirst -> 1; s.overlapAi -> 2; else -> 0 }
-            val multi = pdf || s.pendingImageBatchDir != null
-            val modes = if (multi && s.pdfMode != 2) listOf(0,2,1) else listOf(0,1)
-            modes.forEach { mode ->
-                val label = when(mode) {
-                    2 -> "边识别边解析（推荐）"
-                    1 -> "识别完成后先检查"
-                    else -> "识别完成后解析"
-                }
-                Row(Modifier.fillMaxWidth().clickable { vm.options(s.pdfMode,mode==1,mode==2) },
-                    verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
-                    RadioButton((if (selected in modes) selected else 0)==mode,null)
-                    Text(label,Modifier.padding(12.dp))
-                }
-            }
-            Text(if (selected==2 && multi) "仅 AI 解析生效。已稳定的分段会提前发送，取消或复核前可能已计费。"
-                else "严重异常会暂停该文件。关键内容仍有分歧时，识别结束后请重点核对。", style=MaterialTheme.typography.bodySmall)
         }
+        ReviewOption("是否复核OCR结果", "解析前先检查原文，仅本次生效", s.checkFirst) {
+            vm.options(s.pdfMode, it)
+        }
+        if ((pdf || s.pendingImageBatchDir != null) && s.pdfMode != 2 && !s.checkFirst) {
+            ReviewOption("边识别边解析", "仅 AI 解析生效，提前发送的分段可能计费", s.overlapAi) {
+                vm.options(s.pdfMode, false, it)
+            }
+        }
+    }
+}
+
+@Composable private fun ReviewOption(title: String, hint: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().clickable { change(!checked) }.padding(vertical = 8.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 10.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            Text(hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked, change)
     }
 }
 
@@ -72,30 +77,43 @@ import kotlinx.coroutines.sync.withLock
     if(open) Text(info,style=MaterialTheme.typography.bodySmall)
 }
 
-@Composable fun ReviewCard(job:ImportJob,vm:ImportViewModel) {
-    val ctx=LocalContext.current
-    val store=remember(job.id){ReviewStore(ctx,job.id)}
-    val notes by produceState<Map<Int,String>>(emptyMap(),job.updatedAt){
-        value=withContext(Dispatchers.IO){runCatching { store.notes() }.getOrDefault(emptyMap())}
+@Composable
+fun PendingReview(job: ImportJob, vm: ImportViewModel, close: () -> Unit, discard: () -> Unit) {
+    val context = LocalContext.current
+    val store = remember(job.id) { ReviewStore(context, job.id) }
+    val notes by produceState<Map<Int, String>?>(null, job.id) {
+        value = withContext(Dispatchers.IO) { runCatching { store.notes() }.getOrDefault(emptyMap()) }
     }
-    if(notes.isEmpty()) {
-        if(job.stage=="REVIEW") Text("复核文件已失效，请重新导入")
+    val report = notes
+    if (report.isNullOrEmpty()) {
+        Column(Modifier.fillMaxSize().safeDrawingPadding().padding(16.dp)) {
+            TextButton(close) { Text("返回") }
+            if (report == null) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else {
+                Text("复核文件已失效，请重新导入")
+                OutlinedButton(discard) { Text("舍弃") }
+            }
+        }
         return
     }
-    var show by remember { mutableStateOf(false) }
-    val issues=notes.filterValues { !it.startsWith('|') && !it.startsWith('+') && !it.startsWith("已校对") }
-    Card(onClick={show=true},modifier=Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(12.dp)) {
-            Text(job.sourceName, maxLines=1)
-            Text("识别 "+notes.size+" 页 · 优化 "+notes.values.count { '+' in it.substringBefore('|') }+" 页 · 待检查 "+issues.size+" 页")
-            val times=remember(notes) { notes.values.mapNotNull { Regex("""(\d+\.\d+) 秒""").find(it)?.groupValues?.get(1)?.toDoubleOrNull() } }
-            if (times.isNotEmpty()) Text("OCR 计时 "+times.size+" 页 · 单页平均 %.2f 秒 · 最慢 %.2f 秒".format(times.average(),times.max()),style=MaterialTheme.typography.bodySmall)
-            issues.entries.take(3).forEach { (n,t)-> Text("第 $n 页 · "+t.substringBefore('|').replace("+","").trimStart('!'),style=MaterialTheme.typography.bodySmall) }
-            Text(if(job.stage=="REVIEW")"检查原文并继续解析 ›" else "查看质量报告与校对 ›",color=MaterialTheme.colorScheme.primary)
+    ReviewBody(job, store, report, close, { vm.restart(job) }, discard)
+}
+
+// After parsing, offer corrections only for files whose owner opted into inspection.
+@Composable fun ReviewCard(job: ImportJob, vm: ImportViewModel) {
+    if (job.stage != "DONE") return
+    val ctx = LocalContext.current
+    val store = remember(job.id) { ReviewStore(ctx, job.id) }
+    val notes by produceState<Map<Int, String>>(emptyMap(), job.updatedAt) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { if (store.reviewRequested) store.notes() else emptyMap() }.getOrDefault(emptyMap())
         }
     }
-    if(show) Dialog({},DialogProperties(usePlatformDefaultWidth=false,dismissOnClickOutside=false,dismissOnBackPress=false)) {
-        ReviewBody(job,store,notes,{show=false},{show=false;vm.restart(job)})
+    if (notes.isEmpty()) return
+    var show by remember { mutableStateOf(false) }
+    TextButton({ show = true }) { Text("校对原文 · " + job.sourceName, maxLines = 1) }
+    if (show) Dialog({}, DialogProperties(usePlatformDefaultWidth=false, dismissOnClickOutside=false, dismissOnBackPress=false)) {
+        ReviewBody(job, store, notes, { show=false }, { show=false; vm.restart(job) })
     }
 }
 
@@ -126,7 +144,8 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
     return requireNotNull(ctx.contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it,null,opt) })
 }
 
-@Composable private fun ReviewBody(job:ImportJob,store:ReviewStore,notes:Map<Int,String>,close:()->Unit,continueJob:()->Unit) {
+@Composable private fun ReviewBody(job:ImportJob,store:ReviewStore,notes:Map<Int,String>,close:()->Unit,continueJob:()->Unit, discard: (() -> Unit)? = null) {
+    var parseMode by remember { mutableStateOf<String?>(null) }
     val scope=rememberCoroutineScope()
     var pages by remember { mutableStateOf<Map<Int,String>>(emptyMap()) }
     val edits=remember { mutableStateMapOf<Int,String>() }
@@ -160,6 +179,8 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
     }
     fun leave()=work { persist(snapshot()); close() }
     LaunchedEffect(Unit) { work {
+        parseMode = withContext(Dispatchers.IO) { ImportPipelineWorker.loadMeta(store.ctx, job.id)?.parseMode }
+        if (parseMode == null) error = "任务配置已失效，请重新导入"
         val (data,key,draft)=withContext(Dispatchers.IO) {
             val raw=store.raw.readText()
             val hash=OcrCache.fingerprint(raw.toByteArray())
@@ -283,15 +304,28 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
             }
         }
     }
-    androidx.activity.compose.BackHandler(!busy) { if(n!=null)n=null else leave() }
+    androidx.activity.compose.BackHandler {
+        if (!busy) { if (n != null) n = null else leave() }
+    }
     Surface(Modifier.fillMaxSize()) {
         Column(Modifier.safeDrawingPadding().imePadding().padding(14.dp)) {
             Row(verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                 TextButton({if(n==null)leave() else n=null},enabled=!busy){Text(if(n==null)"关闭" else "返回")}
                 Text(n?.let { "第 $it 页" } ?: "识别质量报告",Modifier.weight(1f))
-                if(job.stage=="REVIEW" || edits.isNotEmpty()) Button({confirm()},enabled=!busy && pages.isNotEmpty() && candidates.isEmpty()){
-                    Text(if(job.stage=="REVIEW")"继续解析" else "重新解析")
+            }
+            if (discard != null && n == null) {
+                Text(job.sourceName, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                val summary = remember(notes) {
+                    val pattern = Regex("""(\d+\.\d+) 秒""")
+                    val times = notes.values.mapNotNull { pattern.find(it)?.groupValues?.get(1)?.toDoubleOrNull() }
+                    buildString {
+                        append("共 ${notes.size} 页 · 已优化 ${notes.values.count { '+' in it.substringBefore('|') }} 页")
+                        append(" · 严重异常 ${notes.values.count(PageRules::pauseDispatch)} 页")
+                        if (times.isNotEmpty()) append(" · 平均 %.2f 秒/页 · 最慢 %.2f 秒".format(times.average(), times.max()))
+                    }
                 }
+                Text(summary, Modifier.horizontalScroll(rememberScrollState()),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             if(busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             if(error.isNotBlank()) Text(error,color=MaterialTheme.colorScheme.error,maxLines=3)
@@ -429,6 +463,22 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                     TextButton({n=page-1},enabled=!busy && page-1 in notes){Text("上一页")}
                     Button({method=true},enabled=!busy){Text("重新识别")}
                     TextButton({n=page+1},enabled=!busy && page+1 in notes){Text("下一页")}
+                }
+            }
+            if (discard != null || edits.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (discard != null) OutlinedButton(discard, Modifier.weight(1f).heightIn(min = 48.dp), enabled = !busy) {
+                        Text("舍弃")
+                    }
+                    Button({ confirm() }, Modifier.weight(1.8f).heightIn(min = 48.dp),
+                        enabled = !busy && pages.isNotEmpty() && candidates.isEmpty() && parseMode != null) {
+                        Text(when {
+                            discard == null -> "重新解析"
+                            parseMode == null -> "继续解析"
+                            parseMode == "ai" -> "继续AI解析"
+                            else -> "继续离线解析"
+                        })
+                    }
                 }
             }
         }

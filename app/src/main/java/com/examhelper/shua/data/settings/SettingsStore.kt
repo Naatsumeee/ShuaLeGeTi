@@ -69,7 +69,7 @@ data class AppSettings(
     val reasoningEffort: ReasoningEffort = ReasoningEffort.LOW,
     val onboarded: Boolean = false,
     /** 是否在底部悬浮导航栏固定显示「知识库」Tab（默认关闭） */
-    val showKnowledgeTab: Boolean = false,
+    val showKnowledgeTab: Boolean = true,
     /** 神经图谱外观与物理力度参数 */
     val graphSettings: GraphSettings = GraphSettings(),
     /** 番茄钟默认专注分钟数 */
@@ -167,7 +167,7 @@ class SettingsStore(private val context: Context) {
             customAnswerPrompt = p[Keys.CUSTOM_ANSWER_PROMPT] ?: "",
             reasoningEffort = ReasoningEffort.fromName(p[Keys.REASONING_EFFORT]),
             onboarded = p[Keys.ONBOARDED] ?: false,
-            showKnowledgeTab = p[Keys.SHOW_KNOWLEDGE_TAB] ?: false,
+            showKnowledgeTab = p[Keys.SHOW_KNOWLEDGE_TAB] ?: true,
             graphSettings = p[Keys.GRAPH_SETTINGS]?.let { raw ->
                 runCatching { JsonCodec.json.decodeFromString<GraphSettings>(raw).clamped() }.getOrNull()
             } ?: GraphSettings(),

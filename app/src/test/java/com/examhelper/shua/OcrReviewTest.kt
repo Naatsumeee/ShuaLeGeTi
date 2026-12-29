@@ -88,7 +88,8 @@ class OcrReviewTest {
         store.note(1).writeText("建议检查|12ms")
         assertFalse(store.assess("测试"))
         store.note(1).writeText("!严重|20ms")
-        assertTrue(store.assess("测试"))
+        assertFalse(store.assess("测试"))
+        assertTrue(PageRules.pauseDispatch(store.notes().getValue(1)))
         store.options.writeText("10")
         assertTrue(store.assess("正常"))
     }

@@ -140,8 +140,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     )
 
     private val strategy = application.getSharedPreferences("import_strategy", android.content.Context.MODE_PRIVATE)
-    private fun freshState() = UiState(checkFirst = strategy.getInt("mode",0)==1,
-        overlapAi = strategy.getInt("mode",0)==2)
+    // Only overlap is a lasting preference. Manual review belongs to one import.
+    private fun freshState() = UiState(overlapAi = strategy.getInt("mode", 0) == 2)
     private val _state = MutableStateFlow(freshState())
     val state: StateFlow<UiState> = _state
 
@@ -185,8 +185,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
 
     /** 恢复某个已有任务（从题库 banner 点入） */
     fun options(mode:Int, check:Boolean, overlap:Boolean = _state.value.overlapAi) {
-        if (mode != 2) strategy.edit().putInt("mode", when { check -> 1; overlap -> 2; else -> 0 }).apply()
-        _state.value = _state.value.copy(pdfMode=mode,checkFirst=check,overlapAi=overlap && !check && mode!=2)
+        if (!check && mode != 2) strategy.edit().putInt("mode", if (overlap) 2 else 0).apply()
+        _state.value = _state.value.copy(pdfMode=mode,checkFirst=check,overlapAi=overlap)
     }
     private fun persist(uri:Uri):Boolean = runCatching {
         getApplication<Application>().contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -920,7 +920,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val batchDir = current.pendingImageBatchDir
         val pendingRaw = current.pendingRawText
         if (queue.isEmpty() && uri == null && batchDir == null && pendingRaw == null) return
-        if (queue.isEmpty() && (current.checkingOcrCache ||
+        if (queue.isEmpty() && current.pdfMode == 0 && (current.checkingOcrCache ||
                 (current.cachedOcrAt != null && !current.ocrChoiceResolved))
         ) return
         val s = _state.value
@@ -982,7 +982,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     if(item.displayName.contains(".pdf",true) || item.displayName.substringAfterLast('.').lowercase() in listOf("jpg","jpeg","webp","png"))
                         com.examhelper.shua.data.importjob.ReviewStore(getApplication(),jid).initializeOptions(s.pdfMode + when {
                             s.checkFirst -> 10
-                            s.overlapAi && effectiveParseMode == "ai" -> 20
+                            s.overlapAi && s.pdfMode != 2 && effectiveParseMode == "ai" -> 20
                             else -> 0
                         }, s.ocrTier)
                     ImportPipelineWorker.enqueue(
@@ -1062,7 +1062,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             if(batchDir!=null || uri!=null && (s.sourceName.contains(".pdf",true) || s.sourceName.substringAfterLast('.').lowercase() in listOf("jpg","jpeg","webp","png")))
                 com.examhelper.shua.data.importjob.ReviewStore(getApplication(),jobId).initializeOptions(s.pdfMode + when {
                     s.checkFirst -> 10
-                    s.overlapAi && effectiveParseMode == "ai" -> 20
+                    s.overlapAi && s.pdfMode != 2 && effectiveParseMode == "ai" -> 20
                     else -> 0
                 }, s.ocrTier)
             ImportPipelineWorker.enqueue(
@@ -1129,7 +1129,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val version = ++ocrCacheCheckVersion
         val cacheKey = _state.value.ocrTier.cacheKey(engine)
         viewModelScope.launch {
-            val fingerprint = withContext(Dispatchers.IO) { OcrCache.fingerprint(getApplication(), uri) }
+            val fingerprint = _state.value.ocrFingerprint ?: withContext(Dispatchers.IO) { OcrCache.fingerprint(getApplication(), uri) }
             val cachedAt = withContext(Dispatchers.IO) {
                 OcrCache.find(getApplication(), fingerprint, cacheKey)?.createdAt
             }

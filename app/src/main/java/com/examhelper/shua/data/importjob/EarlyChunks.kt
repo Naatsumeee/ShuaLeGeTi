@@ -56,7 +56,7 @@ internal class EarlyChunks(private val dir: File, private val profile: String, p
 
     fun status(limited: Boolean): String {
         val reason = when {
-            severe -> " · 等待页面复核"
+            severe -> " · 暂停提前解析，等待识别完成"
             limited -> " · 资源紧张，暂停派发"
             else -> paused?.let { " · $it" }.orEmpty()
         }
@@ -65,7 +65,7 @@ internal class EarlyChunks(private val dir: File, private val profile: String, p
 
     fun waitingStatus(): String = when {
         paused != null -> "OCR 已完成 · $paused"
-        severe -> "OCR 已完成 · 正在保存已发出的分段，稍后复核"
+        severe -> "OCR 已完成 · 正在保存已发出的分段"
         active.get() > 0 -> "OCR 已完成 · AI 正在处理 ${active.get()} 段"
         else -> "OCR 已完成 · 正在整理分段"
     }

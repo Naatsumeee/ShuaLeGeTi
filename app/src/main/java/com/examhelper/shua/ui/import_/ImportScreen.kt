@@ -242,7 +242,13 @@ fun ImportScreen(
         return
     }
 
-    Column(Modifier.fillMaxSize().safeTopPadding().safeBottomPadding(minBottom = 6.dp)) {
+    val pendingReview = state.batchJobs.firstOrNull { it.stage == "REVIEW" }
+        ?: state.job?.takeIf { it.stage == "REVIEW" }
+    if (state.stage == ImportViewModel.Stage.PREVIEW && pendingReview != null) {
+        androidx.compose.runtime.key(pendingReview.id) {
+            PendingReview(pendingReview, vm, onDone, { discardConfirm = true })
+        }
+    } else Column(Modifier.fillMaxSize().safeTopPadding().safeBottomPadding(minBottom = 6.dp)) {
         CompactTopBar(
             title = when (state.stage) {
                 ImportViewModel.Stage.IDLE -> when {
@@ -586,7 +592,7 @@ fun ImportScreen(
             }
 
             ImportViewModel.Stage.CHOOSING_PARSE -> Column(
-                Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 state.exportNotice?.let { notice ->
@@ -699,7 +705,6 @@ fun ImportScreen(
                                 EngineTab("ML Kit · 快", state.ocrEngine == "mlkit", Modifier.weight(1f)) { vm.setOcrEngine("mlkit") }
                                 EngineTab("RapidOCR", state.ocrEngine == "rapidocr", Modifier.weight(1f)) { vm.setOcrEngine("rapidocr") }
                             }
-                            if (state.ocrEngine != "mlkit") TierPicker(state.ocrTier, vm::setOcrTier, true)
                             if (state.ocrEngine != "mlkit" && state.rapidOcrConcurrency > 1) {
                                 Text(
                                     "实验性 ${state.rapidOcrConcurrency} 路并发",
@@ -707,38 +712,16 @@ fun ImportScreen(
                                     color = MaterialTheme.colorScheme.error
                                 )
                             }
-                                    when {
-                                        state.pdfMode!=0 -> Unit
-                                        state.checkingOcrCache -> Row(
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            CircularProgressIndicator(
-                                                Modifier.size(14.dp),
-                                                strokeWidth = 2.dp,
-                                                color = extra.terracotta
-                                            )
-                                            Spacer(Modifier.width(7.dp))
-                                            Text(
-                                                "正在检查该文件是否有可复用的 OCR 结果…",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.outline
-                                            )
-                                        }
-                                        state.reuseCachedOcr && state.cachedOcrAt != null -> {
-                                            val cachedAt = state.cachedOcrAt
-                                            Text(
-                                                "将跳过 OCR，复用 ${formatCacheTime(cachedAt!!)} 的" +
-                                                    " ${if (state.ocrEngine == "mlkit") "ML Kit" else "RapidOCR"} 结果。",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = extra.terracottaDeep
-                                            )
-                                        }
-                                    }
+                            val cachedAt = state.cachedOcrAt
+                            if (state.pdfMode == 0 && state.reuseCachedOcr && cachedAt != null) {
+                                Text("将复用 ${formatCacheTime(cachedAt)} 的 OCR 结果",
+                                    style = MaterialTheme.typography.labelSmall, color = extra.terracottaDeep)
+                            }
                         }
                     }
                 }
                 val pdf = state.sourceName.contains(".pdf",true) || state.pendingQueue.any { it.displayName.contains(".pdf",true) }
-                if(pdf || state.pendingImageBatchDir!=null || state.sourceName.substringAfterLast('.').lowercase() in listOf("jpg","jpeg","png","webp")) {
+                if (!plainTextSource) {
                     AdvancedOptions(pdf,state,vm)
                 }
                 if (state.pendingRawText == null) {
@@ -792,7 +775,7 @@ fun ImportScreen(
                     }
                 }
                 val cacheDecisionPending =
-                    state.checkingOcrCache || (state.cachedOcrAt != null && !state.ocrChoiceResolved)
+                    state.pdfMode == 0 && (state.checkingOcrCache || (state.cachedOcrAt != null && !state.ocrChoiceResolved))
                 PrimaryAction(
                     "AI 智能解析（推荐 · 后台运行）",
                     extra.terracotta,
@@ -1237,7 +1220,8 @@ fun ImportScreen(
             title = { Text("舍弃导入结果？", style = serifTitle(17.sp, FontWeight.Medium)) },
             text = {
                 Text(
-                    "已解析的 ${state.preview.size} 道题目与本次导入任务将被删除，不可恢复。",
+                    if (pendingReview != null) "将删除本次导入的全部 ${state.batchJobs.size.coerceAtLeast(1)} 个文件任务和校对草稿，不可恢复。"
+                    else "已解析的 ${state.preview.size} 道题目与本次导入任务将被删除，不可恢复。",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -1254,7 +1238,7 @@ fun ImportScreen(
     }
 
     val cachedAt = state.cachedOcrAt
-    if (cachedAt != null && !state.ocrChoiceResolved) {
+    if (state.pdfMode == 0 && cachedAt != null && !state.ocrChoiceResolved) {
         AlertDialog(
             onDismissRequest = {},
             title = { Text("发现已有 OCR 结果") },

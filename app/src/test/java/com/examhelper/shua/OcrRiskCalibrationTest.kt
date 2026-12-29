@@ -108,15 +108,25 @@ class OcrRiskCalibrationTest {
         assertTrue(LocalLineRepair.hasDisagreement(original, "1. 少于 3.5 mg", 3))
     }
 
-    @Test fun reviewStoreHonorsCriticalSevereAndExplicitInspection() {
+    @Test fun reviewStorePreservesRiskNotesButOnlyExplicitInspectionOpensReview() {
         store.options.writeText("0")
         store.note(1).writeText("普通提示 · !请核对数字、符号或否定词，1 行识别存疑|精准")
-        assertTrue(store.assess("测试文字"))
+        assertFalse(store.assess("测试文字"))
+        assertTrue(PageRules.requiresReview(store.notes().getValue(1)))
+        assertFalse(PageRules.pauseDispatch(store.notes().getValue(1)))
         store.note(1).writeText("普通提示 · !正文区域几乎未识别出文字|精准")
-        assertTrue(store.assess("测试文字"))
+        assertFalse(store.assess("测试文字"))
+        assertTrue(PageRules.requiresReview(store.notes().getValue(1)))
+        assertTrue(PageRules.pauseDispatch(store.notes().getValue(1)))
         store.note(1).writeText("建议检查 · 部分文字可信度低|精准")
         assertFalse(store.assess("测试文字"))
-        store.options.writeText("10")
-        assertTrue(store.assess("测试文字"))
+        for (code in 10..12) {
+            store.options.writeText(code.toString())
+            assertTrue(store.assess("测试文字"))
+        }
+        for (code in 20..21) {
+            store.options.writeText(code.toString())
+            assertFalse(store.assess("测试文字"))
+        }
     }
 }
