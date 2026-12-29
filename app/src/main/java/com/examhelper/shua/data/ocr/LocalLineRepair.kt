@@ -17,6 +17,15 @@ internal object LocalLineRepair {
         fun signature(s:String)=criticalToken.findAll(tokens(s)).map { it.value }.toList()
         return signature(a)!=signature(b) || FormulaGuard.sensitiveChange(a,b)
     }
+    // The existing variable repair needs two matching uses and a tight crop.
+    // It may resolve ×/x only. Never clear an independent numeric or negation conflict.
+    fun unresolvedKey(original: String, alternate: String, review: LineReview): Boolean {
+        if (!review.uncertain || !critical(original, alternate)) return false
+        if (!review.restored) return true
+        val x = original.replace(Regex("""×(?=\s*(?:[+\-]\s*\d+\s*=|的值))"""), "x")
+        return x == original || x != review.text || critical(x, alternate)
+    }
+
     private val criticalToken=Regex("""(?:参考)?答案[:：]?[A-H]{1,8}|[0-9]+(?:[.][0-9]+)?|[不无非未否错除禁勿忌±+−-]""")
 
     fun missingUnits(text:String, repeated:MutableSet<String> = mutableSetOf()):Map<String,String> {
@@ -74,9 +83,9 @@ internal object LocalLineRepair {
         fun folded(s: String) = buildString {
             for (c in s) if (!c.isWhitespace()) append(if (c in '！'..'～') c - 0xfee0 else c)
         }
-        val a = folded(original)
+        val a = folded(FormulaGuard.normalize(original))
         val b = folded(FormulaGuard.normalize(candidate))
-        return a != b && (rank >= 3 || b.length > a.length)
+        return a != b && (rank >= 3 || b.length >= a.length || critical(original, candidate))
     }
 
     // A failed read supplies no contrary text. Preserve any earlier, independent disagreement.
@@ -121,13 +130,14 @@ internal object LocalLineRepair {
                 val stretch=if (old.weakInterior && !old.irregular && rank<=2) 1.24f else 1f
                 val patch=render?.invoke(rect,stretch) ?: Bitmap.createBitmap(source,rect.left,rect.top,rect.width,rect.height)
                 val read=try { engine.readLine(patch) } finally { if (patch!==source) patch.recycle() }
-                if (read!=null && critical(old.text,FormulaGuard.normalize(read.text))) {
+                val confirmed=read?.let { confirm(old.text,it.text,it.charScores,units[old.text.trim()]) }
+                if (read!=null && (confirmed?.let { unresolvedKey(old.text, read.text, it) }
+                        ?: critical(old.text, read.text))) {
                     old=old.copy(suspect=true,disputed=true,critical=true)
                     blocks[i]=old
                 }
-                val confirmed=read?.let { confirm(old.text,it.text,it.charScores,units[old.text.trim()]) }
                 if(confirmed!=null) {
-                    blocks[i]=old.copy(text=confirmed.text,suspect=true,disputed=true,restored=true,weakAlternative=false)
+                    blocks[i]=old.copy(text=FormulaGuard.normalize(confirmed.text),suspect=true,disputed=true,restored=true,weakAlternative=false)
                     changed=true
                 } else if (read?.text.isNullOrBlank()) {
                     blocks[i] = old.unverified()

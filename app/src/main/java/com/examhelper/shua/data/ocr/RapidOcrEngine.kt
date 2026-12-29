@@ -153,7 +153,7 @@ private class RapidOcrWorker(
                 disputed = review.uncertain,
                 weakAlternative = review.uncertain && !review.restored && tb.boxScore >= .8f &&
                     LineReview.weakAlternative(tb.text, tb.charScores, tb.alternate, tb.alternateScores),
-                critical = review.uncertain && LocalLineRepair.critical(tb.text,tb.alternate),
+                critical = LocalLineRepair.unresolvedKey(tb.text, tb.alternate, review),
                 irregular = tb.angleIndex != 1 && tb.gap,
                 weakInterior = tb.angleIndex != 1 &&
                     (tb.text == tb.alternate && tb.charScores.size == tb.text.length &&

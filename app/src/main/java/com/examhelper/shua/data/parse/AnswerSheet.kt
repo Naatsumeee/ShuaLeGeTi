@@ -121,7 +121,7 @@ object AnswerSheet {
         val starts = lines.indices.filter { isRegionStart(lines[it]) }
         val out = mutableListOf<Pair<Int, String>>()
         // Without a title only accept grids carrying both explicit row labels.
-        if ("题号" in text) AnswerGrid.normalize(lines.take(starts.firstOrNull() ?: lines.size).joinToString("\n"), out)
+        if ("题号" in text) AnswerGrid.normalize(AnswerGrid.forBinding(lines.take(starts.firstOrNull() ?: lines.size).joinToString("\n")), out)
         starts.forEachIndexed { index, start ->
             val end = starts.getOrNull(index + 1) ?: lines.size
             out += parse(lines.subList(start + 1, end).joinToString("\n"))
@@ -145,7 +145,7 @@ object AnswerSheet {
      */
     fun parse(span: String): List<Pair<Int, String>> {
         val table = mutableListOf<Pair<Int, String>>()
-        val lines = AnswerGrid.normalize(span).lines()
+        val lines = AnswerGrid.normalize(AnswerGrid.forBinding(span)).lines()
         var i = 0
 
         fun add(no: Int, ans: String) {

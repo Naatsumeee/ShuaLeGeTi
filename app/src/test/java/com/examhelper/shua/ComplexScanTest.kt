@@ -10,6 +10,29 @@ import org.junit.Test
 class ComplexScanTest {
     private fun b(text: String, x: Int, y: Int, w: Int = 70) = OcrBlock(text, Box(x, y, x + w, y + 18))
 
+    @Test fun detachedCellsAroundHeaderNeverShiftAnswers() {
+        val broken = "9\n10\n11\n12\n答案：A\nA\nB\nC\nD\n15\n16\nB\nC\n题号 答案\nA\n2\nB\n3\nc\n4\nD\n5\nA"
+        assertTrue(PageRules.pauseDispatch(PageRules.structure(broken)))
+        assertTrue(AnswerSheet.parse(broken).isEmpty())
+        assertTrue(AnswerSheet.parse("题号 答案\n1 A\n3 B").isEmpty())
+        assertFalse(PageRules.pauseDispatch(PageRules.structure("1. 题目\nA. 甲 B. 乙\n答案：A\nC. 丙")))
+        assertEquals(listOf(7 to "AC",8 to "B"), AnswerSheet.parse("题号 7 8\n[[PG:2]]\n答案 AC B"))
+    }
+
+    @Test fun alignedPairsWithOnlyOneHeaderAreRecovered() {
+        val rows = listOf("题号 答案","1 A 3 C","2 BD 4 D").flatMapIndexed { i, line ->
+            line.split(" ").mapIndexed { j, token -> b(token, 20 + j*200, i*40) }
+        }
+        val text = MlKitOcrEngine.rebuildReadingOrder(rows.reversed(), 1000)
+        assertEquals(listOf(1 to "A",2 to "BD",3 to "C",4 to "D"),AnswerSheet.parseAllRegions(text))
+        assertEquals("", PageRules.structure(text))
+    }
+
+    @Test fun explicitGridCannotBecomeAnOptionList() {
+        assertEquals("",PageRules.structure("题号 答案 题号 答案\n1 A 3 C\n2 B 4 D"))
+        assertTrue(PageRules.pauseDispatch(PageRules.structure("题号 答案\n1 A 3 C\n2 B 4 D")))
+    }
+
     @Test fun mixedWidthsWithThreeColumnsAndTrailingOptions() {
         val blocks = listOf(b("第一章 总论", 400, 0, 200),
             b("1. 甲", 20, 40), b("2. 乙", 20, 90), b("3. 丙", 365, 40), b("4. 丁", 365, 90),
@@ -46,10 +69,10 @@ class ComplexScanTest {
         assertTrue(AnswerBinder.bind("第一章 基础\n第二章 提高\n参考答案\n1.B", listOf(item)).isEmpty())
     }
 
-    @Test fun incompleteTablePromptsReviewWithoutBlockingDispatch() {
+    @Test fun incompleteTablePausesButAHeaderAloneMayContinueAcrossPages() {
         val note = PageRules.structure("题号 1 2 3\n答案 A B")
         assertTrue(note.contains("答案表"))
-        assertFalse(PageRules.pauseDispatch(note))
+        assertTrue(PageRules.pauseDispatch(note))
         assertEquals("", PageRules.structure("题号 1 2 3"))
         assertEquals("", PageRules.structure("题号 1 2 3\n答案 A BC D"))
     }

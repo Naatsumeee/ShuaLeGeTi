@@ -31,7 +31,69 @@ internal object AnswerGrid {
         return result.takeIf { it.isNotEmpty() && line.substring(end).replace(separator, "").isEmpty() }
     }
 
-    fun normalize(text:String, collected: MutableList<Pair<Int, String>>? = null):String {
+    // OCR can split a table into two columns of loose cells. Do not let
+    // the general "number on one line, answer on the next" fallback zip these.
+    private fun damagedRows(lines: List<String>): Set<Int> {
+        val unsafe = mutableSetOf<Int>()
+        fun loose(i: Int): Boolean {
+            val cell = lines[i].trim()
+            return number.matches(cell) || choice.matches(cell.uppercase())
+        }
+        for (i in lines.indices) {
+            if (!lines[i].trimStart().startsWith("题号")) continue
+            val header = cells(lines[i])
+            if (header.firstOrNull() != "题号") continue
+            val vertical = header.size in 2..16 && header.chunked(2).all { it == listOf("题号","答案") }
+            if (!vertical && (header.size < 2 || !header.drop(1).all(number::matches))) continue
+            var j = i + 1
+            while (j < lines.size && (lines[j].isBlank() || page.matches(lines[j].trim()))) j++
+            if (vertical) {
+                var start = i
+                while (start > 0 && loose(start-1)) start--
+                var end = j
+                while (end < lines.size && loose(end)) end++
+                // Bare alternating pairs can also be a shifted column with the first ID missing.
+                if (i-start >= 4) unsafe.addAll(start until i)
+                if (end-j >= 2) unsafe.addAll(i until end)
+                val startRow = j
+                while (j < lines.size) {
+                    if (page.matches(lines[j].trim()) || lines[j].isBlank()) { j++; continue }
+                    val row = cells(lines[j])
+                    if (row.size < 2 || row.any { !number.matches(it) && !choice.matches(it.uppercase()) }) break
+                    j++
+                }
+                if (j > startRow) {
+                    val raw = lines.subList(i,j).joinToString("\n")
+                    val pairs = mutableListOf<Pair<Int,String>>()
+                    normalize(raw, pairs)
+                    val dataRows = (startRow until j).count { lines[it].isNotBlank() && !page.matches(lines[it].trim()) }
+                    if ((dataRows >= 2 || cells(lines[startRow]).size != header.size) && pairs.size != dataRows * (header.size/2)) unsafe.addAll(i until j)
+                }
+            } else if (j < lines.size && cells(lines[j]).firstOrNull() == "答案") {
+                val raw = lines[i] + "\n" + lines[j]
+                if (normalize(raw) == raw) {
+                    var end = j+1
+                    while (end < lines.size && loose(end)) end++
+                    unsafe.addAll(i until end)
+                }
+            }
+        }
+        return unsafe
+    }
+
+    fun damaged(text: String) = "题号" in text && "答案" in text && damagedRows(text.lines()).isNotEmpty()
+
+    // Retain the raw OCR and page markers for review; exclude damaged cells only from binding.
+    fun forBinding(text: String): String {
+        if ("题号" !in text || "答案" !in text) return text
+        val lines = text.lines()
+        val unsafe = damagedRows(lines)
+        return if (unsafe.isEmpty()) text else lines.mapIndexed { i, line ->
+            if (i in unsafe && !page.matches(line.trim())) "" else line
+        }.joinToString("\n")
+    }
+
+    fun normalize(text:String, collected: MutableList<Pair<Int, String>>? = null, omitTables: Boolean = false):String {
         if ("题号" !in text || "答案" !in text) return text
         val lines = text.lines()
         val result = mutableListOf<String>()
@@ -49,7 +111,7 @@ internal object AnswerGrid {
                         values.first().all { it in 'A'..'H' }) values.first().map(Char::toString) else values
                     if (answers.size==ids.size && answers.all(choice::matches)) {
                         collected?.addAll(ids.zip(answers).map { (n, a) -> n.toInt() to a })
-                        result += ids.zip(answers).map { (n,a) -> "$n. $a" }
+                        if (!omitTables) result += ids.zip(answers).map { (n,a) -> "$n. $a" }
                         i=nextIndex+1
                         continue
                     }
@@ -74,7 +136,7 @@ internal object AnswerGrid {
                     }
                     if (all.isNotEmpty() && all.map { it.first }.distinct().size == all.size) {
                         collected?.addAll(all.map { (n, a) -> n.toInt() to a })
-                        result += all.map { (n,a) -> "$n. $a" }
+                        if (!omitTables) result += all.map { (n,a) -> "$n. $a" }
                         i=j
                         continue
                     }

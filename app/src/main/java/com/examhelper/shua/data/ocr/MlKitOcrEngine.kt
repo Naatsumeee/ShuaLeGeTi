@@ -82,7 +82,7 @@ class MlKitOcrEngine : OcrProvider {
         val text: Text = recognizer.process(InputImage.fromBitmap(bitmap, 0)).awaitTask()
         val blocks = text.textBlocks.mapNotNull { b ->
             OcrBlock(
-                b.text,
+                FormulaGuard.units(b.text),
                 b.boundingBox?.let { Box.of(it.left, it.top, it.right, it.bottom) }
             )
         }
@@ -152,6 +152,16 @@ class MlKitOcrEngine : OcrProvider {
                     flush()
                     val header = row.joinToString(" ") { it.text }
                     val vertical = "答案" in header
+                    // A fully merged header can hide multiple pairs. Split only if all
+                    // columns are independently supported by aligned number/answer rows.
+                    if (vertical && row.size == 2 && first == "题号" && row.last().text.trim() == "答案") {
+                        val recovered = repeatedPairs(rows, i, row)
+                        if (recovered != null) {
+                            out += recovered
+                            i += recovered.size - 1
+                            continue
+                        }
+                    }
                     val table = mutableListOf(header)
                     while (i < rows.size) {
                         val next = rows[i]
@@ -187,6 +197,28 @@ class MlKitOcrEngine : OcrProvider {
             flush()
             out.addAll(kept.filter { it.box == null }.map { it.text })
             return prependChapterHeaders(chapterHeaders, out.joinToString("\n"))
+        }
+
+        private fun repeatedPairs(rows: List<List<OcrBlock>>, start: Int, header: List<OcrBlock>): List<String>? {
+            val anchors = rows.getOrNull(start) ?: return null
+            if (anchors.size !in 4..16 || anchors.size % 2 != 0) return null
+            fun aligned(a: OcrBlock, b: OcrBlock) = kotlin.math.abs(a.box!!.centerX - b.box!!.centerX) <=
+                maxOf(a.box.height, b.box.height)
+            if (!header.indices.all { aligned(header[it], anchors[it]) }) return null
+            val table = mutableListOf(List(anchors.size / 2) { "题号 答案" }.joinToString(" "))
+            for (k in start until rows.size) {
+                val row = rows[k]
+                if (row.none { it.text.trim().toIntOrNull() != null }) break
+                if (row.size != anchors.size || !row.indices.all { aligned(row[it], anchors[it]) }) return null
+                if (row.chunked(2).any { it[0].text.trim().toIntOrNull() == null ||
+                        !answerCell.matches(it[1].text.trim()) }) return null
+                table += row.joinToString(" ") { it.text.trim() }
+            }
+            if (table.size < 3) return null
+            val pairs = mutableListOf<Pair<Int,String>>()
+            com.examhelper.shua.data.parse.AnswerGrid.normalize(table.joinToString("\n"), pairs)
+            return table.takeIf { pairs.size == (table.size-1) * anchors.size / 2 &&
+                pairs.zipWithNext().all { (a,b) -> a.first+1 == b.first } }
         }
 
         private val answerCell = Regex("""[A-H]{1,8}|正确|错误|对|错""")

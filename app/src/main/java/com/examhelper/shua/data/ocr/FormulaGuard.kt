@@ -5,11 +5,18 @@ internal object FormulaGuard {
     private const val elevated = "⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺"
     private val power = Regex("""(?<![a-zA-Z0-9_.])([xyzXYZ]|10)([⁻⁺]?[⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3})(?![⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺a-zA-Z0-9])""")
     private val difficult = Regex("""[√∫∮∑∏⎡⎣⎤⎦⎛⎞⎧⎨⎩⁄]|\\(?:frac|sqrt|begin|int)\b|[0-9xyz]\s*\^\s*(?:[?？]|$)""")
-    private val tokens = Regex("""\d+(?:[.．]\d+)?|[⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺₀-₉α-ωΑ-Ωµ±+−=<>≥≤^×÷%°℃∓∂∫√∑∏\u0300-\u036f-]|(?:[μµmunpdk]?g|[μµm]?mol|[μµm]?L|ml|IU|mEq|mmHg|单位)(?![a-zA-Z])""")
+    private val tokens = Regex("""\d+(?:[.．]\d+)?|[⁰¹²³⁴⁵⁶⁷⁸⁹⁻⁺₀-₉α-ωΑ-Ωµ±+−=<>≥≤≠^×÷%°℃∓∂∫√∑∏\u0300-\u036f-]|(?:[μµmunpdk]?g|[μµm]?mol|[μµm]?L|ml|IU|mEq|mmHg|单位)(?![a-zA-Z])""")
 
     fun complex(text: String) = difficult.containsMatchIn(text)
 
-    fun normalize(text: String): String {
+    // Only collapse redundant degree signs after an explicit number. A bare C could be
+    // a choice label or a variable; never infer a missing degree sign or change a dose.
+    private val celsius = Regex("""(?<=[0-9０-９])([ \t]*)(?:°{1,2}℃|°{1,2}C)(?![a-zA-Z])""")
+    fun units(text: String): String =
+        if ('°' !in text || '$' in text) text else celsius.replace(text) { it.groupValues[1] + "℃" }
+
+    fun normalize(input: String): String {
+        val text = units(input)
         if ('$' in text || complex(text) || text.none { it in elevated }) return text
         return power.replace(text) { m ->
             val exponent = m.groupValues[2].map { "0123456789-+"[elevated.indexOf(it)] }.joinToString("")
@@ -20,7 +27,7 @@ internal object FormulaGuard {
     fun sensitiveChange(a: String, b: String): Boolean {
         fun signature(s: String): List<String> {
             val folded = buildString {
-                for (c in s) if (!c.isWhitespace()) append(if (c in '！'..'～') c - 0xfee0 else c)
+                for (c in units(s)) if (!c.isWhitespace()) append(if (c in '！'..'～') c - 0xfee0 else c)
             }
             return tokens.findAll(folded).map { it.value }.toList()
         }

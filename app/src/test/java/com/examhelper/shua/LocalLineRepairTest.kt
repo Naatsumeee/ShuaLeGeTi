@@ -7,6 +7,21 @@ import org.junit.Test
 class LocalLineRepairTest {
     private fun review(a:String,b:String)=LineReview.check(a,b,FloatArray(b.length){.97f})
 
+    @Test fun unitAndRestorationBoundaries() {
+        assertEquals("36.8℃ / 37℃ / 38℃", FormulaGuard.normalize("36.8°℃ / 37°°C / 38°C"))
+        assertEquals("37C 37°F 37°Ca", FormulaGuard.normalize("37C 37°F 37°Ca"))
+        assertFalse(LocalLineRepair.critical("37°℃", "37℃"))
+        assertTrue(LocalLineRepair.critical("37℃", "37C"))
+        assertTrue(LocalLineRepair.critical("1μg", "1mg"))
+        assertTrue(LocalLineRepair.hasDisagreement("剂量3mg","剂量5mg",1))
+        assertTrue(LocalLineRepair.hasDisagreement("可用","禁用",2))
+        val old = "若×+7=42，则×的值"
+        val fixed = "若x+7=42，则x的值"
+        assertFalse(LocalLineRepair.unresolvedKey(old, fixed, review(old, fixed)))
+        assertTrue(LocalLineRepair.unresolvedKey("若可用", "若不可用", review("若可用","若不可用")))
+        assertTrue(LocalLineRepair.unresolvedKey("3×4", "3x4", review("3×4","3x4")))
+    }
+
     @Test fun preservePunctuation() {
         assertEquals("每盒装十支笔，共有多少支笔？",review("每盒装十笔，共有多少笔？","每盒装十支笔.共有多少支笔").text)
         assertFalse(review("成本3，5元？","成本3.5元钱").restored)

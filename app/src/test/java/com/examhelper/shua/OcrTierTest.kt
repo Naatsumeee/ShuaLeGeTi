@@ -61,7 +61,7 @@ class OcrTierTest {
         engines.forEachIndexed { i, key -> OcrCache.write(ctx, fingerprint, key, "档位 $i") }
         engines.forEachIndexed { i, key -> assertEquals("档位 $i", OcrCache.read(ctx, fingerprint, key)) }
         assertEquals("旧缓存", OcrCache.read(ctx, fingerprint, "rapidocr"))
-        OcrTier.values().forEach { assertEquals("mlkit", it.cacheKey("mlkit")) }
+        OcrTier.values().forEach { assertEquals("mlkit_grid2", it.cacheKey("mlkit")) }
     }
 
     @Test fun resumeUsesStoredTierAndOldJobsStayPrecise() {

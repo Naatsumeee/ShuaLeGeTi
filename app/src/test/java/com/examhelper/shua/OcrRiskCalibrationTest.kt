@@ -87,7 +87,7 @@ class OcrRiskCalibrationTest {
         val note = PageRules.conflict(blocks)
         assertTrue(PageRules.requiresReview(note))
         assertFalse(PageRules.pauseDispatch(note))
-        assertFalse(PageRules.needsVerification(blocks))
+        assertTrue(PageRules.needsVerification(blocks))
     }
 
     @Test fun compoundReasonsAndDetailsPreserveSeparatePolicies() {

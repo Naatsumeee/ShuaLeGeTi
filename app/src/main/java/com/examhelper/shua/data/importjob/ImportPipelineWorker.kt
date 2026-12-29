@@ -333,7 +333,7 @@ class ImportPipelineWorker(
             if(dedupOnImport) com.examhelper.shua.data.parse.QuestionDeduplicator.DEDUP_PROMPT_SUFFIX else ""
         fun prefetch(provider:com.examhelper.shua.data.db.LlmProvider,system:String): EarlyChunks {
             val profile = listOf(provider.id,provider.model,provider.baseUrl,provider.requestParamsJson,system).joinToString("\n") +
-                if (review.hasTier && ocrEngine != "mlkit") "\nocr=$cacheEngine" else ""
+                if (review.hasTier && ocrEngine != "mlkit") "\nocr=${tier.receiptKey(ocrEngine)}" else ""
             val key = OcrCache.fingerprint(profile.toByteArray())
             check(!review.profile.exists() || review.profile.readText() == key) {
                 "模型、提示词或请求参数已变化，已停止派发。请恢复原配置，或新建导入任务（会重新计费）。"

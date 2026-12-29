@@ -18,8 +18,8 @@ object PageRules {
     // is not evidence, nor is a match that drops a decimal point, operator or answer letter.
     internal fun corroborated(block: OcrBlock, lines: List<OcrBlock>): Boolean {
         val rect = block.box ?: return false
-        if (!block.disputed || block.restored || rect.height <= 0 || rect.width <= 0) return false
-        fun normalize(s: String) = s.filterNot(Char::isWhitespace).map {
+        if (!block.disputed || rect.height <= 0 || rect.width <= 0) return false
+        fun normalize(s: String) = FormulaGuard.units(s).filterNot(Char::isWhitespace).map {
             if (it in '！'..'～') it - 0xfee0 else it
         }.joinToString("")
         val original = normalize(block.text)
@@ -55,14 +55,14 @@ object PageRules {
             widespread -> "!多行识别不一致，$strong/${rows.size} 行仍有分歧，请对照原图"
             keys > 0 -> "$KEY_WARNING，$keys 行需重点核对"
             strong > 0 -> "有 $disputed 行疑似漏字或误识别，请核对"
-            blocks.all { !it.disputed || it.restored } -> "已修正的文字建议对照原图核对"
+            blocks.all { !it.disputed || it.restored } -> ""
             disputed > 0 -> "有 $disputed 行复读可信度较低，已保留原文"
             else -> ""
         }
     }
 
     fun needsVerification(blocks: List<OcrBlock>, layout: PageLayout = PageLayout.NONE): Boolean =
-        blocks.any { it.critical && !it.restored } ||
+        blocks.any { it.critical } ||
             blocks.count(::unresolved) >= 3 && pauseDispatch(conflict(blocks, layout))
 
     val marker = Regex("""(?m)^\[\[PG:(\d+)]]\r?$""")
@@ -81,24 +81,18 @@ object PageRules {
         else -> ""
     }
     private val question = Regex("""(?m)^[ \t]*(\d{1,4})[.、．)）]""")
-    private val option = Regex("""(?:^|\s)([A-F])\s*(?:[.、．)）:：]|(?=\d))""")
+    private val option = Regex("""(?:^|\s)([A-F])[ \t]*(?:[.、．)）:：]|(?=\d))""")
     private val answer = Regex("""(?:参考)?答案\s*[:：]?\s*([A-F]+)""")
 
     fun structure(text:String):String {
-        // Only flag a horizontal grid when both rows are visible on this page.
-        if ("题号" in text && "答案" in text) {
-            val table = text.lines().dropWhile { !it.trimStart().startsWith("题号") }
-            val header = table.firstOrNull()
-            val values = table.getOrNull(1)
-            if (header != null && values != null && values.trimStart().startsWith("答案")) {
-                val pair = header + "\n" + values
-                if (com.examhelper.shua.data.parse.AnswerGrid.normalize(pair) == pair)
-                    return "答案表题号与答案未能对齐，请核对"
-            }
-        }
-        val starts = question.findAll(text).toList()
-        val parts = if (starts.isEmpty()) listOf(text) else starts.mapIndexed { i,m ->
-            text.substring(m.range.first,starts.getOrNull(i+1)?.range?.first ?: text.length)
+        if (com.examhelper.shua.data.parse.AnswerGrid.damaged(text))
+            return "!答案表题号与答案未能对齐，请核对原图"
+        // A valid answer row contains letters followed by the next question number.
+        // Do not treat it as a sequence of options belonging to the last question.
+        val body = com.examhelper.shua.data.parse.AnswerGrid.normalize(text, omitTables = true)
+        val starts = question.findAll(body).toList()
+        val parts = if (starts.isEmpty()) listOf(body) else starts.mapIndexed { i,m ->
+            body.substring(m.range.first,starts.getOrNull(i+1)?.range?.first ?: body.length)
         }
         var short = 0
         for (part in parts) {

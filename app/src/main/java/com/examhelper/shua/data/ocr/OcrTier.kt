@@ -9,7 +9,9 @@ enum class OcrTier(val label: String, val hint: String, val repairLimit: Int, va
     // Leave existing balanced/precise jobs intact. Do not mix v1 fast and single-pass pages.
     val profileId: String get() = if (this == FAST) "FAST_V5" else name
     val detectionLongEdge: Int get() = if (this == FAST) 1216 else 1920
-    fun cacheKey(engine: String) = if (engine == "mlkit") engine else "${engine}_d1_$profileId"
+    // Completed OCR caches can expire without invalidating in-flight AI receipts.
+    fun receiptKey(engine: String) = if (engine == "mlkit") engine else "${engine}_d1_$profileId"
+    fun cacheKey(engine: String) = receiptKey(engine) + "_grid2"
     fun retry(severe: Boolean) = this == PRECISE || severe
     fun verify(critical: Boolean) = this != FAST && critical
 
