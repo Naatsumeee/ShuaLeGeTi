@@ -5,10 +5,11 @@ import com.examhelper.shua.data.diagnostics.*
 import java.util.concurrent.ConcurrentHashMap
 
 object PageRules {
-    // An isolated numeric disagreement still needs final review but should not stall unrelated pages.
-    fun pauseDispatch(note: String) = note.split(" · ").any {
-        it.startsWith("!") && !it.startsWith("!请核对数字、符号或否定词")
-    }
+    // Keep the on-disk prefix readable by earlier versions. Details after | are diagnostic only.
+    private const val KEY_WARNING = "!请核对数字、符号或否定词"
+    private fun flags(note: String) = note.substringBefore('|').splitToSequence(" · ").filter { it.startsWith('!') }
+    fun requiresReview(note: String) = flags(note).any()
+    fun pauseDispatch(note: String) = flags(note).any { !it.startsWith(KEY_WARNING) }
 
     // Compare whole lines in the same physical row. Repeated text elsewhere on the page
     // is not evidence, nor is a match that drops a decimal point, operator or answer letter.
@@ -32,17 +33,34 @@ object PageRules {
         return original == normalize(sameRow.joinToString("") { it.text })
     }
 
-    fun conflict(blocks: List<OcrBlock>): String {
-        val disputed = blocks.count { it.disputed }
-        val strong = blocks.count { it.critical || (it.disputed && !it.weakAlternative) }
+    private fun unresolved(b: OcrBlock) = !b.restored && (b.critical || b.disputed && !b.weakAlternative)
+
+    // A row of options or several crops of a single formula must not become multiple failures.
+    // Keep separate columns independent; legacy blocks without coordinates count individually.
+    fun conflict(blocks: List<OcrBlock>, layout: PageLayout = PageLayout.NONE): String {
+        if (blocks.none { it.disputed || it.critical }) return ""
+        val rows = blocks.filter { it.box != null }.groupBy { LayoutAnalyzer.columnOf(it.box!!,layout) }
+            .values.flatMap { MlKitOcrEngine.visualRows(it) } +
+            blocks.filter { it.box == null }.map { listOf(it) }
+        val disputed = rows.count { row -> row.any { it.disputed || it.critical } }
+        val strong = rows.count { row -> row.any(::unresolved) }
+        val keys = rows.count { row -> row.any { it.critical } }
+        // Grouping several clean option boxes must not lower the original evidence threshold.
+        val widespread = strong >= 3 && strong * 5 >= rows.size &&
+            blocks.count(::unresolved) * 5 >= blocks.size
         return when {
-            strong >= 3 && strong * 5 >= blocks.size -> "!多行识别不一致，可能漏字，请对照原图"
-            blocks.any { it.critical } -> "!请核对数字、符号或否定词，$disputed 行识别存疑"
+            widespread -> "!多行识别不一致，$strong/${rows.size} 行仍有分歧，请对照原图"
+            keys > 0 -> "$KEY_WARNING，$keys 行需重点核对"
             strong > 0 -> "有 $disputed 行疑似漏字或误识别，请核对"
+            blocks.all { !it.disputed || it.restored } -> "已修正的文字建议对照原图核对"
             disputed > 0 -> "有 $disputed 行复读可信度较低，已保留原文"
             else -> ""
         }
     }
+
+    fun needsVerification(blocks: List<OcrBlock>, layout: PageLayout = PageLayout.NONE): Boolean =
+        blocks.any { it.critical && !it.restored } ||
+            blocks.count(::unresolved) >= 3 && pauseDispatch(conflict(blocks, layout))
 
     val marker = Regex("""(?m)^\[\[PG:(\d+)]]\r?$""")
     fun split(raw: String): Map<Int,String> {
@@ -229,7 +247,7 @@ class PageAudit {
             val localEnd = android.os.SystemClock.elapsedRealtime()
             var verified = 0
             if (!photo && !limited && result == null && engine is RapidOcrEngine &&
-                tier.verify(PageRules.pauseDispatch(PageRules.conflict(selected.blocks))) && !throttle()) {
+                tier.verify(PageRules.needsVerification(selected.blocks, selected.layout)) && !throttle()) {
                 val lines = independentLines(b)
                 if (lines.isNotEmpty()) {
                     selected = selected.copy(blocks = selected.blocks.map { block ->
@@ -250,7 +268,7 @@ class PageAudit {
             val repair = if(order.repairedOptions) "+已恢复同行选项顺序" else ""
             val restored = selected.blocks.count { it.restored }
             val correction = if(restored>0) "+已复核修正 $restored 行" else ""
-            val conflict = PageRules.conflict(selected.blocks)
+            val conflict = PageRules.conflict(selected.blocks, selected.layout)
             val fastSuspects = if (tier == OcrTier.FAST) selected.blocks.count { it.suspect } else 0
             val fastNote = if (fastSuspects > 0) "快速档有 $fastSuspects 行疑似漏字或误识，请核对原图及数字、单位、否定词" else ""
             val checked = if (verified > 0) "+双引擎核对一致 $verified 行" else ""
@@ -269,9 +287,14 @@ class PageAudit {
                 block.suspect || block.box?.let { b -> formulas.any { FormulaGuard.overlaps(b, it) } } == true
             }.mapNotNull { block -> block.box?.let(::region)?.copy(line = block.text) }
             saveRegions(n, (targets + formulas.mapNotNull(::region)).distinct().take(60))
-            if (com.examhelper.shua.BuildConfig.DEBUG) android.util.Log.i("OcrAuditTiming",
-                "OcrAuditTiming: page=$n tier=$tier first=${firstEnd-start}ms retry=${retryEnd-firstEnd}ms " +
-                    "local=${localEnd-retryEnd}ms verify=${verifyEnd-localEnd}ms total=${android.os.SystemClock.elapsedRealtime()-start}ms")
+            if (com.examhelper.shua.BuildConfig.DEBUG) {
+                android.util.Log.i("OcrAuditTiming",
+                    "OcrAuditTiming: page=$n tier=$tier first=${firstEnd-start}ms retry=${retryEnd-firstEnd}ms " +
+                        "local=${localEnd-retryEnd}ms verify=${verifyEnd-localEnd}ms total=${android.os.SystemClock.elapsedRealtime()-start}ms")
+                android.util.Log.i("OcrRisk", "page=$n tier=$tier limited=$limited blocks=${selected.blocks.size} " +
+                    "disputed=${selected.blocks.count { it.disputed }} critical=${selected.blocks.count { it.critical }} " +
+                    "restored=$restored verified=$verified severe=${PageRules.pauseDispatch(note)} review=${PageRules.requiresReview(note)}")
+            }
             save(n,note+"|"+detail+" · "+String.format(java.util.Locale.ROOT,"%.2f 秒",seconds))
             return text
         } finally { if (limited) gate.unlock() }

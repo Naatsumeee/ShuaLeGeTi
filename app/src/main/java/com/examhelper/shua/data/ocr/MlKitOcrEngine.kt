@@ -303,7 +303,7 @@ class MlKitOcrEngine : OcrProvider {
             return visualRows(blocks).flatten() + blocks.filter { it.box==null }
         }
 
-        private fun visualRows(blocks: List<OcrBlock>): List<List<OcrBlock>> {
+        internal fun visualRows(blocks: List<OcrBlock>): List<List<OcrBlock>> {
             val withBox = blocks.filter { it.box != null }
             val rows = mutableListOf<MutableList<OcrBlock>>()
             for (b in withBox.sortedBy { it.box!!.centerY }) {

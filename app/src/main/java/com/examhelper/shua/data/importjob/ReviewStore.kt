@@ -87,7 +87,7 @@ class ReviewStore(val ctx:Context,val id:String) {
             "$n:$reason|"+record.substringAfter('|',"PDF 文字层")
         }
         report.writeText(lines.joinToString("\n"))
-        return lines.any { it.substringAfter(':').startsWith("!") } || options.readText().toInt() in 10..12
+        return lines.any { PageRules.requiresReview(it.substringAfter(':')) } || options.readText().toInt() in 10..12
     }
     fun plan(text:String) = ChunkPlanner.importPlan(text, LlmQuestionParser.CHUNK_SIZE, compact, grouped)
     fun keys(text:String) = plan(text).map {
@@ -159,9 +159,13 @@ class DeviceBudget(ctx:Context) {
         sampledAt = now
         val mem = android.app.ActivityManager.MemoryInfo().also { am.getMemoryInfo(it) }
         val thermal = if (android.os.Build.VERSION.SDK_INT >= 29) power.currentThermalStatus else 0
-        val previouslyLimited = pressure.reason != null
+        val previous = pressure.reason
         val limited = pressure.update(now, mem.availMem, mem.threshold, mem.lowMemory, thermal)
-        if (limited && !previouslyLimited) {
+        if (com.examhelper.shua.BuildConfig.DEBUG && previous != pressure.reason) {
+            android.util.Log.i("OcrPressure", "elapsedMs=$now from=${previous ?: "NORMAL"} to=${pressure.reason ?: "NORMAL"} " +
+                "availableBytes=${mem.availMem} thresholdBytes=${mem.threshold} low=${mem.lowMemory} thermal=$thermal")
+        }
+        if (limited && previous == null) {
             wasLimited = true
             com.examhelper.shua.data.diagnostics.LocalDiagnostics.record(com.examhelper.shua.data.diagnostics.DiagnosticEvent.OCR_LIMITED)
         }

@@ -69,6 +69,20 @@ internal object LocalLineRepair {
         return if (block.disputed) 2 else 1
     }
 
+    internal fun hasDisagreement(original: String, candidate: String?, rank: Int): Boolean {
+        if (candidate.isNullOrBlank()) return false
+        fun folded(s: String) = buildString {
+            for (c in s) if (!c.isWhitespace()) append(if (c in '！'..'～') c - 0xfee0 else c)
+        }
+        val a = folded(original)
+        val b = folded(FormulaGuard.normalize(candidate))
+        return a != b && (rank >= 3 || b.length > a.length)
+    }
+
+    // A failed read supplies no contrary text. Preserve any earlier, independent disagreement.
+    private fun OcrBlock.unverified() = copy(suspect = true, disputed = true,
+        weakAlternative = weakAlternative || (!disputed && !critical))
+
     suspend fun repair(
         page:OcrPageResult, engine:RapidOcrEngine, source:Bitmap,
         render:(suspend (Box,Float)->Bitmap)?
@@ -78,7 +92,7 @@ internal object LocalLineRepair {
         val reviewed=page.copy(blocks=page.blocks.map {
             when {
                 it.text.trim() in repeated -> it.copy(suspect=true,disputed=true,critical=true)
-                it.text.trim() in units && engine.tier.repairLimit == 0 -> it.copy(suspect=true, disputed=true)
+                it.text.trim() in units && engine.tier.repairLimit == 0 -> it.unverified()
                 else -> it
             }
         })
@@ -115,11 +129,13 @@ internal object LocalLineRepair {
                 if(confirmed!=null) {
                     blocks[i]=old.copy(text=confirmed.text,suspect=true,disputed=true,restored=true,weakAlternative=false)
                     changed=true
-                } else if(rank>=3 && read?.text?.let(FormulaGuard::normalize) != old.text || read!=null && read.text.length>old.text.length) {
+                } else if (read?.text.isNullOrBlank()) {
+                    blocks[i] = old.unverified()
+                } else if (hasDisagreement(old.text,read?.text,rank)) {
                     blocks[i]=old.copy(suspect=true,disputed=true,weakAlternative=false)
                 }
             } catch(e:CancellationException) { throw e }
-              catch(_:Exception) { blocks[i]=old.copy(suspect=true,disputed=true) }
+              catch(_:Exception) { blocks[i]=old.unverified() }
         }
         val text=if (changed) MlKitOcrEngine.rebuildReadingOrder(blocks,page.pageWidth,page.layout) else page.text
         return page.copy(text=text,blocks=blocks)

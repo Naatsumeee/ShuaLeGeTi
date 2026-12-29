@@ -531,7 +531,7 @@ class ImportPipelineWorker(
                             val source = readSource()
                             overlapped = early.completed > 0
                             ocr.close()
-                            val reviewNeeded = ingestor.audit.notes.values.any { it.startsWith("!") }
+                            val reviewNeeded = ingestor.audit.notes.values.any(com.examhelper.shua.data.ocr.PageRules::requiresReview)
                             if (!consumer.isCompleted && source.length <= MAX_RAW_TEXT_CHARS) {
                                 if (!reviewNeeded) ocrPlan = review.plan(source)
                                 val total = ocrPlan?.size ?: 0

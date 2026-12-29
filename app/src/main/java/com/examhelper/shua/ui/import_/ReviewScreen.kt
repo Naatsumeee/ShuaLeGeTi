@@ -61,7 +61,7 @@ import kotlinx.coroutines.sync.withLock
                 }
             }
             Text(if (selected==2 && multi) "仅 AI 解析生效。已稳定的分段会提前发送，取消或复核前可能已计费。"
-                else "严重异常会暂停该文件，其他文件继续处理。", style=MaterialTheme.typography.bodySmall)
+                else "严重异常会暂停该文件。关键内容仍有分歧时，识别结束后请重点核对。", style=MaterialTheme.typography.bodySmall)
         }
     }
 }
@@ -319,7 +319,7 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                     }
                 }
                 Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                    listOf("全部","待检查","严重异常","已优化").forEachIndexed { i,t ->
+                    listOf("全部","待检查","严重异常","已优化","重点核对").forEachIndexed { i,t ->
                         FilterChip(filter==i,{filter=i},{Text(t)})
                     }
                 }
@@ -339,8 +339,9 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                 }
                 val visiblePages = notes.keys.filter { k -> when(filter){
                         1->k in bad
-                        2->notes[k]!!.startsWith('!')
+                        2->PageRules.pauseDispatch(notes.getValue(k))
                         3->'+' in notes.getValue(k).substringBefore('|')
+                        4->PageRules.requiresReview(notes.getValue(k)) && !PageRules.pauseDispatch(notes.getValue(k))
                         else->true
                     } }
                 if(visiblePages.isEmpty()) Text("没有符合筛选条件的页面",Modifier.padding(16.dp))
@@ -349,13 +350,14 @@ private fun ReviewStore.image(job:ImportJob,n:Int,hd:Boolean):Bitmap {
                         val info=notes.getValue(k)
                         val reason=info.substringBefore('|').replace("+","").removePrefix("!")
                         val status=when {
-                            info.startsWith('!')->"严重异常"
+                            PageRules.pauseDispatch(info)->"严重异常"
+                            PageRules.requiresReview(info)->"重点核对"
                             k in bad -> "待检查"
                             info.startsWith('+')->"已优化"
                             info.startsWith("已校对")->"已校对"
                             else->"正常"
                         }
-                        val accent=if(k in bad) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        val accent=if(PageRules.pauseDispatch(info)) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                         HorizontalDivider(color=MaterialTheme.colorScheme.outlineVariant)
                         Row(Modifier.fillMaxWidth().clickable { n=k }.padding(vertical=5.dp),
                             verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
