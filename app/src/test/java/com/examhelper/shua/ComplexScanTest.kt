@@ -32,6 +32,20 @@ class ComplexScanTest {
         assertTrue("[[PG:2]]" in AnswerGrid.forBinding(next))
     }
 
+    @Test fun joinedHeaderCannotSupplyMissingInlineAnswerFromDamagedTable() {
+        val text = "4. 第四题\nA.甲\nB.乙\nC.丙\nD.丁\n誉素答案\n9 10 A B\n题号答案\n1A 2B 3C 4D\n11C12D"
+        assertTrue(AnswerGrid.hasHeader(text))
+        assertTrue(PageRules.pauseDispatch(PageRules.structure(text)))
+        val item = AnswerBinder.Item(null, "第四题", setOf("A","B","C","D"), 4)
+        assertTrue(AnswerBinder.bind(text, listOf(item)).isEmpty())
+        assertTrue(TextQuestionParser.parse(text).single().answer.isNullOrBlank())
+        val safe = AnswerGrid.safeChunks(text, ChunkPlanner.importPlan(text, 1000, true)).single().text
+        assertTrue("D.丁" in safe)
+        assertFalse("4D" in safe || "9 10" in safe || "11C" in safe)
+        assertEquals(listOf(1 to "A",2 to "BD"), AnswerSheet.parse("题号答案\n1A\n2BD"))
+        assertFalse(AnswerGrid.hasHeader("题号答案是否一致？"))
+    }
+
     @Test fun measuredTemperatureNeedsAnExplicitCue() {
         assertEquals("体温记录为36.8℃，较前升高0.5C", FormulaGuard.normalize("体温记录为36.8C，较前升高0.5C"))
         assertEquals("体温37℃", FormulaGuard.normalize("体温37C"))

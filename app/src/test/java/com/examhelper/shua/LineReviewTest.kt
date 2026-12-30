@@ -83,6 +83,66 @@ class LineReviewTest {
             OcrBlock("3.5 毫克", Box(260,100,510,140)), OcrBlock("1．不少于",Box(10,100,250,140)))))
     }
 
+    @Test fun clippedQuestionIdNeedsFullHdEvidence() {
+        fun clipped(full: String, short: String) = LocalLineRepair.clippedAlternative(
+            full, short, FloatArray(full.length) { .98f }, FloatArray(short.length) { .5f })
+        val text = "12.下列哪项不正确"
+        assertTrue(clipped(text, text.drop(3)))
+        assertFalse(clipped(text, text.replace("不", "")))
+        assertFalse(clipped("12.下列剂量为35mg", "下列剂量为3mg"))
+        val row = OcrBlock(text, null, critical = true, clippedNumber = true)
+        assertTrue(LocalLineRepair.hdConfirms(row, text, FloatArray(text.length) { .96f }))
+        assertFalse(LocalLineRepair.hdConfirms(row, text, FloatArray(text.length) { .46f }))
+        assertFalse(LocalLineRepair.hdConfirms(row.copy(clippedNumber=false), text, FloatArray(text.length) { .96f }))
+    }
+
+    @Test fun independentProseCanDifferOnlyInPunctuation() {
+        val box = Box(1,1,300,32)
+        val block = OcrBlock("服药后，不能少于3.5mg", box, disputed=true, critical=true)
+        fun matches(s:String) = PageRules.corroborated(block,listOf(OcrBlock(s,box)))
+        assertTrue(matches("服药后不能少于3.5mg"))
+        assertFalse(matches("服药后能少于3.5mg"))
+        assertFalse(matches("服药后不能少于35mg"))
+    }
+
+    @Test fun onlyNotationWithIntactEvidenceCanSoftenAKey() {
+        val a = "3．体温记录为36.8℃，较前升0.5℃，原体温是多少？"
+        val b = "3.体温记录为36.8C，较前升高0.5C，原体温是多少"
+        assertTrue(LocalLineRepair.notationOnly(a, b))
+        for (bad in listOf(b.replace("36.8","368"), b.replace("升高","下降"), b.replace("升高","未升高"),
+            b.replace("0.5C","0.5"), b.replace("0.5C","0.5F"))) {
+            assertFalse(LocalLineRepair.notationOnly(a, bad))
+        }
+        assertFalse(LocalLineRepair.notationOnly(b, a))
+        assertFalse(LocalLineRepair.notationOnly("A.37℃", "A.37C"))
+        assertTrue(LocalLineRepair.notationOnly("若×+6= 38，则×的值是多少？","若x+6=38，则×的值是多少？"))
+        assertFalse(LocalLineRepair.notationOnly("若×+6=38，则×的值是多少？","若x-6=38，则×的值是多少？"))
+        assertFalse(LocalLineRepair.notationOnly("求3×4的值", "求3x4的值"))
+        val block = OcrBlock(a, null, critical=true, disputed=true, notationOnly=true)
+        assertTrue(PageRules.needsVerification(listOf(block)))
+        assertFalse(PageRules.requiresReview(PageRules.conflict(listOf(block))))
+        assertTrue(PageRules.pauseDispatch(PageRules.conflict(List(3) { block })))
+        assertTrue(PageRules.requiresReview(PageRules.conflict(listOf(block, block.copy(notationOnly=false)))))
+    }
+
+    @Test fun lostVerbInProhibitionStillWarnsWhenFooterIsDiscounted() {
+        fun note(text:String) = PageRules.conflict(listOf(OcrBlock(text, null)))
+        val risk = note("核对用药记录：不能于该患者的常规剂量范围。")
+        assertTrue(PageRules.requiresReview(risk))
+        assertFalse(PageRules.pauseDispatch(risk))
+        assertFalse(PageRules.requiresReview(note("不能用于该患者")))
+        assertFalse(PageRules.requiresReview(note("不得于今日提前交卷")))
+    }
+
+    @Test fun imprintNeedsGeometryAndMustNotMaskQuestionText() {
+        val footer = OcrBlock("课程材料（非公开） / notes_1", Box(50,1920,580,1950), critical=true, disputed=true)
+        fun priority(b:OcrBlock) = PageRules.requiresReview(PageRules.conflict(listOf(b), pageHeight=2000))
+        assertFalse(priority(footer))
+        assertTrue(priority(footer.copy(box=Box(50,300,580,330))))
+        for (s in listOf("1.下列哪项不正确（单选） / test", "A.药物禁用（非处方） / test", "参考答案（多选） / ABC",
+            "剂量为1.5mg（禁用） / note", "不能与食物同服")) assertTrue(priority(footer.copy(text=s)))
+    }
+
     @Test fun punctuationDoesNotTriggerRepair() {
         assertEquals(LineReview("1．单选题？"),compare("1．单选题？","1. 单选题?"))
     }

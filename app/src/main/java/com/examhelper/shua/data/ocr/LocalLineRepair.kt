@@ -26,6 +26,49 @@ internal object LocalLineRepair {
         return x == original || x != review.text || critical(x, alternate)
     }
 
+    // This only classifies a disagreement. Never rewrite the OCR result or
+    // accept a bare C in the retained text, a product, or a changed operand.
+    private val tempSuffix = Regex("""(?<=\d)C(?=[，,。；;？?]|$)""")
+    private val equation = Regex("""(?<![\d.a-zA-Z])×(?=[+-]\d+=\d)""")
+    fun notationOnly(original: String, alternate: String): Boolean {
+        if (('℃' !in original && '×' !in original) || "答案" in original || "答案" in alternate) return false
+        fun fold(s: String) = FormulaGuard.units(s).filterNot(Char::isWhitespace)
+            .replace('．', '.').replace('，', ',').trimEnd('？', '?')
+        if ('℃' in original && "体温" in original && 'C' in alternate) {
+            val a = fold(original)
+            val b = fold(alternate)
+            if (a.count { it == '℃' } >= 2 && tempSuffix.containsMatchIn(b) &&
+                a.replace("升高", "升") == tempSuffix.replace(b, "℃").replace("升高", "升")) return true
+        }
+        if ('×' in original && 'x' in alternate && "的值" in original) {
+            val a = fold(original)
+            val b = fold(alternate)
+            return equation.containsMatchIn(a) && "×的值" in a &&
+                equation.replace(a, "x").replace("×的值", "x的值") == b.replace("×的值", "x的值")
+        }
+        return false
+    }
+
+    // Rereads of the same crop are not independent. Only soften a demonstrably
+    // truncated alternate when the full line survives a separate HD render.
+    fun clippedAlternative(full: String, alternate: String, scores: FloatArray, other: FloatArray): Boolean {
+        if (full.length < 8 || scores.size != full.length || scores.any { it < .85f } ||
+            alternate.length !in 4 until full.length || other.size != alternate.length ||
+            other.none { it < .65f } || "答案" in full) return false
+        val lost = when {
+            full.endsWith(alternate) -> full.dropLast(alternate.length)
+            full.startsWith(alternate) -> full.drop(alternate.length)
+            else -> return false
+        }
+        // Never downgrade a missing sign, decimal, unit or negation. Only a lost question ID.
+        return lost.matches(Regex("""\d{1,4}[.．、]\s*""")) && full.endsWith(alternate) &&
+            alternate.first() in '\u4e00'..'\u9fff'
+    }
+
+    internal fun hdConfirms(block: OcrBlock, text: String, scores: FloatArray): Boolean =
+        block.clippedNumber && block.critical && text == block.text && scores.size == text.length &&
+            scores.all { it >= .85f }
+
     private val criticalToken=Regex("""(?:参考)?答案[:：]?[A-H]{1,8}|[0-9]+(?:[.][0-9]+)?|[不无非未否错除禁勿忌±+−-]""")
 
     fun missingUnits(text:String, repeated:MutableSet<String> = mutableSetOf()):Map<String,String> {
@@ -100,7 +143,7 @@ internal object LocalLineRepair {
         val units=missingUnits(page.text,repeated)
         val reviewed=page.copy(blocks=page.blocks.map {
             when {
-                it.text.trim() in repeated -> it.copy(suspect=true,disputed=true,critical=true)
+                it.text.trim() in repeated -> it.copy(suspect=true,disputed=true,critical=true,notationOnly=false)
                 it.text.trim() in units && engine.tier.repairLimit == 0 -> it.unverified()
                 else -> it
             }
@@ -135,10 +178,13 @@ internal object LocalLineRepair {
                 val confirmed=read?.let { confirm(old.text,it.text,it.charScores,units[old.text.trim()]) }
                 if (read!=null && (confirmed?.let { unresolvedKey(old.text, read.text, it) }
                         ?: critical(old.text, read.text))) {
-                    old=old.copy(suspect=true,disputed=true,critical=true)
+                    old=old.copy(suspect=true,disputed=true,critical=true,
+                        notationOnly = (!old.critical || old.notationOnly) && notationOnly(old.text, read.text))
                     blocks[i]=old
                 }
-                if(confirmed!=null) {
+                if (render != null && read != null && hdConfirms(old, read.text, read.charScores)) {
+                    blocks[i] = old.copy(critical = false, weakAlternative = true)
+                } else if(confirmed!=null) {
                     blocks[i]=old.copy(text=FormulaGuard.normalize(confirmed.text),suspect=true,disputed=true,restored=true,weakAlternative=false)
                     changed=true
                 } else if (read?.text.isNullOrBlank()) {

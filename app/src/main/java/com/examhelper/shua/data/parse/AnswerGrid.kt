@@ -6,7 +6,17 @@ internal object AnswerGrid {
     private val separator = Regex("""[\s,，、|｜;；:：]+""")
     private val number = Regex("""[1-9]\d{0,3}""")
     private val choice = Regex("""[A-H]{1,8}|正确|错误|对|错""")
-    private fun cells(line:String) = line.trim().split(separator).filter(String::isNotEmpty)
+    private val joinedHeader = Regex("""^题号(?=答案(?:\s|$))""")
+    private val mergedPairs = Regex("""(?:[1-9]\d{0,3}[A-H]){2,}""")
+    private val tightPairs = Regex("""([1-9]\d{0,3})([A-H]{1,8})""")
+    private fun cells(line:String) = joinedHeader.replace(line.trim(), "题号 ").split(separator).filter(String::isNotEmpty)
+
+    // Expand compact pairs only under an explicit vertical header, never in prose.
+    private fun verticalCells(line: String): List<String> {
+        val row = cells(line)
+        if (row.isEmpty() || !row.all { tightPairs.matches(it) }) return row
+        return row.flatMap { tightPairs.matchEntire(it)!!.groupValues.drop(1) }
+    }
     private fun validIds(ids:List<String>) = ids.size in 2..100 && ids.all(number::matches) &&
         ids.zipWithNext().all { (a,b) -> b.toInt() == a.toInt()+1 }
 
@@ -50,16 +60,27 @@ internal object AnswerGrid {
             if (vertical) {
                 var start = i
                 while (start > 0 && loose(start-1)) start--
+                // A preceding split row like "9 10 A B" is not an answer for the last question.
+                val previous = if (start > 0) cells(lines[start-1]) else emptyList()
+                val half = previous.size / 2
+                val splitRow = half >= 2 && half * 2 == previous.size &&
+                    validIds(previous.take(half)) && previous.drop(half).all(choice::matches)
+                if (splitRow) start--
                 var end = j
                 while (end < lines.size && loose(end)) end++
                 // Bare alternating pairs can also be a shifted column with the first ID missing.
-                val detached = i - start >= 4
+                val detached = splitRow || i - start >= 4
                 if (detached) unsafe.addAll(start..i)
                 if (end-j >= 2) unsafe.addAll(i until end)
                 val startRow = j
                 while (j < lines.size) {
                     if (page.matches(lines[j].trim()) || lines[j].isBlank()) { j++; continue }
-                    val row = cells(lines[j])
+                    val row = verticalCells(lines[j])
+                    if (row.size == 1 && mergedPairs.matches(row.single())) {
+                        unsafe.addAll(i..j)
+                        j++
+                        continue
+                    }
                     if (row.size < 2 || row.any { !number.matches(it) && !choice.matches(it.uppercase()) }) break
                     j++
                 }
@@ -70,7 +91,7 @@ internal object AnswerGrid {
                     val dataRows = (startRow until j).count { lines[it].isNotBlank() && !page.matches(lines[it].trim()) }
                     // A contiguous-looking suffix (2 D, 3 A, ...) after detached cells
                     // can be a shifted column. Never salvage it as a standalone table.
-                    if (detached || (dataRows >= 2 || cells(lines[startRow]).size != header.size) &&
+                    if (detached || i in unsafe || (dataRows >= 2 || verticalCells(lines[startRow]).size != header.size) &&
                         pairs.size != dataRows * (header.size/2)) unsafe.addAll(i until j)
                 }
             } else if (j < lines.size && cells(lines[j]).firstOrNull() == "答案") {
@@ -149,7 +170,7 @@ internal object AnswerGrid {
                     val columns = List(row.size/2) { mutableListOf<Pair<String,String>>() }
                     while (j<lines.size) {
                         if (page.matches(lines[j].trim()) || lines[j].isBlank()) { j++; continue }
-                        val values = cells(lines[j])
+                        val values = verticalCells(lines[j])
                         if (values.size != row.size || !values.chunked(2).all { number.matches(it[0]) && choice.matches(it[1]) }) break
                         columns.forEachIndexed { k, column -> column += values[2*k] to values[2*k+1] }
                         j++

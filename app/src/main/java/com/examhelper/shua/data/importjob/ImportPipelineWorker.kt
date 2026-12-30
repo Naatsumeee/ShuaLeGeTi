@@ -209,17 +209,21 @@ class ImportPipelineWorker(
          * 进程被杀 / 系统清理后自愈：把库里还停在 INGEST、PARSE 的任务重新排上。
          * Stage 1 有 raw_*.part + meta_*.json/sourceUri 时也能从 donePages + 1 真正续跑。
          */
-        fun reviveStale(context: Context) {
+        fun reviveStale(context: Context, startedAt: Long) {
             val app = context.applicationContext
             val dao = (app as? ShuaApp)?.container?.database?.importJobDao() ?: return
             val wm = WorkManager.getInstance(app)
             runCatching {
                 val jobs = kotlinx.coroutines.runBlocking { dao.activeJobs() }
                 for (job in jobs) {
+                    // A fresh row may be visible before saveMeta and enqueueUniqueWork.
+                    // Only recover jobs left by a previous process.
+                    if (job.createdAt >= startedAt || job.updatedAt >= startedAt) continue
                     val alive = runCatching {
                         wm.getWorkInfosByTag(job.id).get().any { !it.state.isFinished }
                     }.getOrDefault(true) // 查不到就当作还活着，宁可不补也别重复跑
                     if (alive) continue
+                    if (kotlinx.coroutines.runBlocking { dao.getById(job.id) } != job) continue
                     val raw = com.examhelper.shua.data.storage.AppStorage.importRawFile(app, job.id)
                     val meta = loadMeta(app, job.id)
                     val hasSource = meta?.stagedSourcePath?.let { File(it).exists() } == true ||

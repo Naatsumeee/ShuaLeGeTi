@@ -35,21 +35,45 @@ object PageRules {
         val margin = rect.height
         if (kotlin.math.abs(sameRow.first().box!!.left - rect.left) > margin ||
             kotlin.math.abs(sameRow.last().box!!.right - rect.right) > margin) return false
-        return original == normalize(sameRow.joinToString("") { it.text })
+        val other = normalize(sameRow.joinToString("") { it.text })
+        if (original == other) return true
+        // Chinese prose punctuation can vary between engines. Keep every number,
+        // answer letter, decimal point, sign, unit and negation in the comparison.
+        fun prose(s: String) = s.replace(Regex("""(?<=[一-龥])[,，。；;:：](?=[一-龥])"""), "")
+        return prose(original) == prose(other)
     }
 
     private fun unresolved(b: OcrBlock) = !b.restored && (b.critical || b.disputed && !b.weakAlternative)
 
+    // A small document imprint with a file identifier may itself have OCR
+    // mistakes. Keep it visible, but do not present it as a question conflict.
+    private val imprintPattern = Regex("""^([^0-9?？=℃]{4,})[）)]\s*/\s*[a-zA-Z][a-zA-Z0-9_.-]{2,}$""")
+    private val questionPrefix = Regex("""^\s*(?:[A-Ha-h][.．、:：]|[一二三四五六七八九十]+、)""")
+    private fun imprint(block: OcrBlock, height: Int): Boolean {
+        val box = block.box ?: return false
+        if (height <= 0 || box.top < height * .94f || box.height !in 1..(height / 40)) return false
+        val text = block.text.trim()
+        return "答案" !in text && !questionPrefix.containsMatchIn(text) &&
+            ('（' in text || '(' in text) && imprintPattern.matches(text)
+    }
+
+    // Even two identical crops can drop a verb in a prohibition. Flag a
+    // dangling preposition before an object, never guess the missing verb.
+    private val brokenProhibition = Regex("""(?:不能|不得|禁止|不可)\s*于\s*(?:该|此|本品|患者|儿童|孕妇|病人)""")
+
     // A row of options or several crops of a single formula must not become multiple failures.
     // Keep separate columns independent; legacy blocks without coordinates count individually.
-    fun conflict(blocks: List<OcrBlock>, layout: PageLayout = PageLayout.NONE): String {
-        if (blocks.none { it.disputed || it.critical }) return ""
+    fun conflict(blocks: List<OcrBlock>, layout: PageLayout = PageLayout.NONE, pageHeight: Int = 0): String {
+        fun incomplete(block: OcrBlock) = '于' in block.text && brokenProhibition.containsMatchIn(block.text)
+        if (blocks.none { it.disputed || it.critical || incomplete(it) }) return ""
         val rows = blocks.filter { it.box != null }.groupBy { LayoutAnalyzer.columnOf(it.box!!,layout) }
             .values.flatMap { MlKitOcrEngine.visualRows(it) } +
             blocks.filter { it.box == null }.map { listOf(it) }
         val disputed = rows.count { row -> row.any { it.disputed || it.critical } }
         val strong = rows.count { row -> row.any(::unresolved) }
-        val keys = rows.count { row -> row.any { it.critical && !it.restored } }
+        val keys = rows.count { row -> row.any {
+            incomplete(it) || (it.critical && !it.restored && !it.notationOnly && !imprint(it, pageHeight))
+        } }
         val restoredKeys = rows.count { row -> row.any { it.critical && it.restored } }
         // Grouping several clean option boxes must not lower the original evidence threshold.
         val widespread = strong >= 3 && strong * 5 >= rows.size &&
@@ -280,7 +304,7 @@ class PageAudit {
             val repair = if(order.repairedOptions) "+已恢复同行选项顺序" else ""
             val restored = selected.blocks.count { it.restored }
             val correction = if(restored>0) "+已复核修正 $restored 行" else ""
-            val conflict = PageRules.conflict(selected.blocks, selected.layout)
+            val conflict = PageRules.conflict(selected.blocks, selected.layout, selected.pageHeight)
             val fastSuspects = if (tier == OcrTier.FAST) selected.blocks.count { it.suspect } else 0
             val fastNote = if (fastSuspects > 0) "快速档有 $fastSuspects 行疑似漏字或误识，请核对原图及数字、单位、否定词" else ""
             val checked = if (verified > 0) "+双引擎核对一致 $verified 行" else ""
@@ -306,7 +330,8 @@ class PageAudit {
                 android.util.Log.i("OcrRisk", "page=$n tier=$tier limited=$limited blocks=${selected.blocks.size} " +
                     "disputed=${selected.blocks.count { it.disputed }} critical=${selected.blocks.count { it.critical }} " +
                     "keysUnrestored="+selected.blocks.count { it.critical && !it.restored }+" " +
-                    "restored=$restored verified=$verified severe=${PageRules.pauseDispatch(note)} review=${PageRules.requiresReview(note)}")
+                    "restored=$restored verified=$verified severe=${PageRules.pauseDispatch(note)} review=${PageRules.requiresReview(note)} " +
+                    "clippedNumber=${selected.blocks.count { it.clippedNumber }} weakAlt=${selected.blocks.count { it.weakAlternative }}")
             }
             save(n,note+"|"+detail+" · "+String.format(java.util.Locale.ROOT,"%.2f 秒",seconds))
             return text

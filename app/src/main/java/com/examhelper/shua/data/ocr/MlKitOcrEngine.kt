@@ -21,7 +21,9 @@ data class OcrBlock(
     val irregular: Boolean = false,
     val weakInterior: Boolean = false,
     val critical: Boolean = false,
-    val weakAlternative: Boolean = false
+    val weakAlternative: Boolean = false,
+    val clippedNumber: Boolean = false,
+    val notationOnly: Boolean = false
 )
 
 data class OcrPageResult(

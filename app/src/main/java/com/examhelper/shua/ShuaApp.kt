@@ -42,6 +42,7 @@ class ShuaApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        val startedAt = System.currentTimeMillis()
         instance = this
         runCatching { LocalDiagnostics.install(this) }
         container = AppContainer(this)
@@ -59,7 +60,7 @@ class ShuaApp : Application() {
         runCatching {
             val app = this
             Thread {
-                com.examhelper.shua.data.importjob.ImportPipelineWorker.reviveStale(app)
+                com.examhelper.shua.data.importjob.ImportPipelineWorker.reviveStale(app, startedAt)
                 com.examhelper.shua.data.knowledge.KnowledgeBuildWorker.reconcileStaleBuilds(app)
                 com.examhelper.shua.data.knowledge.AiPracticeGenerateWorker.reconcileStaleSessions(app)
             }.start()
