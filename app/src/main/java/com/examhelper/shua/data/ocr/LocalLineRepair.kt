@@ -29,24 +29,15 @@ internal object LocalLineRepair {
     // This only classifies a disagreement. Never rewrite the OCR result or
     // accept a bare C in the retained text, a product, or a changed operand.
     private val tempSuffix = Regex("""(?<=\d)C(?=[，,。；;？?]|$)""")
-    private val equation = Regex("""(?<![\d.a-zA-Z])×(?=[+-]\d+=\d)""")
+    private val temperatureStop = Regex("""(?<=[℃C])[.。](?=[一-鿿])""")
     fun notationOnly(original: String, alternate: String): Boolean {
-        if (('℃' !in original && '×' !in original) || "答案" in original || "答案" in alternate) return false
-        fun fold(s: String) = FormulaGuard.units(s).filterNot(Char::isWhitespace)
-            .replace('．', '.').replace('，', ',').trimEnd('？', '?')
-        if ('℃' in original && "体温" in original && 'C' in alternate) {
-            val a = fold(original)
-            val b = fold(alternate)
-            if (a.count { it == '℃' } >= 2 && tempSuffix.containsMatchIn(b) &&
-                a.replace("升高", "升") == tempSuffix.replace(b, "℃").replace("升高", "升")) return true
-        }
-        if ('×' in original && 'x' in alternate && "的值" in original) {
-            val a = fold(original)
-            val b = fold(alternate)
-            return equation.containsMatchIn(a) && "×的值" in a &&
-                equation.replace(a, "x").replace("×的值", "x的值") == b.replace("×的值", "x的值")
-        }
-        return false
+        if ("体温" !in original || 'C' !in alternate || "答案" in original || "答案" in alternate) return false
+        fun fold(s: String) = temperatureStop.replace(FormulaGuard.units(s).filterNot(Char::isWhitespace)
+            .replace('．', '.').replace('，', ','), ",").trimEnd('？', '?')
+        val a = fold(original)
+        val b = fold(alternate)
+        return a.count { it == '℃' } >= 2 && tempSuffix.containsMatchIn(b) &&
+            a.replace("升高", "升") == tempSuffix.replace(b, "℃").replace("升高", "升")
     }
 
     // Rereads of the same crop are not independent. Only soften a demonstrably

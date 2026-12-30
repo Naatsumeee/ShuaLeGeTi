@@ -47,7 +47,15 @@ class ImportWorkerIntegrationTest {
                     while (!header.endsWith("\r\n\r\n")) header.append(input.readUnsignedByte().toChar())
                     val length = Regex("""(?i)content-length:\s*(\d+)""").find(header)!!.groupValues[1].toInt()
                     calls.add(ByteArray(length).also(input::readFully).decodeToString())
-                    val data = """{"choices":[{"message":{"role":"assistant","content":"{\"questions\":[{\"type\":\"single\",\"number\":4,\"stem\":\"第四题\",\"options\":[{\"key\":\"A\",\"text\":\"甲\"},{\"key\":\"B\",\"text\":\"乙\"}],\"answer\":null}]}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":30,"completion_tokens":20}}""".toByteArray()
+                    val ids = Regex("""分段样本(\d+)""").findAll(calls.last())
+                        .map { match -> match.groupValues[1].toInt() }.toList()
+                    val questions = if (ids.isEmpty()) {
+                        """{"type":"single","number":4,"stem":"第四题","options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],"answer":null}"""
+                    } else ids.joinToString(",") { n ->
+                        """{"type":"single","number":$n,"stem":"分段样本$n","options":[{"key":"A","text":"甲"},{"key":"B","text":"乙"}],"answer":"A"}"""
+                    }
+                    val content = org.json.JSONObject.quote("""{"questions":[$questions]}""")
+                    val data = """{"choices":[{"message":{"role":"assistant","content":$content},"finish_reason":"stop"}],"usage":{"prompt_tokens":30,"completion_tokens":20}}""".toByteArray()
                     val stream = it.getOutputStream()
                     stream.write(("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
                         data.size + "\r\nConnection: close\r\n\r\n").toByteArray())
@@ -57,11 +65,20 @@ class ImportWorkerIntegrationTest {
         }
         try {
             val provider = db.providerDao().insert(LlmProvider(name="test",baseUrl="http://127.0.0.1:"+server.localPort+"/v1",apiKey="local",model="fake"))
-            for (review in listOf(false, true)) {
+            for (option in listOf(0, 10, 21)) {
+                val review = option == 10
                 val id = UUID.randomUUID().toString()
                 val store = ReviewStore(app,id)
-                store.initializeOptions(if (review) 10 else 0)
+                store.initializeOptions(option)
                 store.raw.writeText("[[PG:1]]\n4. 第四题\nA.甲\nB.乙\n誉素答案\n9 10 A B\n题号答案\n1A 2B 3C 4D\n11C12D")
+                if (option == 21) {
+                    store.raw.writeText((1..124).joinToString("\n") { page ->
+                        "[[PG:$page]]\n" + (1..8).joinToString("\n") { j ->
+                            val n = (page-1)*8+j
+                            "$n. 分段样本$n，检查恢复后的题序和重复请求。\nA.甲\nB.乙\n答案：A"
+                        }
+                    })
+                }
                 db.importJobDao().upsert(ImportJob(id,"test","test.pdf"))
                 val input = workDataOf("jobId" to id, "bankName" to "test", "providerId" to provider)
                 val executor = Executor { it.run() }
@@ -81,6 +98,35 @@ class ImportWorkerIntegrationTest {
                 }
                 val job = runWorker()
                 assertEquals(job.message, "DONE", job.stage)
+                if (option == 21) {
+                    val plan = store.plan(store.raw.readText()).filter { it.text.isNotBlank() }
+                    val count = plan.size
+                    assertTrue(count >= 3)
+                    fun assertNoReplay() {
+                        val sent = calls.drop(before)
+                        assertEquals(count, sent.size)
+                        assertEquals(count, sent.distinct().size)
+                    }
+                    assertNoReplay()
+                    val expected = JsonCodec.readParsedLines(store.parsed)
+                    assertEquals((1..992).map { "分段样本$it" }, expected.map { it.stem })
+                    assertTrue(expected.all { it.answer == "A" })
+                    // Incomplete writer output with all receipts durable.
+                    store.parsed.writeText(JsonCodec.encodeParsedLines(expected.take(1)))
+                    assertEquals("DONE", runWorker().stage)
+                    assertEquals(expected, JsonCodec.readParsedLines(store.parsed))
+                    assertNoReplay()
+                    // Unknown middle request must never be silently reissued.
+                    store.dir.listFiles()!!.single { it.name.startsWith("early-1-") }.writeText("")
+                    store.parsed.writeText("")
+                    val partial = runWorker()
+                    assertTrue(partial.parseReportJson.orEmpty().contains("结果未知"))
+                    val kept = JsonCodec.readParsedLines(store.parsed)
+                    assertEquals(expected.filterNot { it.chunkIndex == 1 }, kept)
+                    assertNoReplay()
+                    assertEquals(count, db.aiUsageDao().forImport("import:$id").size)
+                    continue
+                }
                 assertEquals(before + 1, calls.size)
                 assertFalse("4D" in calls.last() || "11C12D" in calls.last())
                 assertTrue(JsonCodec.readParsedLines(store.parsed).single().answer.isNullOrBlank())

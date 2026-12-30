@@ -140,6 +140,7 @@ private class RapidOcrWorker(
             val xs = tb.boxPoint.map { it.x }
             val ys = tb.boxPoint.map { it.y }
             val review = LineReview.check(tb.text,tb.alternate,tb.alternateScores)
+            val retained = FormulaGuard.normalize(review.text)
             // A spacing gap or weak interior glyph needs a review target even
             // when it wasn't selected for the fast profile's bounded second read.
             val fastRisk = tier == OcrTier.FAST && (
@@ -148,14 +149,14 @@ private class RapidOcrWorker(
                         j in 1 until tb.charScores.lastIndex && tb.charScores[j] < .65f
                     })
             OcrBlock(
-                text = FormulaGuard.normalize(review.text),
+                text = retained,
                 restored = review.restored,
                 disputed = review.uncertain,
                 weakAlternative = review.uncertain && !review.restored && tb.boxScore >= .8f &&
                     LineReview.weakAlternative(tb.text, tb.charScores, tb.alternate, tb.alternateScores),
                 clippedNumber = review.uncertain && tb.boxScore >= .9f &&
                     LocalLineRepair.clippedAlternative(tb.text, tb.alternate, tb.charScores, tb.alternateScores),
-                notationOnly = review.uncertain && LocalLineRepair.notationOnly(tb.text, tb.alternate),
+                notationOnly = review.uncertain && LocalLineRepair.notationOnly(retained, tb.alternate),
                 critical = LocalLineRepair.unresolvedKey(tb.text, tb.alternate, review),
                 irregular = tb.angleIndex != 1 && tb.gap,
                 weakInterior = tb.angleIndex != 1 &&

@@ -48,12 +48,16 @@ object PageRules {
     // A small document imprint with a file identifier may itself have OCR
     // mistakes. Keep it visible, but do not present it as a question conflict.
     private val imprintPattern = Regex("""^([^0-9?？=℃]{4,})[）)]\s*/\s*[a-zA-Z][a-zA-Z0-9_.-]{2,}$""")
+    // Running header: document label / file identifier / page number.
+    private val pageLabel = Regex("""^[一-鿿]{2,12}\s*/\s*[A-Za-z][\w.-]{2,}\s*/\s*\d{1,4}$""")
     private val questionPrefix = Regex("""^\s*(?:[A-Ha-h][.．、:：]|[一二三四五六七八九十]+、)""")
     private fun imprint(block: OcrBlock, height: Int): Boolean {
         val box = block.box ?: return false
-        if (height <= 0 || box.top < height * .94f || box.height !in 1..(height / 40)) return false
+        if (height <= 0 || box.height !in 1..(height / 40)) return false
         val text = block.text.trim()
-        return "答案" !in text && !questionPrefix.containsMatchIn(text) &&
+        if ("答案" in text || questionPrefix.containsMatchIn(text)) return false
+        if (box.bottom <= height * .12f && pageLabel.matches(text)) return true
+        return box.top >= height * .94f &&
             ('（' in text || '(' in text) && imprintPattern.matches(text)
     }
 
@@ -64,7 +68,8 @@ object PageRules {
     // A row of options or several crops of a single formula must not become multiple failures.
     // Keep separate columns independent; legacy blocks without coordinates count individually.
     fun conflict(blocks: List<OcrBlock>, layout: PageLayout = PageLayout.NONE, pageHeight: Int = 0): String {
-        fun incomplete(block: OcrBlock) = '于' in block.text && brokenProhibition.containsMatchIn(block.text)
+        fun incomplete(block: OcrBlock) = LineReview.incompleteVariable(block.text) ||
+            ('于' in block.text && brokenProhibition.containsMatchIn(block.text))
         if (blocks.none { it.disputed || it.critical || incomplete(it) }) return ""
         val rows = blocks.filter { it.box != null }.groupBy { LayoutAnalyzer.columnOf(it.box!!,layout) }
             .values.flatMap { MlKitOcrEngine.visualRows(it) } +

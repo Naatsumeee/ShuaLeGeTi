@@ -12,7 +12,28 @@ internal data class LineReview(val text:String, val restored:Boolean=false, val 
         private val xEquation = Regex("""×(?=\s*[+\-]\s*\d+\s*=)""")
         private val xReference = Regex("""×(?=\s*的值)""")
 
+        // Match a single linear equation and its reference. Never replace multiplication
+        // in an arbitrary expression. Both crops must agree on the entire equation.
+        private val linear = Regex("""^(?:\d{1,4}[.、])?(?:若|设|已知)([x×])[+-]\d+=\d+[,。.]?(?:则|求)([x×])的值(?:是)?(?:多少|为多少)?[?。]?$""")
+        private val clauseStop = Regex("""[.。](?=则|求)""")
+        private fun equationText(s: String) = s.filterNot(Char::isWhitespace).map { it.fold() }
+            .joinToString("").replace(clauseStop, ",").trimEnd('?')
+
+        fun incompleteVariable(s: String) = '×' in s && "的值" in s && linear.matches(equationText(s))
+
+        private fun variableRepair(original: String, tight: String, scores: FloatArray): LineReview? {
+            if (!incompleteVariable(original) || tight.isBlank() || tight.length != scores.size) return null
+            val a = equationText(original)
+            val b = equationText(tight)
+            if (a.replace('×','x') != b.replace('×','x')) return null
+            val lhs = linear.matchEntire(a)!!.groupValues[1]
+            if (lhs != "x" && (linear.matchEntire(b)?.groupValues?.get(1) != "x" ||
+                    (scores.getOrNull(tight.indexOf('x')) ?: 0f) < .55f)) return null
+            return LineReview(original.replace('×','x'), restored = true, uncertain = true)
+        }
+
         fun check(original:String, tight:String, scores:FloatArray):LineReview {
+            variableRepair(original, tight, scores)?.let { return it }
             val result = compare(original,tight,scores)
             if (!result.uncertain || result.restored || tight.length!=scores.size) return result
             // Require the same variable twice and a corroborating crop. Never

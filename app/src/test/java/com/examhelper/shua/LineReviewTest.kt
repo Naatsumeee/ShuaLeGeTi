@@ -115,7 +115,7 @@ class LineReviewTest {
         }
         assertFalse(LocalLineRepair.notationOnly(b, a))
         assertFalse(LocalLineRepair.notationOnly("A.37℃", "A.37C"))
-        assertTrue(LocalLineRepair.notationOnly("若×+6= 38，则×的值是多少？","若x+6=38，则×的值是多少？"))
+        assertFalse(LocalLineRepair.notationOnly("若×+6= 38，则×的值是多少？","若x+6=38，则×的值是多少？"))
         assertFalse(LocalLineRepair.notationOnly("若×+6=38，则×的值是多少？","若x-6=38，则×的值是多少？"))
         assertFalse(LocalLineRepair.notationOnly("求3×4的值", "求3x4的值"))
         val block = OcrBlock(a, null, critical=true, disputed=true, notationOnly=true)
@@ -123,6 +123,42 @@ class LineReviewTest {
         assertFalse(PageRules.requiresReview(PageRules.conflict(listOf(block))))
         assertTrue(PageRules.pauseDispatch(PageRules.conflict(List(3) { block })))
         assertTrue(PageRules.requiresReview(PageRules.conflict(listOf(block, block.copy(notationOnly=false)))))
+    }
+
+    @Test fun variableNeedsAnActualReadAndMatchingEquation() {
+        val raw = "4.若×+6= 42，则×的值是多少？"
+        val alt = "4.若x+6=42，则×的值是多少？"
+        assertEquals("4.若x+6= 42，则x的值是多少？", compare(raw, alt).text)
+        assertEquals("若x+7=42，则x的值是多少？", compare("若x+7=42，则×的值是多少？",
+            "若×+7=42，则×的值是多少？").text)
+        for (other in listOf(raw, "", alt.replace("+", "-"), alt.replace("42", "43"),
+            alt.replace("42", "4.2"), alt.replace("则", "则不"))) {
+            assertEquals(raw, compare(raw, other).text)
+        }
+        assertEquals(raw, LineReview.check(raw, alt, FloatArray(alt.length) { .1f }).text)
+        val risk = PageRules.conflict(listOf(OcrBlock(raw, null, restored=true, notationOnly=true)))
+        assertTrue(PageRules.requiresReview(risk))
+        assertFalse(PageRules.pauseDispatch(risk))
+        assertFalse(LineReview.incompleteVariable("若3×4=12，则3×4的值是多少？"))
+        assertFalse(LineReview.incompleteVariable("若x+6=42，则x的值是多少？"))
+    }
+
+    @Test fun headerPageNumberNeverHidesBodyNumbers() {
+        val label = OcrBlock("模拟试卷 / exam_3 / 2",Box(120,90,350,116),critical=true,disputed=true)
+        fun key(b:OcrBlock) = PageRules.requiresReview(PageRules.conflict(listOf(b),pageHeight=1500))
+        assertFalse(key(label))
+        assertTrue(key(label.copy(box=Box(120,700,350,726))))
+        assertTrue(key(label.copy(text="答案 / exam_3 / 2")))
+        assertTrue(key(label.copy(text="每日剂量 2mg / 3")))
+    }
+
+    @Test fun temperaturePunctuationOnlyAfterCompleteRetainedUnits() {
+        val alt = "3.体温记录为36.8C，较前升高0.5C.原体温是多少？"
+        val raw = "3.体温记录为36.8C，较前升0.5℃，原体温是多少？"
+        assertFalse(LocalLineRepair.notationOnly(raw, alt))
+        assertTrue(LocalLineRepair.notationOnly(FormulaGuard.normalize(raw), alt))
+        assertFalse(LocalLineRepair.notationOnly(FormulaGuard.normalize(raw), alt.replace("0.5","05")))
+        assertFalse(LocalLineRepair.notationOnly(FormulaGuard.normalize(raw), alt.replace("升","未升")))
     }
 
     @Test fun lostVerbInProhibitionStillWarnsWhenFooterIsDiscounted() {
