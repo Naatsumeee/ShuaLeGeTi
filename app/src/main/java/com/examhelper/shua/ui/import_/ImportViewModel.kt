@@ -1,5 +1,6 @@
 package com.examhelper.shua.ui.import_
 
+import com.examhelper.shua.data.importjob.replaceTextAtomically
 import android.app.Application
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -57,6 +58,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val rotationDeg: Int = 0,
         val quad: FloatArray? = null,
         val autoDetected: Boolean = false,
+        val tilt: Float = 0f,
+        val qualityWarning: String = "",
         val previewPath: String? = null,
         val processedThumbPath: String? = null
     )
@@ -95,7 +98,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val concurrency: Int = 4,
         /** 本次导入使用的 OCR 引擎 */
         val ocrEngine: String = com.examhelper.shua.data.settings.OcrEngine.RAPID_OCR,
+        val pdfMode:Int=0,
+        val checkFirst:Boolean=false,
+        val overlapAi:Boolean=false,
         val rapidOcrConcurrency: Int = 1,
+        val ocrTier: com.examhelper.shua.data.ocr.OcrTier = com.examhelper.shua.data.ocr.OcrTier.PRECISE,
         val ocrFingerprint: String? = null,
         val cachedOcrAt: Long? = null,
         val checkingOcrCache: Boolean = false,
@@ -132,7 +139,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val replaceSingle: Boolean
     )
 
-    private val _state = MutableStateFlow(UiState())
+    private val strategy = application.getSharedPreferences("import_strategy", android.content.Context.MODE_PRIVATE)
+    // Only overlap is a lasting preference. Manual review belongs to one import.
+    private fun freshState() = UiState(overlapAi = strategy.getInt("mode", 0) == 2)
+    private val _state = MutableStateFlow(freshState())
     val state: StateFlow<UiState> = _state
 
     private val container = (application as ShuaApp).container
@@ -157,6 +167,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 // 尊重设置页选的引擎，别把用户的选择覆盖成默认值
                 ocrEngine = prefs.ocrEngine,
                 rapidOcrConcurrency = prefs.rapidOcrConcurrency,
+                ocrTier = prefs.ocrTier,
                 providersReady = providers.any { it.enabled }
             )
             // 自动恢复进行中的任务（切走/重开后回来自动续上；不恢复批量新增临时任务）
@@ -173,14 +184,23 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** 恢复某个已有任务（从题库 banner 点入） */
+    fun options(mode:Int, check:Boolean, overlap:Boolean = _state.value.overlapAi) {
+        if (!check && mode != 2) strategy.edit().putInt("mode", if (overlap) 2 else 0).apply()
+        _state.value = _state.value.copy(pdfMode=mode,checkFirst=check,overlapAi=overlap)
+    }
+    private fun persist(uri:Uri):Boolean = runCatching {
+        getApplication<Application>().contentResolver.takePersistableUriPermission(uri,android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        true
+    }.getOrDefault(false)
+
     fun resumeJob(jobId: String) {
         viewModelScope.launch {
             val job = jobDao.getById(jobId) ?: return@launch
             val preview = readPreview(job)
             _state.value = _state.value.copy(
                 stage = when (job.stage) {
-                    "DONE" -> Stage.PREVIEW
-                    "CANCELED" -> if (preview.isEmpty()) Stage.IDLE else Stage.PREVIEW
+                    "DONE","REVIEW" -> Stage.PREVIEW
+                    "CANCELED" -> Stage.PREVIEW
                     "FAILED" -> Stage.PREVIEW
                     else -> Stage.RUNNING
                 },
@@ -399,12 +419,16 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                         previewFile.outputStream().use { previewBmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
                     }
                     val quad = runCatching { DocumentScanner.detectQuad(previewBmp) }.getOrNull()
+                    val pixels = IntArray(previewBmp.width * previewBmp.height)
+                    previewBmp.getPixels(pixels, 0, previewBmp.width, 0, 0, previewBmp.width, previewBmp.height)
+                    val quality = PhotoQuality.inspect(previewBmp.width, previewBmp.height, pixels)
                     previewBmp.recycle()
                     val currentState = _state.value
                     val resolvedQuad = quad ?: DocumentQuadGeometry.FULL_QUAD.copyOf()
                     val thumbPath = renderProcessedThumb(
                         previewPath = previewFile.absolutePath,
                         quad = resolvedQuad,
+                        tilt = quality.degrees,
                         autoDewarp = currentState.autoDewarp,
                         rotationDeg = page.rotationDeg,
                         filter = currentState.scanFilter
@@ -416,6 +440,8 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                                     it.copy(
                                         quad = resolvedQuad,
                                         autoDetected = quad != null,
+                                        tilt = quality.degrees,
+                                        qualityWarning = quality.warning,
                                         previewPath = previewFile.absolutePath,
                                         processedThumbPath = thumbPath
                                     )
@@ -514,6 +540,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     private fun renderProcessedThumb(
         previewPath: String,
         quad: FloatArray?,
+        tilt: Float,
         autoDewarp: Boolean,
         rotationDeg: Int,
         filter: ScanFilterMode
@@ -530,7 +557,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             val (w, h) = DocumentQuadGeometry.targetSize(src.width, src.height, rotationDeg, activeQuad, maxSide = 480)
             val dst = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
             try {
-                if (!DocumentScanner.processPage(src, dst, activeQuad, filter.nativeMode, rotationDeg)) {
+                if (!DocumentScanner.processPage(src, dst, activeQuad, filter.nativeMode, rotationDeg, if (autoDewarp) tilt else 0f)) {
                     return null
                 }
                 val file = AppStorage.newScanTempImage(getApplication())
@@ -552,6 +579,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             val newThumb = renderProcessedThumb(
                 previewPath = previewPath,
                 quad = page.quad,
+                tilt = page.tilt,
                 autoDewarp = s.autoDewarp,
                 rotationDeg = page.rotationDeg,
                 filter = s.scanFilter
@@ -581,6 +609,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                 val newThumb = renderProcessedThumb(
                     previewPath = previewPath,
                     quad = page.quad,
+                    tilt = page.tilt,
                     autoDewarp = s.autoDewarp,
                     rotationDeg = page.rotationDeg,
                     filter = s.scanFilter
@@ -616,7 +645,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
             val activeQuad = quad?.takeIf { !DocumentQuadGeometry.isNearFullFrame(it) }
             val (w, h) = DocumentQuadGeometry.targetSize(src.width, src.height, rotationDeg, activeQuad, maxSide = 960)
             val dst = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            val ok = DocumentScanner.processPage(src, dst, activeQuad, filter.nativeMode, rotationDeg)
+            val ok = DocumentScanner.processPage(src, dst, activeQuad, filter.nativeMode, rotationDeg, if (_state.value.autoDewarp) page.tilt else 0f)
             if (ok) dst else { dst.recycle(); null }
         } finally {
             src.recycle()
@@ -648,13 +677,14 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                             )
                             val dst = Bitmap.createBitmap(dstW, dstH, Bitmap.Config.ARGB_8888)
                             try {
-                                DocumentScanner.processPage(
+                                check(DocumentScanner.processPage(
                                     srcBitmap = src,
                                     dstBitmap = dst,
                                     corners = corners,
                                     mode = s.scanFilter.nativeMode,
-                                    rotationDeg = page.rotationDeg
-                                )
+                                    rotationDeg = page.rotationDeg,
+                                    tilt = if (s.autoDewarp) page.tilt else 0f
+                                )) { "扫描处理失败，请检查原图" }
                                 val outFile = File(dir, "%04d.jpg".format(idx + 1))
                                 outFile.outputStream().use { dst.compress(Bitmap.CompressFormat.JPEG, 94, it) }
                                 if (pdfDoc != null && paint != null) {
@@ -752,13 +782,14 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     /** 从编辑页「在此批量新增」进入时，锁定目标题库、插入下标与目标章节。 */
     fun prepareInsertTarget(bankId: Long, insertAt: Int, insertChapter: String?) {
         val cleanChapter = insertChapter?.trim()?.takeIf { it.isNotEmpty() }
-        _state.value = UiState(
+        _state.value = freshState().copy(
             targetBankId = bankId,
             insertAt = insertAt,
             insertChapter = cleanChapter,
             providersReady = _state.value.providersReady,
             concurrency = _state.value.concurrency,
             ocrEngine = _state.value.ocrEngine,
+            ocrTier = _state.value.ocrTier,
             rapidOcrConcurrency = _state.value.rapidOcrConcurrency
         )
         viewModelScope.launch {
@@ -852,10 +883,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun cancelChoosing() {
-        _state.value = UiState(
+        _state.value = freshState().copy(
             providersReady = _state.value.providersReady,
             concurrency = _state.value.concurrency,
             ocrEngine = _state.value.ocrEngine,
+            ocrTier = _state.value.ocrTier,
             rapidOcrConcurrency = _state.value.rapidOcrConcurrency,
             targetBankId = _state.value.targetBankId,
             targetBankName = _state.value.targetBankName,
@@ -888,7 +920,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val batchDir = current.pendingImageBatchDir
         val pendingRaw = current.pendingRawText
         if (queue.isEmpty() && uri == null && batchDir == null && pendingRaw == null) return
-        if (queue.isEmpty() && (current.checkingOcrCache ||
+        if (queue.isEmpty() && current.pdfMode == 0 && (current.checkingOcrCache ||
                 (current.cachedOcrAt != null && !current.ocrChoiceResolved))
         ) return
         val s = _state.value
@@ -925,6 +957,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     if (firstJobId == null) firstJobId = jid
                     batchIds += jid
                     val stagedPath = withContext(Dispatchers.IO) {
+                        if (persist(item.uri)) return@withContext null
                         val ext = item.displayName.substringBefore(" · 第").substringAfterLast('.', "bin")
                         val target = AppStorage.importStagedSourceFile(getApplication(), jid, ext)
                         runCatching {
@@ -946,6 +979,12 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                             extractImages = s.extractImages
                         )
                     )
+                    if(item.displayName.contains(".pdf",true) || item.displayName.substringAfterLast('.').lowercase() in listOf("jpg","jpeg","webp","png"))
+                        com.examhelper.shua.data.importjob.ReviewStore(getApplication(),jid).initializeOptions(s.pdfMode + when {
+                            s.checkFirst -> 10
+                            s.overlapAi && s.pdfMode != 2 && effectiveParseMode == "ai" -> 20
+                            else -> 0
+                        }, s.ocrTier)
                     ImportPipelineWorker.enqueue(
                         context = getApplication(),
                         jobId = jid,
@@ -957,6 +996,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                         concurrency = s.concurrency,
                         ocrEngine = ocrEngine,
                         ocrConcurrency = ocrConcurrency,
+                        ocrFingerprint = if(item.displayName.contains(".pdf",true)) withContext(Dispatchers.IO){OcrCache.fingerprint(getApplication(),item.uri)} else null,
                         imageBatchDir = null,
                         extractImages = s.extractImages,
                         dedupOnImport = s.dedupOnImport,
@@ -998,9 +1038,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     AppStorage.importRawFile(getApplication(), jobId).writeText(pendingRaw)
                 }
             }
-            val stagedPath = if (uri != null && s.sourceName.lowercase().endsWith(".pdf")) {
+            val stagedPath = if (uri != null && s.sourceName.substringAfterLast('.').lowercase() in listOf("pdf","jpeg","png","webp","jpg")) {
                 withContext(Dispatchers.IO) {
-                    val target = AppStorage.importStagedSourceFile(getApplication(), jobId, "pdf")
+                    if (persist(uri)) return@withContext null
+                    val target = AppStorage.importStagedSourceFile(getApplication(), jobId, s.sourceName.substringAfterLast('.',"bin"))
                     runCatching {
                         getApplication<Application>().contentResolver.openInputStream(uri)?.use { input ->
                             target.outputStream().use { input.copyTo(it) }
@@ -1018,6 +1059,12 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     extractImages = s.extractImages
                 )
             )
+            if(batchDir!=null || uri!=null && (s.sourceName.contains(".pdf",true) || s.sourceName.substringAfterLast('.').lowercase() in listOf("jpg","jpeg","webp","png")))
+                com.examhelper.shua.data.importjob.ReviewStore(getApplication(),jobId).initializeOptions(s.pdfMode + when {
+                    s.checkFirst -> 10
+                    s.overlapAi && s.pdfMode != 2 && effectiveParseMode == "ai" -> 20
+                    else -> 0
+                }, s.ocrTier)
             ImportPipelineWorker.enqueue(
                 context = getApplication(),
                 jobId = jobId, uri = uri,
@@ -1054,6 +1101,12 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun setOcrTier(tier: com.examhelper.shua.data.ocr.OcrTier) {
+        if (tier == _state.value.ocrTier) return
+        _state.value = _state.value.copy(ocrTier = tier)
+        setOcrEngine(_state.value.ocrEngine)
+    }
+
     fun setOcrEngine(v: String) {
         _state.value = _state.value.copy(
             ocrEngine = v,
@@ -1074,10 +1127,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
 
     private fun refreshOcrCache(uri: Uri, engine: String) {
         val version = ++ocrCacheCheckVersion
+        val cacheKey = _state.value.ocrTier.cacheKey(engine)
         viewModelScope.launch {
-            val fingerprint = withContext(Dispatchers.IO) { OcrCache.fingerprint(getApplication(), uri) }
+            val fingerprint = _state.value.ocrFingerprint ?: withContext(Dispatchers.IO) { OcrCache.fingerprint(getApplication(), uri) }
             val cachedAt = withContext(Dispatchers.IO) {
-                OcrCache.find(getApplication(), fingerprint, engine)?.createdAt
+                OcrCache.find(getApplication(), fingerprint, cacheKey)?.createdAt
             }
             if (version != ocrCacheCheckVersion || _state.value.pendingUri != uri) return@launch
             val hit = fingerprint != null && cachedAt != null
@@ -1135,7 +1189,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     }
                     val allCanceled = ordered.all { it.stage == "CANCELED" }
                     _state.value = _state.value.copy(
-                        job = doneJobs.lastOrNull() ?: ordered.last(),
+                        job = ordered.firstOrNull { it.stage=="REVIEW" } ?: doneJobs.lastOrNull() ?: ordered.last(),
                         batchJobs = ordered,
                         preview = mergedPreview,
                         log = newLog,
@@ -1176,10 +1230,10 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     parseReport = ParseReport.decode(job.parseReportJson),
                     log = newLog,
                     stage = when {
-                        job.stage == "DONE" -> Stage.PREVIEW
+                        job.stage == "DONE" || job.stage=="REVIEW" -> Stage.PREVIEW
                         job.stage == "INGEST" || job.stage == "PARSE" -> Stage.RUNNING
                         job.stage == "FAILED" -> Stage.PREVIEW
-                        job.stage == "CANCELED" -> if (preview.isEmpty()) Stage.IDLE else Stage.PREVIEW
+                        job.stage == "CANCELED" -> Stage.PREVIEW
                         else -> _state.value.stage
                     }
                 )
@@ -1223,10 +1277,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
                     }
                 }
             }
-            _state.value = UiState(
+            _state.value = freshState().copy(
                 providersReady = _state.value.providersReady,
                 concurrency = _state.value.concurrency,
                 ocrEngine = _state.value.ocrEngine,
+                ocrTier = _state.value.ocrTier,
                 rapidOcrConcurrency = _state.value.rapidOcrConcurrency
             )
             onCanceled?.invoke()
@@ -1234,12 +1289,25 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     /** 取消后继续 / 失败段重跑（从 meta_*.json 恢复原始参数与页段） */
-    fun resumeJob() {
-        val jid = _state.value.jobId ?: return
+    fun restart(job:ImportJob, confirmed: Boolean = false, selected: Set<Int>? = null) {
+        val jid=job.id
         val s = _state.value
-        val job = _state.value.job
         viewModelScope.launch {
-            val meta = ImportPipelineWorker.loadMeta(getApplication(), jid)
+            if(jobDao.getById(job.id)?.stage in listOf("INGEST","PARSE")) return@launch
+            val meta = ImportPipelineWorker.loadMeta(getApplication(), jid) ?: run {
+                _state.value = _state.value.copy(error = "任务配置已失效，请重新选择文件导入")
+                return@launch
+            }
+            if (confirmed) withContext(Dispatchers.IO) {
+                val dir = AppStorage.reviewDir(getApplication(),jid)
+                val selection = File(dir,"retry-selection")
+                if (selected == null) selection.delete()
+                else run {
+                    selection.replaceTextAtomically(selected.joinToString(","))
+                }
+                com.examhelper.shua.data.importjob.EarlyChunks.retryFailed(dir, selected)
+            }
+            jobDao.upsert(job.copy(stage="PARSE",message="等待解析",errorMessage=null))
             ImportPipelineWorker.enqueue(
                 context = getApplication(),
                 jobId = jid,
@@ -1266,7 +1334,7 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
     fun save(onDone: () -> Unit) {
         val s = _state.value
         val job = s.job
-        if (s.stage == Stage.SAVING) return
+        if (s.stage == Stage.SAVING || s.job?.stage=="REVIEW" || s.batchJobs.any { it.stage=="REVIEW" }) return
 
         // 批量队列模式：所有已完成文件统一按队列顺序落库
         if (s.batchJobIds.size > 1 && s.batchJobs.isNotEmpty()) {
@@ -1389,10 +1457,11 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         val s = _state.value
         val jid = s.jobId ?: s.job?.id
         if (jid == null) {
-            _state.value = UiState(
+            _state.value = freshState().copy(
                 providersReady = s.providersReady,
                 concurrency = s.concurrency,
                 ocrEngine = s.ocrEngine,
+                ocrTier = s.ocrTier,
                 rapidOcrConcurrency = s.rapidOcrConcurrency,
                 targetBankId = s.targetBankId,
                 targetBankName = s.targetBankName,
@@ -1404,14 +1473,20 @@ class ImportViewModel(application: Application) : AndroidViewModel(application) 
         }
         ImportPipelineWorker.cancel(getApplication(), jid)
         viewModelScope.launch {
-            val job = s.job ?: jobDao.getById(jid)
+            for(other in s.batchJobs.filter { it.id!=jid }) {
+                ImportPipelineWorker.cancel(getApplication(),other.id)
+                cleanupJobFiles(other)
+                jobDao.delete(other.id)
+            }
+            val job = jobDao.getById(jid)
             if (job != null) cleanupJobFiles(job)
             com.examhelper.shua.data.storage.AppStorage.deleteImportArtifacts(getApplication(), jid)
             jobDao.delete(jid)
-            _state.value = UiState(
+            _state.value = freshState().copy(
                 providersReady = s.providersReady,
                 concurrency = s.concurrency,
                 ocrEngine = s.ocrEngine,
+                ocrTier = s.ocrTier,
                 rapidOcrConcurrency = s.rapidOcrConcurrency,
                 targetBankId = s.targetBankId,
                 targetBankName = s.targetBankName,

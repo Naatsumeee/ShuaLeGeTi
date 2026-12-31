@@ -86,6 +86,9 @@ cv::RotatedRect unClip(std::vector<cv::Point2f> box, float unClipRatio);
 std::vector<float>
 substractMeanNormalize(cv::Mat &src, const float *meanVals, const float *normVals);
 
+void normalizeInto(cv::Mat &src, const float *meanVals, const float *normVals,
+                   std::vector<float> &inputTensorValues);
+
 std::vector<int> getAngleIndexes(std::vector<Angle> &angles);
 
 std::vector<Ort::AllocatedStringPtr> getInputNames(Ort::Session *session);

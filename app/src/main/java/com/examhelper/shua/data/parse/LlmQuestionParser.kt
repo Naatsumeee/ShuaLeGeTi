@@ -65,7 +65,7 @@ class LlmQuestionParser(
         provider: LlmProvider,
         chunk: String,
         onDelta: ((String) -> Unit)? = null
-    ): List<QuestionDto> = parseChunk(provider, chunk, onDelta = onDelta)
+    ): List<QuestionDto> = parseChunk(provider, chunk, singleRequest = true, onDelta = onDelta)
 
     /**
      * 本次解析累计的 token 用量。AI 解析同样计费，后台任务要靠它把
@@ -98,7 +98,7 @@ class LlmQuestionParser(
         rawText: String,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): List<ParsedQuestion> {
-        val chunks = ChunkPlanner.plan(rawText, CHUNK_SIZE)
+        val chunks = ChunkPlanner.plan(AnswerGrid.forBinding(rawText), CHUNK_SIZE)
         val all = mutableListOf<ParsedQuestion>()
         chunks.forEachIndexed { i, chunk ->
             val fixed = parseChunk(provider, chunk.text)
@@ -119,6 +119,7 @@ class LlmQuestionParser(
         provider: LlmProvider,
         chunk: String,
         depth: Int = 0,
+        singleRequest: Boolean = false,
         onDelta: ((String) -> Unit)? = null
     ): List<QuestionDto> {
         // 有 onDelta 就走流式：导入页要把「模型正在写什么」实时显示出来。
@@ -157,16 +158,24 @@ class LlmQuestionParser(
         } catch (e: Exception) {
             // 长块超时不要直接判整块失败：把块对半交给子调用，既缩短单次等待，
             // 也让已成功的半块落入缓存。认证/参数错误仍原样抛出，交给上层停止。
-            if (isTimeoutLike(e) && depth < MAX_SPLIT_DEPTH && chunk.length >= MIN_SPLIT_CHARS) {
+            if (!singleRequest && isTimeoutLike(e) && depth < MAX_SPLIT_DEPTH && chunk.length >= MIN_SPLIT_CHARS) {
                 val halves = ChunkPlanner.plan(chunk, chunk.length / 2, overlapLines = 8)
                 if (halves.size >= 2) {
-                    return halves.flatMap { parseChunk(provider, it.text, depth + 1, onDelta) }
+                    return halves.flatMap { parseChunk(provider, it.text, depth + 1, onDelta = onDelta) }
                 }
             }
             throw e
         }
-        val parsed = decodeQuestions(result.content)
         recordUsage(result.usage)
+        if (singleRequest) {
+            val body = stripCodeFence(result.content)
+            val start = body.indexOfFirst { it == '{' || it == '[' }
+            val end = maxOf(body.lastIndexOf('}'),body.lastIndexOf(']'))
+            if (result.truncated || start < 0 || end <= start ||
+                runCatching { json.parseToJsonElement(body.substring(start,end+1)) }.isFailure)
+                throw IncompleteModelResponseException("模型输出被截断或结构不完整")
+        }
+        val parsed = decodeQuestions(result.content)
         if (parsed.isNotEmpty()) return parsed
         // 明确返回空数组可以进入离线兜底；只有残缺/非法 JSON 才值得重试。
         // 早先把 `{"` 这种半截响应当正常空结果，外层不会再发起非流式请求，
@@ -175,7 +184,7 @@ class LlmQuestionParser(
         if (result.truncated && depth < MAX_SPLIT_DEPTH && chunk.length >= MIN_SPLIT_CHARS) {
             val halves = ChunkPlanner.plan(chunk, chunk.length / 2)
             if (halves.size >= 2) {
-                return halves.flatMap { parseChunk(provider, it.text, depth + 1, onDelta) }
+                return halves.flatMap { parseChunk(provider, it.text, depth + 1, onDelta = onDelta) }
             }
         }
         val snippet = result.content.trim().replace(Regex("""\s+"""), " ").take(120)
@@ -564,10 +573,11 @@ class LlmQuestionParser(
             chapterOf: (T) -> String? = { null },
             numberOf: (T) -> Int? = { null },
             sharedOptionsOf: (T) -> List<QuestionOption> = { emptyList() },
-            objectiveTypeOf: (T) -> Boolean = { optionsOf(it).size >= 2 }
+            typeOf: (T) -> QuestionType?
         ) {
             if (list.none { answerOf(it).isNullOrBlank() }) return
             val items = list.map { it ->
+                val type = typeOf(it)
                 AnswerBinder.Item(
                     chapter = chapterOf(it),
                     stem = stemOf(it),
@@ -576,9 +586,9 @@ class LlmQuestionParser(
                     optionKeys = (optionsOf(it) + sharedOptionsOf(it))
                         .map { o -> o.key }.toSet(),
                     number = numberOf(it),
-                    // 题型是客观题就占着答案表的题号，哪怕 OCR 把选项整块吃掉 ——
-                    // 否则它会从序号里消失，后面所有题集体前移一位。
-                    objectiveType = objectiveTypeOf(it)
+                    objectiveType = type == QuestionType.SINGLE || type == QuestionType.MULTIPLE || type == QuestionType.JUDGE,
+                    multipleAllowed = type == QuestionType.MULTIPLE,
+                    judge = type == QuestionType.JUDGE
                 )
             }
             val bound = AnswerBinder.bind(rawText, items)
@@ -655,11 +665,8 @@ class LlmQuestionParser(
                 withAnswer = { q, ans -> q.copy(answer = ans) },
                 chapterOf = { it.chapter },
                 numberOf = { it.sourceNumber },
-                sharedOptionsOf = { it.sharedOptions },
-                objectiveTypeOf = {
-                    it.type == QuestionType.SINGLE || it.type == QuestionType.MULTIPLE ||
-                        it.type == QuestionType.JUDGE
-                }
+                typeOf = { it.type },
+                sharedOptionsOf = { it.sharedOptions }
             )
             return list.map { QuestionImageTokens.cleanAndBind(it) }
         }
@@ -739,11 +746,8 @@ class LlmQuestionParser(
                 withAnswer = { l, ans -> l.copy(answer = ans) },
                 chapterOf = { it.chapter },
                 numberOf = { it.number },
-                sharedOptionsOf = { it.sharedOptions },
-                objectiveTypeOf = {
-                    val t = runCatching { QuestionType.valueOf(it.type) }.getOrNull()
-                    t == QuestionType.SINGLE || t == QuestionType.MULTIPLE || t == QuestionType.JUDGE
-                }
+                typeOf = { runCatching { QuestionType.valueOf(it.type) }.getOrNull() },
+                sharedOptionsOf = { it.sharedOptions }
             )
             return list.map { QuestionImageTokens.cleanAndBind(it) }
         }

@@ -14,6 +14,9 @@ DbNet::~DbNet() {
 void DbNet::setNumThread(int numOfThread) {
     numThread = (std::max)(1, numOfThread);
     sessionOptions = Ort::SessionOptions();
+    // Full-resolution activations dwarf the model. Do not pin their peak between pages.
+    sessionOptions.DisableCpuMemArena();
+    sessionOptions.DisableMemPattern();
     sessionOptions.SetIntraOpNumThreads(numThread);
     sessionOptions.SetInterOpNumThreads(1);
     sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
@@ -93,7 +96,18 @@ std::vector<TextBox> findRsBoxes(const cv::Mat &predMat, const cv::Mat &dilateMa
             cv::Point point{ptX, ptY};
             intClipMinBoxes.push_back(point);
         }
-        rsBoxes.push_back(TextBox{intClipMinBoxes, boxScore});
+        TextBox box{std::move(intClipMinBoxes), boxScore, {}};
+        // Reuse the original contour. Keep the wider box for layout and first-pass recognition.
+        if (unClipRatio > 0.8f && clipRect.size.area() > 0) {
+            auto inner = unClip(minBoxes, 0.5f);
+            if (inner.size.width >= 6 && inner.size.height >= 6) {
+                for (const auto &pt : getMinBoxes(inner, longSide)) {
+                    box.tight.emplace_back(std::clamp(int(pt.x / s.ratioWidth), 0, s.srcWidth-1),
+                                           std::clamp(int(pt.y / s.ratioHeight), 0, s.srcHeight-1));
+                }
+            }
+        }
+        rsBoxes.emplace_back(std::move(box));
     }
     reverse(rsBoxes.begin(), rsBoxes.end());
     return rsBoxes;
@@ -109,6 +123,7 @@ DbNet::getTextBoxes(cv::Mat &src, ScaleParam &s, float boxScoreThresh, float box
                                                                   normValues);
 
     std::array<int64_t, 4> inputShape{1, srcResize.channels(), srcResize.rows, srcResize.cols};
+    srcResize.release();
 
     auto memoryInfo = Ort::MemoryInfo::CreateCpu(OrtDeviceAllocator, OrtMemTypeCPU);
 
@@ -141,13 +156,12 @@ DbNet::getTextBoxes(cv::Mat &src, ScaleParam &s, float boxScoreThresh, float box
     //-----boxThresh-----
     const double maxValue = 255;
     const double threshold = boxThresh * 255;
-    cv::Mat thresholdMat;
-    cv::threshold(cBufMat, thresholdMat, threshold, maxValue, cv::THRESH_BINARY);
+    cv::threshold(cBufMat, cBufMat, threshold, maxValue, cv::THRESH_BINARY);
 
     //-----dilate-----
     cv::Mat dilateMat;
     cv::Mat dilateElement = cv::getStructuringElement(cv::MORPH_RECT, cv::Size(2, 2));
-    cv::dilate(thresholdMat, dilateMat, dilateElement);
+    cv::dilate(cBufMat, dilateMat, dilateElement);
 
     return findRsBoxes(predMat, dilateMat, s, boxScoreThresh, unClipRatio);
 }

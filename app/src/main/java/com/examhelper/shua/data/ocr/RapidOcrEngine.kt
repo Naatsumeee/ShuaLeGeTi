@@ -24,7 +24,9 @@ import java.io.Closeable
  */
 class RapidOcrEngine(
     context: Context,
-    concurrency: Int = RapidOcrConcurrency.DEFAULT
+    concurrency: Int = RapidOcrConcurrency.DEFAULT,
+    private val limited: () -> Boolean = { false },
+    val tier: OcrTier = OcrTier.PRECISE
 ) : OcrProvider, Closeable {
 
     private val appContext = context.applicationContext
@@ -46,8 +48,12 @@ class RapidOcrEngine(
     override suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean): OcrPageResult {
         val worker = getOrCreateWorker()
         return permit.withPermit {
-            withContext(Dispatchers.Default) { worker.recognize(bitmap, detectOrientation) }
+            withContext(Dispatchers.Default) { worker.recognize(bitmap, detectOrientation, if (limited()) 2 else 0, tier) }
         }
+    }
+
+    internal suspend fun readLine(bitmap: Bitmap) = permit.withPermit {
+        withContext(Dispatchers.Default) { getOrCreateWorker().readLine(bitmap) }
     }
 
     override suspend fun analyzeLayout(bitmap: Bitmap): PageLayout {
@@ -82,9 +88,8 @@ class RapidOcrEngine(
 }
 
 /**
- * 共享单实例 OCR 原生会话：DbNet / LayoutNet / AngleNet 各持 1 份会话（内部由 C++ mutex 串行），
- * CrnnNet 持 recWorkers 份单线程 XNNPACK 会话池。两页流水线并发时，一页在 CrnnNet 识别文字，
- * 下一页可同时在 LayoutNet/DbNet 检测文本框，避免多路复制全套模型权重导致内存翻倍。
+ * 页面共用一套会话。DbNet / LayoutNet / AngleNet 分别串行，AngleNet 按需加载。
+ * CRNN 在单个会话内按行并行，压力期间限制线程数，不重建模型。
  */
 private class RapidOcrWorker(
     private val appContext: Context,
@@ -92,13 +97,6 @@ private class RapidOcrWorker(
     private val recWorkers: Int,
     private val layoutThreads: Int
 ) : Closeable {
-    /**
-     * 检测阶段的长边上限。**这是小字漏检的关键**：PDF 页面渲染出来约 1400×1980，
-     * 这里若给 1280，A4 扫描件在检测时只剩 905px 高，10pt 的小字字高约 8px，
-     * DBNet 很容易判成噪声。给 1920 让小字有足够像素，代价是耗时约 2.25 倍（按面积）。
-     */
-    private val detectMaxSideLen: Int = 1920
-
     private val engine = com.benjaminwan.ocrlibrary.OcrEngine(
         appContext,
         threads = dbThreads,
@@ -120,23 +118,54 @@ private class RapidOcrWorker(
 
     fun analyzeLayout(bitmap: Bitmap): PageLayout = LayoutAnalyzer.analyze(layoutEngine, bitmap)
 
-    suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean = true): OcrPageResult = withContext(Dispatchers.Default) {
+    fun readLine(bitmap: Bitmap) = engine.readLine(bitmap)
+
+    suspend fun recognize(bitmap: Bitmap, detectOrientation: Boolean, recLimit: Int, tier: OcrTier): OcrPageResult = withContext(Dispatchers.Default) {
         // 第一步：版面分析。给出页眉页脚、表格、公式的位置。
         // 注意栏缝**不**由它决定——段落粒度的框会把双栏并成一整块，
         // 栏缝必须等 OCR 行块出来后再算（见下面 withGutters）。
+        val layoutStart = if (BuildConfig.DEBUG) android.os.SystemClock.elapsedRealtime() else 0L
         val rawLayout = LayoutAnalyzer.analyze(layoutEngine, bitmap)
+        if (BuildConfig.DEBUG) Log.d("OcrProfileTiming", "tier=${tier.name} layoutMs=${android.os.SystemClock.elapsedRealtime()-layoutStart} detSide=${tier.detectionLongEdge}")
 
         // 跳过调试框图克隆与绘制（直接走 nativeDetectFast），省去每页 11MB Bitmap 分配与拷贝
         val result = engine.detectBoxes(
             bitmap,
-            maxSideLen = detectMaxSideLen,
-            doAngle = detectOrientation
+            maxSideLen = tier.detectionLongEdge, // DB input only; CRNN still crops from the original.
+            doAngle = detectOrientation,
+            recLimit = recLimit,
+            reviewPolicy = tier.nativePolicy
         )
         val blocks = result.textBlocks.map { tb ->
             val xs = tb.boxPoint.map { it.x }
             val ys = tb.boxPoint.map { it.y }
+            val review = LineReview.check(tb.text,tb.alternate,tb.alternateScores)
+            val retained = FormulaGuard.normalize(review.text)
+            // A spacing gap or weak interior glyph needs a review target even
+            // when it wasn't selected for the fast profile's bounded second read.
+            val fastRisk = tier == OcrTier.FAST && (
+                tb.gap && tb.charScores.size >= 4 ||
+                    tb.charScores.size >= 3 && tb.charScores.indices.any { j ->
+                        j in 1 until tb.charScores.lastIndex && tb.charScores[j] < .65f
+                    })
             OcrBlock(
-                text = tb.text,
+                text = retained,
+                restored = review.restored,
+                disputed = review.uncertain,
+                weakAlternative = review.uncertain && !review.restored && tb.boxScore >= .8f &&
+                    LineReview.weakAlternative(tb.text, tb.charScores, tb.alternate, tb.alternateScores),
+                clippedNumber = review.uncertain && tb.boxScore >= .9f &&
+                    LocalLineRepair.clippedAlternative(tb.text, tb.alternate, tb.charScores, tb.alternateScores),
+                notationOnly = review.uncertain && LocalLineRepair.notationOnly(retained, tb.alternate),
+                critical = LocalLineRepair.unresolvedKey(tb.text, tb.alternate, review),
+                irregular = tb.angleIndex != 1 && tb.gap,
+                weakInterior = tb.angleIndex != 1 &&
+                    (tb.text == tb.alternate && tb.charScores.size == tb.text.length &&
+                        tb.charScores.indices.any { j ->
+                            j >= 3 && j < tb.text.lastIndex && tb.text[j].isLetterOrDigit() &&
+                                tb.charScores[j] < .56f
+                        }),
+                suspect = fastRisk || review.uncertain || tb.boxScore < .60f || tb.charScores.count { it < .65f } > tb.charScores.size/5,
                 box = Box.of(
                     xs.minOrNull() ?: 0, ys.minOrNull() ?: 0,
                     xs.maxOrNull() ?: 0, ys.maxOrNull() ?: 0
@@ -145,7 +174,8 @@ private class RapidOcrWorker(
         }
 
         // 第二步：用 OCR 行块重算栏缝，覆盖版面模型给的（通常是空的）结论
-        val layout = LayoutAnalyzer.withGutters(rawLayout, blocks.mapNotNull { it.box }, bitmap.width)
+        val layout = MlKitOcrEngine.resolveColumns(blocks,bitmap.width,
+            LayoutAnalyzer.withGutters(rawLayout,blocks.mapNotNull { it.box },bitmap.width))
 
         if (BuildConfig.DEBUG) {
             Log.d(
@@ -159,6 +189,11 @@ private class RapidOcrWorker(
         }
 
         OcrPageResult(
+            poor = result.textBlocks.let { lines ->
+                val total = lines.sumOf { it.charScores.size }
+                (total >= 10 && lines.sumOf { it.charScores.count { c -> c < 0.65f } } > total/5) ||
+                    (lines.size >= 5 && lines.count { it.boxScore < 0.60f } > lines.size/2)
+            },
             text = MlKitOcrEngine.rebuildReadingOrder(blocks, bitmap.width, layout),
             blocks = blocks,
             pageWidth = bitmap.width,
@@ -195,7 +230,7 @@ object RapidOcrConcurrency {
         val cores = cpuCores.coerceAtLeast(1)
         val desired = when (clamp(level)) {
             1 -> 4
-            2 -> 5
+            2 -> 4 // 在单页线程预算上只开启双页流水线
             3 -> 5
             else -> 6
         }

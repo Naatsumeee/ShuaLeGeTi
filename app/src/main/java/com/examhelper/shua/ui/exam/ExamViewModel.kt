@@ -114,6 +114,7 @@ class ExamViewModel(
     /** 交卷：逐题判分入库（带 runId 与用时），返回报告 runId */
     fun submit(onSubmitted: (String) -> Unit) {
         if (_state.value.submitting) return
+        com.examhelper.shua.data.analytics.UsageTracker.feature("exam", study = true)
         _state.value = _state.value.copy(submitting = true)
         leaveCurrent()
         viewModelScope.launch {
@@ -128,11 +129,11 @@ class ExamViewModel(
                         choice?.sorted()?.joinToString("").orEmpty()
                     else -> text.take(200)
                 }
-                val correct = if (q.answer.isNullOrBlank()) false
-                else StudyRepository.judgeAnswer(q, userAnswer.ifBlank { "∅" })
+                val hasAnswer = !q.answer.isNullOrBlank()
+                val correct = hasAnswer && StudyRepository.judgeAnswer(q, userAnswer.ifBlank { "∅" })
                 studyRepo.submitAnswer(
                     question = q, mode = StudyMode.EXAM,
-                    userAnswer = userAnswer, correct = correct,
+                    userAnswer = userAnswer, correct = correct, correctKnown = hasAnswer,
                     runId = runId, durationMs = durations[q.id]
                 )
             }

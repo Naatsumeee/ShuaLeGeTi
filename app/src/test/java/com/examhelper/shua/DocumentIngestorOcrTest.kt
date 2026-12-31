@@ -13,6 +13,19 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class DocumentIngestorOcrTest {
+    @Test fun buffersAreClearedAndOwnedByOneWorker() {
+        val reader = com.examhelper.shua.data.ingest.DocumentIngestor(org.robolectric.RuntimeEnvironment.getApplication())
+        val first = reader.pageBuffer(64,90,null)
+        first.eraseColor(android.graphics.Color.BLACK)
+        val next = reader.pageBuffer(64,90,first)
+        org.junit.Assert.assertSame(first,next)
+        assertEquals(android.graphics.Color.WHITE,next.getPixel(12,34))
+        val rotated = reader.pageBuffer(90,64,next)
+        assertTrue(next.isRecycled)
+        assertEquals(90,rotated.width)
+        rotated.recycle()
+    }
+
 
     @Test
     fun `OcrProvider 默认 detectOrientation 为 true 且支持显式关闭`() {

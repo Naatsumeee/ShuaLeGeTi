@@ -16,6 +16,7 @@ struct ScaleParam {
 struct TextBox {
     std::vector<cv::Point> boxPoint;
     float score;
+    std::vector<cv::Point> tight;
 };
 
 struct Angle {
@@ -28,6 +29,7 @@ struct TextLine {
     std::string text;
     std::vector<float> charScores;
     double time;
+    bool regularSpacing = false;
 };
 
 struct TextBlock {
@@ -40,6 +42,8 @@ struct TextBlock {
     std::vector<float> charScores;
     double crnnTime;
     double blockTime;
+    TextLine alternate{};
+    bool gap = false;
 };
 
 struct OcrResult {

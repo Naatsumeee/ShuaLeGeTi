@@ -11,6 +11,8 @@ import com.examhelper.shua.data.db.QuestionType
 import com.examhelper.shua.data.db.StudyMode
 import com.examhelper.shua.data.db.WrongRecord
 import com.examhelper.shua.data.repo.BankRepository
+import com.examhelper.shua.data.repo.StudyRepository
+import com.examhelper.shua.data.settings.SettingsStore
 import com.examhelper.shua.data.repo.LocalDataRepository
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -44,6 +46,98 @@ class Round1CoreFixTest {
     @After
     fun tearDown() {
         db.close()
+    }
+
+    @Test
+    fun autoKillPreferenceIsOptInPerBank() = runBlocking {
+        val store = SettingsStore(RuntimeEnvironment.getApplication())
+        assertTrue(71L !in store.settings.first().autoKillBanks)
+        store.setAutoKill(71, true)
+        store.setAutoKill(72, true)
+        store.setAutoKill(71, false)
+        assertEquals(setOf(72L), store.settings.first().autoKillBanks)
+        store.setAutoKill(72, false)
+        assertTrue(store.settings.first().autoKillBanks.isEmpty())
+    }
+
+    @Test
+    fun onlyFirstGradedObjectiveAnswerCanAutoKill() = runBlocking {
+        val repo = StudyRepository(db)
+        val bank = db.bankDao().insert(QuestionBank(name = "首答"))
+        db.questionDao().insertAll((0..9).map {
+            Question(bankId = bank, orderInBank = it, type = QuestionType.SINGLE, stem = "题$it", answer = "A")
+        })
+        val qs = bankRepo.getQuestions(bank)
+        val standard = StudyMode.SEQUENTIAL
+        for ((i, mode) in listOf(standard, StudyMode.RANDOM, StudyMode.SPEED).withIndex()) {
+            val q = qs[i]
+            repo.submitAnswer(q, mode, "A", true, autoKill = true)
+            assertEquals(bank, db.recordDao().getKill(q.id)?.bankId)
+            repo.reviveKill(q.id)
+            repo.submitAnswer(q, mode, "A", true, autoKill = true)
+            assertTrue(!repo.isKilled(q.id))
+        }
+        repo.submitAnswer(qs[3], standard, "B", false, autoKill = true)
+        repo.submitAnswer(qs[4], StudyMode.EXAM, "A", true, autoKill = true)
+        repo.submitAnswer(qs[5], StudyMode.RECITE, "A", true, selfRated = true, autoKill = true)
+        repo.submitAnswer(qs[6], standard, "A", true)
+        repo.submitAnswer(qs[7], standard, "A", true, selfRated = true, autoKill = true)
+        for (q in qs.slice(3..7)) {
+            assertTrue(!repo.isKilled(q.id))
+            repo.submitAnswer(q, StudyMode.SPEED, "A", true, autoKill = true)
+            assertTrue(!repo.isKilled(q.id))
+        }
+        repo.submitAnswer(qs[8].copy(answer = null), standard, "A", false, correctKnown = false, autoKill = true)
+        assertTrue(!repo.isKilled(qs[8].id))
+        repo.submitAnswer(qs[8], standard, "A", true, autoKill = true)
+        assertTrue(repo.isKilled(qs[8].id))
+        repo.submitAnswer(qs[9], standard, "A", true, isRebrush = true, autoKill = true)
+        assertTrue(!repo.isKilled(qs[9].id))
+    }
+
+    @Test
+    fun ungradedExamDoesNotConsumeFirstChance() = runBlocking {
+        val repo = StudyRepository(db)
+        val bank = db.bankDao().insert(QuestionBank(name = "无参考答案"))
+        db.questionDao().insertAll(listOf(Question(bankId = bank, orderInBank = 0, type = QuestionType.SINGLE, stem = "题")))
+        val q = bankRepo.getQuestions(bank).single()
+        repo.submitAnswer(q, StudyMode.EXAM, "B", false, correctKnown = false)
+        assertNull(db.recordDao().getWrong(q.id))
+        assertTrue(!db.recordDao().hasGradedAttempt(q.id))
+        repo.submitAnswer(q.copy(answer = "A"), StudyMode.SEQUENTIAL, "A", true, autoKill = true)
+        assertTrue(repo.isKilled(q.id))
+    }
+
+    @Test
+    fun deletePreservesLockedOrderAndCursorAcrossGroupAndChild() = runBlocking {
+        val repo = StudyRepository(db)
+        val group = db.bankDao().insert(QuestionBank(name = "组"))
+        val bank = db.bankDao().insert(QuestionBank(name = "子库", groupId = group))
+        db.questionDao().insertAll((0..3).map {
+            Question(bankId = bank, orderInBank = it, type = QuestionType.SINGLE, stem = "题$it", answer = "A")
+        })
+        val qs = bankRepo.getQuestions(bank)
+        val mode = StudyMode.RANDOM
+        val session = repo.currentSession(group, mode, qs)
+        val order = session.queueQuestions
+        repo.seek(group, mode, 1)
+        repo.currentSession(bank, StudyMode.SEQUENTIAL, order)
+        repo.seek(bank, StudyMode.SEQUENTIAL, 2)
+        suspend fun resume() = repo.currentSession(group, mode, bankRepo.getQuestions(bank))
+        assertTrue(!bankRepo.deleteQuestion(group, order[1].id))
+        assertTrue(bankRepo.deleteQuestion(bank, order[1].id))
+        assertEquals(session.roundId, resume().roundId)
+        assertEquals(order[2].id, resume().question?.id)
+        assertEquals(1, db.progressDao().get(bank, StudyMode.SEQUENTIAL)?.currentIndex)
+        assertEquals(listOf(order[0].id, order[2].id, order[3].id), resume().queueQuestions.map { it.id })
+        repo.seek(group, mode, 2)
+        assertTrue(bankRepo.deleteQuestion(bank, order[3].id))
+        assertEquals(order[2].id, resume().question?.id)
+        assertTrue(bankRepo.deleteQuestion(bank, order[0].id))
+        assertEquals(order[2].id, resume().question?.id)
+        assertTrue(bankRepo.deleteQuestion(bank, order[2].id))
+        assertNull(db.progressDao().get(group, mode))
+        assertNull(db.progressDao().get(bank, StudyMode.SEQUENTIAL))
     }
 
     @Test

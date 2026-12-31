@@ -33,7 +33,7 @@ object TextQuestionParser {
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> }
     ): List<ParsedQuestion> {
         if (text.length <= OFFLINE_CHUNK_SIZE) return parse(text)
-        val chunks = ChunkPlanner.plan(text, OFFLINE_CHUNK_SIZE, overlapLines = 18)
+        val chunks = ChunkPlanner.plan(AnswerGrid.forBinding(text), OFFLINE_CHUNK_SIZE, overlapLines = 18)
         if (chunks.size <= 1) return parse(text)
 
         val merged = mutableListOf<ParsedQuestion>()
@@ -230,7 +230,7 @@ object TextQuestionParser {
         // 答案清单。这些行长得像题目（有题号），若直接进主循环会被当成题目，
         // 结果整本 684 题、答案 0 条。所以先按章切段，把每段的答案区剥离出来，
         // 只解析题目区，最后再按章回填答案。
-        val chapterSegments = splitIntoChapterSegments(text)
+        val chapterSegments = splitIntoChapterSegments(AnswerGrid.forBinding(text))
 
         // 逐段判定「题目区」与「答案区」。
         //
@@ -321,8 +321,7 @@ object TextQuestionParser {
     /**
      * 把答案表回填到题目上。
      *
-     * 题号在每章内重新从 1 开始，所以先按章号精确匹配；匹配不到再退回全书合并表
-     * （单章文件、或章节标题没识别出来的情况）。
+     * 字母答案按章号和题号分池。重复题号和冲突候选均留空。
      *
      * 两条护栏，都是为了不把答案填到错的题上：
      * 1. **选择题**：答案必须是本题选项字母之一。
@@ -346,17 +345,17 @@ object TextQuestionParser {
             return t.isNotEmpty() && t.length <= 8 && t.all { it in "ABCDEFGH对错正确误TF√×" }
         }
 
-        val letterByNo = mutableMapOf<Int, String>()   // 章号 → 池
+        val letterByNo = mutableMapOf<Pair<Int?, Int>, MutableSet<String>>()
+        val counts = questions.filter { it.options.size + it.sharedOptions.size >= 2 }
+            .groupingBy { chapterNumberOf(it.chapter) to (it.sourceNumber ?: leadingNumber(it.stem)) }.eachCount()
         val proseByNo = mutableMapOf<Int, MutableList<Pair<Int, String>>>()
-        val letterWhole = mutableMapOf<Int, String>()
         val proseWhole = mutableListOf<Pair<Int, String>>()
 
         tables.forEach { (name, rows) ->
             val n = chapterNumber(name.orEmpty())
             rows.forEach { (k, v) ->
                 if (isLetterOnly(v)) {
-                    letterWhole.putIfAbsent(k, v)
-                    if (n != null) letterByNo.putIfAbsent(n * 100000 + k, v)
+                    letterByNo.getOrPut(n to k) { linkedSetOf() }.add(v)
                 } else if (v.trim().length > 8) {
                     proseWhole += k to v
                     if (n != null) proseByNo.getOrPut(n) { mutableListOf() } += k to v
@@ -397,19 +396,11 @@ object TextQuestionParser {
 
             if (allOptions.size >= 2) {
                 // ---- 选择题：按题号从字母池取 ----
-                val guess = q.sourceNumber?.let { num ->
-                    (no?.let { letterByNo[it * 100000 + num] }) ?: letterWhole[num]
-                } ?: leadingNumber(q.stem)?.let { num ->
-                    (no?.let { letterByNo[it * 100000 + num] }) ?: letterWhole[num]
-                }
-                if (guess.isNullOrBlank()) return@forEach
-                val letters = allOptions.map { it.key.trim().uppercase() }.filter { it.isNotEmpty() }.toSet()
-                val tokens = guess.split(Regex("""[\s,，、/]+""")).filter { it.isNotEmpty() }
-                val ok = tokens.isNotEmpty() && tokens.all { t ->
-                    val u = t.trim().uppercase()
-                    u in letters || u in setOf("对", "错", "正确", "错误", "T", "F")
-                }
-                if (!ok) return@forEach
+                val num = q.sourceNumber ?: leadingNumber(q.stem) ?: return@forEach
+                if (counts[no to num] != 1) return@forEach
+                val guess = letterByNo[no to num]?.singleOrNull() ?: return@forEach
+                if (q.type != QuestionType.MULTIPLE && guess.count { it in 'A'..'H' } > 1) return@forEach
+                if (!AnswerBinder.accepts(allOptions.map { it.key }.toSet(), guess, q.type == QuestionType.JUDGE)) return@forEach
                 q.answer = guess
             } else {
                 // ---- 主观题：按内容配，不按题号 ----
@@ -430,7 +421,7 @@ object TextQuestionParser {
                         !subjectiveHintRegex.containsMatchIn(q.stem)
                     if (looksObjective) {
                         val fallback = q.sourceNumber?.let { num ->
-                            (no?.let { letterByNo[it * 100000 + num] }) ?: letterWhole[num]
+                            letterByNo[no to num]?.singleOrNull()
                         }
                         if (!fallback.isNullOrBlank() && isLetterOnly(fallback)) q.answer = fallback
                     }

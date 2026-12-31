@@ -41,6 +41,7 @@ class SettingsViewModel(
     data class UiState(
         val ocrEngine: String = OcrEngine.RAPID_OCR,
         val rapidOcrConcurrency: Int = 1,
+        val ocrTier: com.examhelper.shua.data.ocr.OcrTier = com.examhelper.shua.data.ocr.OcrTier.PRECISE,
         val rapidOcrInterrupted: Boolean = false,
         val speedSeconds: Int = 2,
         val sanShengLiuBu: Boolean = false,
@@ -62,7 +63,7 @@ class SettingsViewModel(
         val customParsePrompt: String = "",
         val customAnswerPrompt: String = "",
         val reasoningEffort: com.examhelper.shua.data.llm.ReasoningEffort = com.examhelper.shua.data.llm.ReasoningEffort.LOW,
-        val showKnowledgeTab: Boolean = false
+        val showKnowledgeTab: Boolean = true
     )
 
     private val _ui = MutableStateFlow(UiState())
@@ -94,6 +95,7 @@ class SettingsViewModel(
                 _ui.value = UiState(
                     ocrEngine = it.ocrEngine,
                     rapidOcrConcurrency = it.rapidOcrConcurrency,
+                    ocrTier = it.ocrTier,
                     rapidOcrInterrupted = _ui.value.rapidOcrInterrupted,
                     speedSeconds = it.speedModeSeconds,
                     sanShengLiuBu = it.sanShengLiuBu,
@@ -131,6 +133,7 @@ class SettingsViewModel(
     }
 
     fun setOcrEngine(v: String) = viewModelScope.launch { settingsStore.setOcrEngine(v) }
+    fun setOcrTier(v: com.examhelper.shua.data.ocr.OcrTier) { viewModelScope.launch { settingsStore.setOcrTier(v) } }
     fun setRapidOcrConcurrency(v: Int) =
         viewModelScope.launch { settingsStore.setRapidOcrConcurrency(v) }
     fun clearRapidOcrInterrupted() {

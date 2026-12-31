@@ -22,27 +22,32 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
+    private val review = mutableStateOf<String?>(null)
+    override fun onResume() {
+        super.onResume()
+        com.examhelper.shua.data.analytics.UsageTracker.resume()
+    }
+    override fun onPause() {
+        com.examhelper.shua.data.analytics.UsageTracker.pause()
+        super.onPause()
+    }
+    override fun onNewIntent(intent:android.content.Intent) {
+        super.onNewIntent(intent)
+        review.value=intent.getStringExtra("reviewJob")
+    }
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("pendingReview", review.value)
+        super.onSaveInstanceState(outState)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        review.value = if (savedInstanceState == null) intent.getStringExtra("reviewJob") else savedInstanceState.getString("pendingReview")
         enableEdgeToEdge()
         setContent {
             val settings by remember { ShuaApp.instance.container.settings.settings }
                 .collectAsState(initial = com.examhelper.shua.data.settings.AppSettings())
             var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
             val uriHandler = LocalUriHandler.current
-            LaunchedEffect(Unit) {
-                runCatching { withContext(Dispatchers.IO) { UpdateChecker.latest() } }
-                    .getOrNull()
-                    ?.takeIf {
-                        UpdateChecker.isUpdateAvailable(
-                            currentVersion = BuildConfig.VERSION_NAME,
-                            currentCode = BuildConfig.VERSION_CODE,
-                            latestVersion = it.version,
-                            latestCode = it.versionCode
-                        )
-                    }
-                    ?.let { updateInfo = it }
-            }
             // 震动总开关跟设置同步（做题页在判分时同步读取）
             Haptics.setEnabled(settings.hapticEnabled)
             Haptics.setStrength(settings.hapticStrength)
@@ -58,7 +63,35 @@ class MainActivity : ComponentActivity() {
                 uiStyle = settings.uiStyle,
                 customTheme = if (settings.customThemeEnabled) settings.customTheme else null
             ) {
-                AppRoot(fontScale = settings.fontScale, uiScale = settings.uiScale)
+                val gate = ShuaApp.instance.agreements
+                val loaded by gate.loaded.collectAsState()
+                val accepted by gate.record.collectAsState()
+                if (!loaded) return@ShuaTheme
+                if (!com.examhelper.shua.data.analytics.Agreements.valid(accepted)) {
+                    com.examhelper.shua.ui.settings.AgreementDialog(this@MainActivity, gate)
+                    return@ShuaTheme
+                }
+                val tracker = com.examhelper.shua.data.analytics.UsageTracker
+                val usage by tracker.state.collectAsState()
+                val failure by tracker.error.collectAsState()
+                if (tracker.policy.available && failure.isEmpty() && usage?.choice == null) {
+                    if (usage != null) com.examhelper.shua.ui.settings.UsagePrivacy(first = true)
+                    return@ShuaTheme
+                }
+                LaunchedEffect(Unit) {
+                    runCatching { withContext(Dispatchers.IO) { UpdateChecker.latest() } }
+                        .getOrNull()
+                        ?.takeIf {
+                            UpdateChecker.isUpdateAvailable(
+                                currentVersion = BuildConfig.VERSION_NAME,
+                                currentCode = BuildConfig.VERSION_CODE,
+                                latestVersion = it.version,
+                                latestCode = it.versionCode
+                            )
+                        }
+                        ?.let { updateInfo = it }
+                }
+                AppRoot(fontScale = settings.fontScale, uiScale = settings.uiScale,reviewId=review.value,onReviewed={review.value=null})
                 updateInfo?.let { info ->
                     UpdateAvailableDialog(
                         info = info,

@@ -92,6 +92,7 @@ class PdfAnalysisWorker(
     private val container by lazy { ShuaApp.instance.container }
 
     override suspend fun doWork(): Result {
+        if (!com.examhelper.shua.ShuaApp.instance.agreements.allowed()) return Result.retry()
         val ids = JsonCodec.decodeIdList(inputData.getString(KEY_QUESTION_IDS))
         val level = runCatching {
             AnalysisLevel.valueOf(inputData.getString(KEY_LEVEL).orEmpty())

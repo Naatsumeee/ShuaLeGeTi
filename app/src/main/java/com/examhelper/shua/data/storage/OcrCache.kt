@@ -16,6 +16,7 @@ data class CachedOcrSummary(
  * hit, while an edited file deliberately misses.
  */
 object OcrCache {
+    private const val READING_ORDER_REVISION = "_audit6"
     private const val BUFFER_SIZE = 64 * 1024
 
     fun fingerprint(context: Context, uri: Uri): String? = runCatching {
@@ -36,19 +37,19 @@ object OcrCache {
 
     fun find(context: Context, fingerprint: String?, engine: String): CachedOcrSummary? {
         if (fingerprint.isNullOrBlank()) return null
-        val file = AppStorage.cachedOcrTextFile(context, fingerprint, engine)
+        val file = AppStorage.cachedOcrTextFile(context, fingerprint, engine + READING_ORDER_REVISION)
         if (!file.isFile || file.length() == 0L) return null
         return CachedOcrSummary(fingerprint, engine.lowercase(), file.lastModified())
     }
 
     fun read(context: Context, fingerprint: String, engine: String): String? {
-        val file = AppStorage.cachedOcrTextFile(context, fingerprint, engine)
+        val file = AppStorage.cachedOcrTextFile(context, fingerprint, engine + READING_ORDER_REVISION)
         return runCatching { file.takeIf { it.isFile }?.readText()?.takeIf { it.isNotBlank() } }.getOrNull()
     }
 
     fun write(context: Context, fingerprint: String, engine: String, text: String) {
         if (fingerprint.isBlank() || text.isBlank()) return
-        val target = AppStorage.cachedOcrTextFile(context, fingerprint, engine)
+        val target = AppStorage.cachedOcrTextFile(context, fingerprint, engine + READING_ORDER_REVISION)
         val temp = File(target.parentFile, "${target.name}.tmp")
         runCatching {
             temp.writeText(text)

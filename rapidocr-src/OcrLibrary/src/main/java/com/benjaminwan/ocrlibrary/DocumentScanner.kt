@@ -27,8 +27,9 @@ object DocumentScanner {
         dstBitmap: Bitmap,
         corners: FloatArray?,
         mode: Int,
-        rotationDeg: Int
-    ): Boolean = nativeProcessPage(srcBitmap, dstBitmap, corners, mode, rotationDeg)
+        rotationDeg: Int,
+        tilt: Float = 0f
+    ): Boolean = nativeProcessPage(srcBitmap, dstBitmap, corners, mode, rotationDeg, tilt)
 
     private external fun nativeDetectQuad(bitmap: Bitmap): FloatArray?
     private external fun nativeProcessPage(
@@ -36,6 +37,7 @@ object DocumentScanner {
         dstBitmap: Bitmap,
         corners: FloatArray?,
         mode: Int,
-        rotationDeg: Int
+        rotationDeg: Int,
+        tilt: Float
     ): Boolean
 }

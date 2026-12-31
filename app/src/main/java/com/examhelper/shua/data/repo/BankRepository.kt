@@ -382,35 +382,34 @@ class BankRepository(
     }
 
     /** 删除单道题目并清理其关联学习记录与孤儿配图。 */
-    suspend fun deleteQuestion(bankId: Long, questionId: Long): Boolean {
-        val deleted = db.withTransaction {
-            val target = questionDao.getById(questionId) ?: return@withTransaction false
-            if (target.bankId != bankId) return@withTransaction false
-            questionDao.deleteById(questionId)
-            recordDao.deleteAttemptsByQuestion(questionId)
-            recordDao.removeWrong(questionId)
-            recordDao.removeFavorite(questionId)
-            recordDao.removeKill(questionId)
-            val remaining = questionDao.getByBank(bankId)
-            if (remaining.isNotEmpty()) {
-                questionDao.applyOrderAndChapters(
-                    remaining.mapIndexed { idx, q ->
-                        Triple(q.id, idx, q.chapter?.trim()?.takeIf { it.isNotEmpty() })
-                    }
-                )
+    suspend fun deleteQuestion(bankId: Long, questionId: Long): Boolean =
+        deleteQuestions(bankId, listOf(questionId)) == 1
+
+    // 同一道题也可能在题库组或其他模式的锁定题单中，保留原轮次和剩余题序。
+    private suspend fun pruneDeletedQuestions(ids: Set<Long>) {
+        for (p in progressDao.lockedRounds()) {
+            val locked = JsonCodec.decodeIdList(p.lockedQuestionIdsJson)
+            val random = JsonCodec.decodeIdList(p.randomOrderJson)
+            val shuffled = p.mode == com.examhelper.shua.data.db.StudyMode.RANDOM
+            val order = if (shuffled) random else locked
+            if (order.none { it in ids }) continue
+            val remaining = order.filterNot { it in ids }
+            if (remaining.isEmpty()) {
+                progressDao.deleteOne(p.bankId, p.mode)
+                continue
             }
-            bankDao.getById(bankId)?.let { bank ->
-                bankDao.update(
-                    bank.copy(
-                        questionCount = remaining.size,
-                        updatedAt = System.currentTimeMillis()
-                    )
+            val cursor = if (shuffled) p.randomCursor else p.currentIndex
+            val next = if (cursor >= order.size) remaining.size else
+                order.take(cursor.coerceAtLeast(0)).count { it !in ids }.coerceAtMost(remaining.lastIndex)
+            progressDao.upsert(
+                p.copy(
+                    lockedQuestionIdsJson = JsonCodec.encodeIdList(locked.filterNot { it in ids }),
+                    randomOrderJson = if (shuffled) JsonCodec.encodeIdList(remaining) else p.randomOrderJson,
+                    currentIndex = if (shuffled) p.currentIndex else next,
+                    randomCursor = if (shuffled) next else p.randomCursor
                 )
-            }
-            true
+            )
         }
-        if (deleted) pruneOrphanImagesSafely()
-        return deleted
     }
 
     /** 批量删除指定题库内的多道题目并清理关联学习记录与孤儿配图。 */
@@ -427,6 +426,7 @@ class BankRepository(
             recordDao.removeWrongsByQuestions(validIds)
             recordDao.removeFavoritesByQuestions(validIds)
             recordDao.removeKillsByQuestions(validIds)
+            pruneDeletedQuestions(validIds.toSet())
             val remaining = questionDao.getByBank(bankId)
             if (remaining.isNotEmpty()) {
                 questionDao.applyOrderAndChapters(

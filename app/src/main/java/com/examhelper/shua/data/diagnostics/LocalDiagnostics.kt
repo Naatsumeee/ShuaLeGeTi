@@ -116,6 +116,11 @@ object LocalDiagnostics {
         detail?.takeIf { now < it.until }?.ring?.add(offset, event)
     }
 
+    internal fun page(sample:OcrSample) {
+        val now=SystemClock.elapsedRealtime()
+        detail?.takeIf { now<it.until }?.ring?.add(now-startedAtElapsed,sample)
+    }
+
     fun recordLayout(widthDp: Int, heightDp: Int, fontScale: Float) {
         val layout = DiagnosticLayout.from(widthDp, heightDp, fontScale) ?: return
         if (lastLayout.getAndSet(layout) == layout) return

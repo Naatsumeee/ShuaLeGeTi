@@ -197,9 +197,10 @@ fun StudyScreen(
                 },
                 onBack = onBack
             ) {
+                if (state.loading) return@CompactTopBar
                 IconAction(
                     icon = Icons.Filled.ContentCut,
-                    desc = "斩题",
+                    desc = if (state.killed) "取消斩题" else "斩题",
                     tint = if (state.killed) MaterialTheme.colorScheme.error else extra.inkFaint
                 ) { vm.toggleKill() }
                 IconAction(
@@ -509,7 +510,10 @@ fun StudyScreen(
                                             else -> drag + w
                                         }
                                     },
-                                    onEditQuestion = { editingQuestion = it },
+                                    onEditQuestion = {
+                                        vm.pauseCountdown()
+                                        editingQuestion = it
+                                    },
                                     onEditNote = { qid, note -> editingNoteTarget = qid to note },
                                     onDeleteNote = { qid, noteId -> vm.deleteNote(qid, noteId) }
                                 )
@@ -535,6 +539,10 @@ fun StudyScreen(
             q = target,
             bankQuestions = vm.bankQuestionsSnapshot(),
             onDismiss = { editingQuestion = null },
+            onDelete = {
+                editingQuestion = null
+                vm.deleteCurrentQuestion(target, onBack)
+            },
             onSave = { ch, type, subtype, stem, options, answer, analysis, images, removedFromSources ->
                 vm.saveEditedQuestion(target.id, ch, type, subtype, stem, options, answer, analysis, images, removedFromSources)
                 editingQuestion = null

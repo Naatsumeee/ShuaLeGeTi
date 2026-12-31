@@ -1,5 +1,6 @@
 #include "CrnnNet.h"
 #include "OcrUtils.h"
+#include <algorithm>
 #include <atomic>
 #include <numeric>
 #include <thread>
@@ -18,6 +19,8 @@ void CrnnNet::setNumThread(int numOfThread) {
     // 48x320 小裁片上每层做多线程同步反而拖慢；Session 设为单线程 CPU EP，
     // 由 getTextLines 用 std::thread 池共享同一个 Session 并行识别多行（省 ~400MB 内存且实测最快）。
     sessionOptions = Ort::SessionOptions();
+    // Variable line widths do not have a stable allocation pattern.
+    sessionOptions.DisableMemPattern();
     sessionOptions.SetIntraOpNumThreads(1);
     sessionOptions.SetInterOpNumThreads(1);
     sessionOptions.SetExecutionMode(ExecutionMode::ORT_SEQUENTIAL);
@@ -96,7 +99,7 @@ void CrnnNet::initModel(AAssetManager *mgr, const std::string &name, const std::
     keys.insert(keys.begin(),
                 "#"); // blank char for ctc
     keys.emplace_back(" ");
-    LOGI("keys size(%d)", keys.size());
+    LOGI("keys size(%zu)", keys.size());
 }
 
 template<class ForwardIterator>
@@ -109,6 +112,9 @@ TextLine CrnnNet::scoreToTextLine(const float *outputData, size_t dataSize, int 
     std::string strRes;
     std::vector<float> scores;
     int lastIndex = 0;
+    int lastPeak = -1;
+    int maxGap = 0;
+    int firstPeak = -1;
 
     for (int i = 0; i < h; i++) {
         size_t start = static_cast<size_t>(i) * static_cast<size_t>(w);
@@ -118,7 +124,9 @@ TextLine CrnnNet::scoreToTextLine(const float *outputData, size_t dataSize, int 
         float maxValue = outputData[start];
         const float *row = outputData + start;
         const size_t len = stop - start;
-        for (size_t c = 1; c < len; ++c) {
+        // PP-OCRv5 outputs softmax probabilities. A majority class is already
+        // the unique maximum, especially common for the CTC blank.
+        for (size_t c = 1; maxValue <= 0.5f && c < len; ++c) {
             if (row[c] > maxValue) {
                 maxValue = row[c];
                 maxIndex = static_cast<int>(c);
@@ -126,26 +134,31 @@ TextLine CrnnNet::scoreToTextLine(const float *outputData, size_t dataSize, int 
         }
 
         if (maxIndex > 0 && static_cast<size_t>(maxIndex) < keySize && (!(i > 0 && maxIndex == lastIndex))) {
+            if (lastPeak >= 0) maxGap = std::max(maxGap, i-lastPeak);
+            else firstPeak = i;
+            lastPeak = i;
             scores.emplace_back(maxValue);
             strRes.append(keys[maxIndex]);
         }
         lastIndex = maxIndex;
     }
-    return {strRes, scores};
+    const float pitch = float(h) / std::max<size_t>(scores.size(), 1);
+    const bool regular = firstPeak >= 0 && firstPeak <= pitch * 1.6f &&
+                         h-1-lastPeak <= pitch * 1.6f && maxGap <= pitch * 1.85f;
+    return {std::move(strRes), std::move(scores), 0.0, regular};
 }
 
-TextLine CrnnNet::getTextLine(const cv::Mat &src, Ort::Session *sess) const {
+TextLine CrnnNet::getTextLine(const cv::Mat &src, Ort::Session *sess, cv::Mat &srcResize,
+                              std::vector<float> &inputTensorValues) const {
     if (sess == nullptr || src.empty() || src.rows <= 0 || src.cols <= 0) {
         return {"", {}, 0.0};
     }
     float scale = (float) dstHeight / (float) src.rows;
     int dstWidth = (std::max)(1, int((float) src.cols * scale));
 
-    cv::Mat srcResize;
     resize(src, srcResize, cv::Size(dstWidth, dstHeight));
 
-    std::vector<float> inputTensorValues = substractMeanNormalize(srcResize, meanValues,
-                                                                  normValues);
+    normalizeInto(srcResize, meanValues, normValues, inputTensorValues);
 
     std::array<int64_t, 4> inputShape{1, srcResize.channels(), srcResize.rows, srcResize.cols};
 
@@ -170,41 +183,51 @@ TextLine CrnnNet::getTextLine(const cv::Mat &src, Ort::Session *sess) const {
     return scoreToTextLine(floatArray, outputCount, static_cast<int>(outputShape[1]), static_cast<int>(outputShape[2]));
 }
 
-std::vector<TextLine> CrnnNet::getTextLines(std::vector<cv::Mat> &partImg) {
+std::vector<TextLine> CrnnNet::getTextLines(const std::vector<cv::Mat> &images,
+                                            const RetryCrop &retry, std::vector<TextLine> &alternates,
+                                            int workerLimit) {
     std::lock_guard<std::mutex> lock(poolMutex);
-    int size = static_cast<int>(partImg.size());
-    std::vector<TextLine> textLines(size);
-    if (session == nullptr || size <= 0) {
-        return textLines;
-    }
-    const int workerCount = (std::min)(numThread, size);
-    if (workerCount <= 1) {
-        for (int i = 0; i < size; ++i) {
-            double startCrnnTime = getCurrentTime();
-            TextLine textLine = getTextLine(partImg[i], session);
-            double endCrnnTime = getCurrentTime();
-            textLine.time = endCrnnTime - startCrnnTime;
-            textLines[i] = std::move(textLine);
-        }
-        return textLines;
-    }
+    const size_t count = images.size();
+    std::vector<TextLine> lines(count);
+    alternates.resize(count);
+    if (!session || !count) return lines;
 
-    std::atomic<int> nextIdx{0};
-    std::vector<std::thread> workers;
-    workers.reserve(workerCount);
-    for (int w = 0; w < workerCount; ++w) {
-        workers.emplace_back([&]() {
-            while (true) {
-                int i = nextIdx.fetch_add(1, std::memory_order_relaxed);
-                if (i >= size) break;
-                double startCrnnTime = getCurrentTime();
-                TextLine textLine = getTextLine(partImg[i], session);
-                double endCrnnTime = getCurrentTime();
-                textLine.time = endCrnnTime - startCrnnTime;
-                textLines[i] = std::move(textLine);
-            }
+    // Balance long stems against short choices. Each worker owns both reads of
+    // the same index, so a second pool and a page-wide retry barrier are unnecessary.
+    std::vector<size_t> order(count);
+    std::iota(order.begin(), order.end(), 0);
+    auto cost = [&](size_t i) {
+        return images[i].cols / float(std::max(1, images[i].rows));
+    };
+    // Keep the input order on pages with unusually large tensors to avoid
+    // scheduling all of their peak allocations together.
+    if (std::none_of(order.begin(), order.end(), [&](size_t i) { return cost(i) > 48.f; })) {
+        std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+            return cost(a) > cost(b);
         });
     }
-    for (auto &t : workers) t.join();
-    return textLines;
+    std::atomic<size_t> cursor{0};
+    auto worker = [&]() {
+        // Each thread owns its scratch until this page completes, including retries.
+        // No tensor view escapes getTextLine or crosses a concurrent Run.
+        cv::Mat resized;
+        std::vector<float> input;
+        for (;;) {
+            const auto slot = cursor.fetch_add(1, std::memory_order_relaxed);
+            if (slot >= count) break;
+            const auto i = order[slot];
+            const double start = getCurrentTime();
+            lines[i] = getTextLine(images[i], session, resized, input);
+            auto extra = retry(i, lines[i]);
+            if (!extra.empty()) alternates[i] = getTextLine(extra, session, resized, input);
+            lines[i].time = getCurrentTime() - start;
+        }
+    };
+    std::vector<std::thread> workers;
+    const int limit = workerLimit > 0 ? std::min(numThread, workerLimit) : numThread;
+    const size_t concurrency = std::min<size_t>(limit, count);
+    for (size_t w=1; w<concurrency; ++w) workers.emplace_back(worker);
+    worker();
+    for (auto &thread : workers) thread.join();
+    return lines;
 }

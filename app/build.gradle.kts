@@ -21,12 +21,16 @@ android {
     namespace = "com.examhelper.shua"
     compileSdk = 35
 
+    // Only the owner's explicitly provisioned test build connects to the pilot.
+    val pilotCode = providers.environmentVariable("SHUA_STATS_PILOT").orNull.orEmpty()
+    require(pilotCode.isEmpty() || pilotCode.matches(Regex("[a-f0-9]{64}")))
     defaultConfig {
+        buildConfigField("String", "STATS_PILOT", "\"$pilotCode\"")
         applicationId = "com.examhelper.shua"
         minSdk = 26
         targetSdk = 35
         versionCode = generatedVersionCode
-        versionName = "1.9.1"
+        versionName = "1.10.0"
     }
 
     // 正式签名：从仓库根目录的 keystore.properties 读取（该文件与 release.jks 都在 .gitignore 里）。

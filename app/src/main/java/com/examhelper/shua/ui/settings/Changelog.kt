@@ -20,9 +20,27 @@ data class NoteItem(val kind: Kind, val text: String) {
 
 val RELEASE_NOTES: List<ReleaseNote> = listOf(
     ReleaseNote(
+        version = "1.10.0",
+        date = "2027-01-01",
+        current = true,
+        items = listOf(
+            NoteItem(NoteItem.Kind.NEW, "🎉 新年快乐！感谢大家过去一年的陪伴与支持。新的一年，愿你刷过的每一道题，都能成为考场上的底气。祝大家所学有成，逢考必过！"),
+            NoteItem(NoteItem.Kind.NEW, "本次针对OCR模块进行深度打磨优化，有效改善漏字、答案匹配错误等问题"),
+            NoteItem(NoteItem.Kind.NEW, "长卷可选「边识别边解析」。识别后续页面时，AI 可以先处理已分好的题目。提前发送的内容可能产生费用。"),
+            NoteItem(NoteItem.Kind.NEW, "RapidOCR 新增快速、均衡、精准三档，默认精准。导入时可临时切换，智能并发会根据内存和温度调整。"),
+            NoteItem(NoteItem.Kind.NEW, "导入默认直接解析。想先校对时，在高级选项开启复核，可对照原图、局部重读、批量重识别或手动改字。"),
+            NoteItem(NoteItem.Kind.NEW, "可按题库开启「首次答对自动斩题」。第一次判分时在标准、速刷或随机模式答对就自动斩，蒙对了可手动取消。"),
+            NoteItem(NoteItem.Kind.NEW, "刷题时点「编辑题目 → 删除此题」，确认后从原题库永久删除，相关笔记、对话和作答记录也会清除。"),
+            NoteItem(NoteItem.Kind.IMPROVE, "改善双栏、跨页共用题干和文末答案表的识别。遇到错位的答案表，跳过不可靠的对应关系，减少答案串题。"),
+            NoteItem(NoteItem.Kind.IMPROVE, "拍照时提示反光、模糊和光照不均，自动校正确认倾斜的文字。改善小字、横排选项、否定词、温度单位和方程变量识别，减少页眉和已修正文字引起的重点核对误报。"),
+            NoteItem(NoteItem.Kind.IMPROVE, "首页常驻搜索栏，知识库默认放在底部导航。精简设置说明，改善窄屏排版，修复导入高级选项展开后无法滚动及切换精度时的闪烁。"),
+            NoteItem(NoteItem.Kind.FIX, "修复导入中断后可能重复恢复任务的问题。复用已完成的匹配分段，结果未知的请求由你确认是否补发。"),
+        )
+    ),
+    ReleaseNote(
         version = "1.9.1",
         date = "2026-12-25",
-        current = true,
+        current = false,
         items = listOf(
             NoteItem(NoteItem.Kind.NEW, "新增诊断日志。在「设置 → 关于 → 诊断日志」可查看异常报告，手动开启 10 分钟详细记录，并导出或清除本机日志。"),
             NoteItem(NoteItem.Kind.IMPROVE, "公式更清晰。行内公式放大 1sp，独立公式放大 2sp。x 等变量使用数学斜体，与中文混排时更易辨认。"),

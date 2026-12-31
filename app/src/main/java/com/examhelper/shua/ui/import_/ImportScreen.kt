@@ -1,5 +1,7 @@
 package com.examhelper.shua.ui.import_
 
+import com.examhelper.shua.data.ingest.DocumentQuadGeometry
+
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -107,6 +109,30 @@ fun ImportScreen(
     val extra = shuaColors
     // 复制提示词是「做完了但界面无变化」的操作，必须有可见反馈
     var promptCopied by remember { mutableStateOf(false) }
+    var retry by remember { mutableStateOf<com.examhelper.shua.data.db.ImportJob?>(null) }
+    retry?.let { job ->
+        val failures = remember(job) { ParseReport.decode(job.parseReportJson).failedChunks }
+        var selected by remember(job) { mutableStateOf(failures.map { it.chunkIndex }.toSet()) }
+        AlertDialog(onDismissRequest={retry=null},
+            title={Text("补齐未完成的分段？")},
+            text={
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Text("完整结果会复用。断网、超时或取消时模型可能已处理请求，补发结果未知的分段可能再次收费。")
+                    failures.forEach { failure ->
+                        val i = failure.chunkIndex
+                        Row(verticalAlignment=Alignment.CenterVertically) {
+                            Checkbox(i in selected, { selected = if (it) selected+i else selected-i })
+                            Text("第 ${i+1} 段 · ${failure.reason}",style=MaterialTheme.typography.bodySmall)
+                        }
+                    }
+                }
+            },
+            confirmButton={TextButton({
+                retry=null
+                vm.restart(job,confirmed=true,selected=selected.takeIf { failures.isNotEmpty() })
+            },enabled=failures.isEmpty() || selected.isNotEmpty()) { Text("确认补发") }},
+            dismissButton={TextButton({retry=null}) { Text("暂不补发") }})
+    }
     var discardConfirm by remember { mutableStateOf(false) }
     var showNextActionDialog by remember { mutableStateOf(false) }
     var reportExpanded by remember(state.jobId, state.parseReport) { mutableStateOf(false) }
@@ -216,7 +242,13 @@ fun ImportScreen(
         return
     }
 
-    Column(Modifier.fillMaxSize().safeTopPadding().safeBottomPadding(minBottom = 6.dp)) {
+    val pendingReview = state.batchJobs.firstOrNull { it.stage == "REVIEW" }
+        ?: state.job?.takeIf { it.stage == "REVIEW" }
+    if (state.stage == ImportViewModel.Stage.PREVIEW && pendingReview != null) {
+        androidx.compose.runtime.key(pendingReview.id) {
+            PendingReview(pendingReview, vm, onDone, { discardConfirm = true })
+        }
+    } else Column(Modifier.fillMaxSize().safeTopPadding().safeBottomPadding(minBottom = 6.dp)) {
         CompactTopBar(
             title = when (state.stage) {
                 ImportViewModel.Stage.IDLE -> when {
@@ -239,6 +271,16 @@ fun ImportScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 if (!state.isInsertMode) {
+                    val history by vm.activeJobs.collectAsState()
+                    history.firstOrNull {
+                        it.targetBankId == targetBankId && it.stage in listOf("FAILED", "CANCELED") &&
+                            !it.id.startsWith(com.examhelper.shua.data.importjob.ImportPipelineWorker.INSERT_JOB_PREFIX) &&
+                            System.currentTimeMillis() - it.createdAt in 0L..604800000L
+                    }?.let { previous ->
+                        TextButton(onClick = { vm.resumeJob(previous.id) }) {
+                            Text("查看上次中断的导入 · ${previous.sourceName}", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
                     OutlinedTextField(
                         value = state.bankName,
                         onValueChange = vm::updateBankName,
@@ -436,6 +478,11 @@ fun ImportScreen(
                                     Text(
                                         buildString {
                                             append(if (page.autoDetected) "已识别纸张边界" else "全图区域")
+                                            if (page.qualityWarning.isNotEmpty()) append(" · " + page.qualityWarning)
+                                            if (page.tilt != 0f && state.autoDewarp &&
+                                                state.scanFilter != ImportViewModel.ScanFilterMode.ORIGINAL &&
+                                                page.quad?.let { DocumentQuadGeometry.isNearFullFrame(it) } != false
+                                            ) append(" · 纠偏 " + kotlin.math.abs(page.tilt) + "°")
                                             if (page.rotationDeg != 0) append(" · 旋转 ${page.rotationDeg}°")
                                         },
                                         style = MaterialTheme.typography.labelSmall,
@@ -545,7 +592,7 @@ fun ImportScreen(
             }
 
             ImportViewModel.Stage.CHOOSING_PARSE -> Column(
-                Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 state.exportNotice?.let { notice ->
@@ -647,7 +694,7 @@ fun ImportScreen(
                                 Text("OCR 引擎", style = serifTitle(15.sp, FontWeight.Medium), modifier = Modifier.weight(1f))
                                 SemanticChip(
                                     if (state.ocrEngine == "mlkit") "ML Kit" else
-                                        "RapidOCR · ${state.rapidOcrConcurrency} 路",
+                                        if(state.rapidOcrConcurrency==0) "RapidOCR · 智能" else "RapidOCR · ${state.rapidOcrConcurrency} 路",
                                     ChipTone.Brand
                                 )
                             }
@@ -656,7 +703,7 @@ fun ImportScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 EngineTab("ML Kit · 快", state.ocrEngine == "mlkit", Modifier.weight(1f)) { vm.setOcrEngine("mlkit") }
-                                EngineTab("RapidOCR · 准", state.ocrEngine == "rapidocr", Modifier.weight(1f)) { vm.setOcrEngine("rapidocr") }
+                                EngineTab("RapidOCR", state.ocrEngine == "rapidocr", Modifier.weight(1f)) { vm.setOcrEngine("rapidocr") }
                             }
                             if (state.ocrEngine != "mlkit" && state.rapidOcrConcurrency > 1) {
                                 Text(
@@ -665,34 +712,17 @@ fun ImportScreen(
                                     color = MaterialTheme.colorScheme.error
                                 )
                             }
-                                    when {
-                                        state.checkingOcrCache -> Row(
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            CircularProgressIndicator(
-                                                Modifier.size(14.dp),
-                                                strokeWidth = 2.dp,
-                                                color = extra.terracotta
-                                            )
-                                            Spacer(Modifier.width(7.dp))
-                                            Text(
-                                                "正在检查该文件是否有可复用的 OCR 结果…",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.outline
-                                            )
-                                        }
-                                        state.reuseCachedOcr && state.cachedOcrAt != null -> {
-                                            val cachedAt = state.cachedOcrAt
-                                            Text(
-                                                "将跳过 OCR，复用 ${formatCacheTime(cachedAt!!)} 的" +
-                                                    " ${if (state.ocrEngine == "mlkit") "ML Kit" else "RapidOCR"} 结果。",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = extra.terracottaDeep
-                                            )
-                                        }
-                                    }
+                            val cachedAt = state.cachedOcrAt
+                            if (state.pdfMode == 0 && state.reuseCachedOcr && cachedAt != null) {
+                                Text("将复用 ${formatCacheTime(cachedAt)} 的 OCR 结果",
+                                    style = MaterialTheme.typography.labelSmall, color = extra.terracottaDeep)
+                            }
                         }
                     }
+                }
+                val pdf = state.sourceName.contains(".pdf",true) || state.pendingQueue.any { it.displayName.contains(".pdf",true) }
+                if (!plainTextSource) {
+                    AdvancedOptions(pdf,state,vm)
                 }
                 if (state.pendingRawText == null) {
                     PaperCard(Modifier.fillMaxWidth()) {
@@ -745,7 +775,7 @@ fun ImportScreen(
                     }
                 }
                 val cacheDecisionPending =
-                    state.checkingOcrCache || (state.cachedOcrAt != null && !state.ocrChoiceResolved)
+                    state.pdfMode == 0 && (state.checkingOcrCache || (state.cachedOcrAt != null && !state.ocrChoiceResolved))
                 PrimaryAction(
                     "AI 智能解析（推荐 · 后台运行）",
                     extra.terracotta,
@@ -799,7 +829,8 @@ fun ImportScreen(
                                 )
                             }
                             job?.message?.let {
-                                Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(it.substringBefore('\n'), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if(it.contains('\n')) DetailText(it.substringAfter('\n'))
                             }
                             if (state.batchJobs.size > 1) {
                                 val doneCnt = state.batchJobs.count { it.stage == "DONE" || it.stage == "FAILED" || it.stage == "CANCELED" }
@@ -852,7 +883,7 @@ fun ImportScreen(
                                     )
                                 }
                                 Text(
-                                    "$done/$total 段 · 已解析 ${job.parsedCount} 题",
+                                    if (job.stage == "INGEST") "识别进度 $done/$total 页" else "$done/$total 段 · 已解析 ${job.parsedCount} 题",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -879,7 +910,7 @@ fun ImportScreen(
                                 job.errorMessage?.let {
                                     Text(it, color = extra.sage, style = MaterialTheme.typography.labelSmall)
                                 }
-                                SecondaryAction("重试", Modifier.fillMaxWidth()) { vm.resumeJob() }
+                                SecondaryAction("重试", Modifier.fillMaxWidth()) { retry=job }
                             } else {
                                 // 取消后不留在「解析中」：取消本身就表示不想再等，
                                 // 直接退回上一页（进度已落库，回来可继续）。
@@ -892,7 +923,7 @@ fun ImportScreen(
                     // 生成过程预览：模型正在写什么，一眼能看到。
                     // 固定高度 + 内部滚动，不铺满整页，也不让下方「已解析」列表跟着抖。
                     val tail = job?.streamTail
-                    if (!tail.isNullOrBlank() && job?.stage in setOf("PARSE", "FAILED")) {
+                    if (!tail.isNullOrBlank() && job?.stage in setOf("INGEST", "PARSE", "FAILED")) {
                         StreamPreviewCard(tail)
                     }
                     if (state.log.isNotEmpty()) {
@@ -946,8 +977,9 @@ fun ImportScreen(
                             )
                         }
                     }
-                    if (state.job?.stage == "FAILED" || state.job?.stage == "CANCELED") {
-                        TextButton(onClick = vm::resumeJob) { Text("补齐失败段", color = extra.terracotta) }
+                    if (state.batchJobs.size <= 1 && (state.job?.stage == "FAILED" || state.job?.stage == "CANCELED" ||
+                        state.parseReport?.failedChunks?.isNotEmpty() == true)) {
+                        TextButton(onClick = {retry=state.job}) { Text("补齐失败段", color = extra.terracotta) }
                     }
                     if (state.isInsertMode && state.preview.isNotEmpty()) {
                         val allSelected = state.selectedPreviewIndices.size == state.preview.size
@@ -968,6 +1000,9 @@ fun ImportScreen(
                         color = extra.terracottaDeep
                     )
                 }
+                state.job?.errorMessage?.let {
+                    Text(it, color = MaterialTheme.colorScheme.error, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                }
                 val report = state.parseReport?.takeIf {
                     it.failedChunks.isNotEmpty() || it.missingAnswers.isNotEmpty()
                 }
@@ -979,6 +1014,15 @@ fun ImportScreen(
                     verticalArrangement = Arrangement.spacedBy(7.dp),
                     contentPadding = PaddingValues(bottom = 6.dp)
                 ) {
+                    for (entry in state.batchJobs.ifEmpty { listOfNotNull(state.job) }.sortedByDescending { it.stage=="REVIEW" }) {
+                        if (state.batchJobs.size > 1 && (entry.stage in listOf("FAILED","CANCELED") ||
+                                ParseReport.decode(entry.parseReportJson).failedChunks.isNotEmpty())) {
+                            item(key="retry-"+entry.id) {
+                                TextButton({retry=entry}) { Text("补齐失败段 · ${entry.sourceName}") }
+                            }
+                        }
+                        item(key="review-"+entry.id) { ReviewCard(entry,vm) }
+                    }
                     if (report != null) {
                         item(key = "parse-report-header") {
                             ParseReportHeader(
@@ -1053,7 +1097,7 @@ fun ImportScreen(
                         }
                         Button(
                             onClick = { vm.save(onDone) },
-                            enabled = !state.isInsertMode || state.selectedPreviewIndices.isNotEmpty(),
+                            enabled = state.job?.stage!="REVIEW" && state.batchJobs.none { it.stage=="REVIEW" } && (!state.isInsertMode || state.selectedPreviewIndices.isNotEmpty()),
                             modifier = Modifier.weight(1.8f).heightIn(min = 48.dp),
                             shape = RoundedCornerShape(15.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = extra.terracotta)
@@ -1176,7 +1220,8 @@ fun ImportScreen(
             title = { Text("舍弃导入结果？", style = serifTitle(17.sp, FontWeight.Medium)) },
             text = {
                 Text(
-                    "已解析的 ${state.preview.size} 道题目与本次导入任务将被删除，不可恢复。",
+                    if (pendingReview != null) "将删除本次导入的全部 ${state.batchJobs.size.coerceAtLeast(1)} 个文件任务和校对草稿，不可恢复。"
+                    else "已解析的 ${state.preview.size} 道题目与本次导入任务将被删除，不可恢复。",
                     style = MaterialTheme.typography.bodyMedium
                 )
             },
@@ -1193,7 +1238,7 @@ fun ImportScreen(
     }
 
     val cachedAt = state.cachedOcrAt
-    if (cachedAt != null && !state.ocrChoiceResolved) {
+    if (state.pdfMode == 0 && cachedAt != null && !state.ocrChoiceResolved) {
         AlertDialog(
             onDismissRequest = {},
             title = { Text("发现已有 OCR 结果") },
@@ -1305,7 +1350,7 @@ private fun ParseMissingAnswerRow(missing: MissingAnswer) {
                 )
             }
             Text(
-                missing.stemPreview,
+                listOfNotNull(missing.reason, missing.stemPreview).joinToString(" · "),
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,

@@ -1,6 +1,9 @@
 package com.examhelper.shua
 
 import android.app.Application
+import com.examhelper.shua.data.storage.AppStorage
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
 import com.examhelper.shua.data.db.AppDatabase
 import com.examhelper.shua.data.diagnostics.LocalDiagnostics
 import com.examhelper.shua.data.llm.BalanceClient
@@ -40,17 +43,40 @@ class ShuaApp : Application() {
     lateinit var container: AppContainer
         private set
 
+    internal val agreements by lazy {
+        com.examhelper.shua.data.analytics.AgreementStore(AppStorage.agreementFile(this))
+    }
+
+    internal var existingInstall = false
+        private set
+
     override fun onCreate() {
         super.onCreate()
+        val startedAt = System.currentTimeMillis()
         instance = this
+        existingInstall = getDatabasePath("shua.db").exists() || runCatching {
+            val info = packageManager.getPackageInfo(packageName, 0)
+            info.lastUpdateTime > info.firstInstallTime
+        }.getOrDefault(false)
         runCatching { LocalDiagnostics.install(this) }
         container = AppContainer(this)
+        com.examhelper.shua.data.analytics.UsageTracker.init(this, agreements)
         com.examhelper.shua.ui.sound.SoundFx.init(this)
         registerActivityLifecycleCallbacks(container.foregroundTracker)
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch {
+            agreements.loaded.first { it }
+            val previouslyAccepted = agreements.valid
+            agreements.record.first { agreements.valid }
+            if (!previouslyAccepted) com.examhelper.shua.data.analytics.UsageTracker.onAccepted()
+            startAuthorizedServices(startedAt, previouslyAccepted)
+        }
+    }
+
+    private fun startAuthorizedServices(startedAt: Long, previouslyAccepted: Boolean) {
         // 清理过期的临时文件（PDF 落地、拍照输出等），只删过期的，不碰正在跑的任务
         runCatching {
             val app = this
-            Thread { com.examhelper.shua.data.storage.AppStorage.cleanupStale(app) }.start()
+            if (previouslyAccepted) AppStorage.cleanupStale(app)
         }
         // 进程被系统杀掉后，WorkManager 队列里那条导入任务也跟着没了，
         // 但库里的 stage 还停在 INGEST/PARSE → 界面永远显示「解析中」。
@@ -58,7 +84,7 @@ class ShuaApp : Application() {
         runCatching {
             val app = this
             Thread {
-                com.examhelper.shua.data.importjob.ImportPipelineWorker.reviveStale(app)
+                com.examhelper.shua.data.importjob.ImportPipelineWorker.reviveStale(app, startedAt)
                 com.examhelper.shua.data.knowledge.KnowledgeBuildWorker.reconcileStaleBuilds(app)
                 com.examhelper.shua.data.knowledge.AiPracticeGenerateWorker.reconcileStaleSessions(app)
             }.start()

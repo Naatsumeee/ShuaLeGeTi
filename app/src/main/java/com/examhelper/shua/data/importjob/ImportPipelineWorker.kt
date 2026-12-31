@@ -1,6 +1,8 @@
 package com.examhelper.shua.data.importjob
 
 import android.app.Notification
+import com.examhelper.shua.data.analytics.ImportSample
+import com.examhelper.shua.data.analytics.UsageTracker
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
@@ -21,11 +23,11 @@ import com.examhelper.shua.data.db.ImportJob
 import com.examhelper.shua.data.generate.Cost
 import com.examhelper.shua.data.ingest.DocumentIngestor
 import com.examhelper.shua.data.model.JsonCodec
+import com.examhelper.shua.data.diagnostics.*
 import com.examhelper.shua.data.model.ParsedLine
 import com.examhelper.shua.data.parse.ChunkPlanner
 import com.examhelper.shua.data.parse.ChunkWorkResult
 import com.examhelper.shua.data.parse.FailedChunk
-import com.examhelper.shua.data.parse.IncompleteModelResponseException
 import com.examhelper.shua.data.parse.LlmQuestionParser
 import com.examhelper.shua.data.parse.ParseReportBuilder
 import com.examhelper.shua.data.parse.TextQuestionParser
@@ -35,6 +37,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
@@ -44,7 +47,7 @@ import kotlinx.serialization.encodeToString
 import java.io.File
 import java.util.UUID
 
-private class EmptyModelResultException : IllegalStateException("模型未返回题目")
+internal class EmptyModelResultException : IllegalStateException("模型未返回题目")
 
 /**
  * 后台导入流水线：文件 →（docx/PDF/OCR）→ 原文 → 分块并行 AI/离线解析 → JSONL 落盘。
@@ -156,7 +159,7 @@ class ImportPipelineWorker(
                     providerId = providerId,
                     concurrency = concurrency,
                     ocrEngine = ocrEngine,
-                    ocrConcurrency = ocrConcurrency.coerceIn(1, 4),
+                    ocrConcurrency = ocrConcurrency.coerceIn(0, 4),
                     ocrFingerprint = ocrFingerprint,
                     reuseCachedOcr = reuseCachedOcr,
                     imageBatchDir = imageBatchDir,
@@ -178,7 +181,7 @@ class ImportPipelineWorker(
                         KEY_PROVIDER_ID to providerId,
                         KEY_CONCURRENCY to concurrency,
                         KEY_OCR_ENGINE to ocrEngine,
-                        KEY_OCR_CONCURRENCY to ocrConcurrency.coerceIn(1, 4),
+                        KEY_OCR_CONCURRENCY to ocrConcurrency.coerceIn(0, 4),
                         KEY_OCR_FINGERPRINT to (ocrFingerprint ?: ""),
                         KEY_REUSE_CACHED_OCR to reuseCachedOcr,
                         KEY_IMAGE_BATCH_DIR to (imageBatchDir ?: ""),
@@ -206,23 +209,27 @@ class ImportPipelineWorker(
          * 进程被杀 / 系统清理后自愈：把库里还停在 INGEST、PARSE 的任务重新排上。
          * Stage 1 有 raw_*.part + meta_*.json/sourceUri 时也能从 donePages + 1 真正续跑。
          */
-        fun reviveStale(context: Context) {
+        fun reviveStale(context: Context, startedAt: Long) {
             val app = context.applicationContext
             val dao = (app as? ShuaApp)?.container?.database?.importJobDao() ?: return
             val wm = WorkManager.getInstance(app)
             runCatching {
                 val jobs = kotlinx.coroutines.runBlocking { dao.activeJobs() }
                 for (job in jobs) {
+                    // A fresh row may be visible before saveMeta and enqueueUniqueWork.
+                    // Only recover jobs left by a previous process.
+                    if (job.createdAt >= startedAt || job.updatedAt >= startedAt) continue
                     val alive = runCatching {
                         wm.getWorkInfosByTag(job.id).get().any { !it.state.isFinished }
                     }.getOrDefault(true) // 查不到就当作还活着，宁可不补也别重复跑
                     if (alive) continue
+                    if (kotlinx.coroutines.runBlocking { dao.getById(job.id) } != job) continue
                     val raw = com.examhelper.shua.data.storage.AppStorage.importRawFile(app, job.id)
                     val meta = loadMeta(app, job.id)
                     val hasSource = meta?.stagedSourcePath?.let { File(it).exists() } == true ||
                         !meta?.sourceUri.isNullOrBlank() ||
                         meta?.imageBatchDir?.let { File(it).isDirectory } == true
-                    if (!raw.exists() && !hasSource) {
+                    if (meta == null || (!raw.exists() && !hasSource)) {
                         kotlinx.coroutines.runBlocking {
                             dao.upsert(
                                 job.copy(
@@ -268,6 +275,7 @@ class ImportPipelineWorker(
     private val jobWriteLock = Mutex()
 
     override suspend fun doWork(): Result {
+        if (!com.examhelper.shua.ShuaApp.instance.agreements.allowed()) return Result.retry()
         val jobId = inputData.getString(KEY_JOB_ID) ?: return Result.failure()
         val bankName = inputData.getString(KEY_BANK_NAME) ?: ""
         val sourceName = inputData.getString(KEY_SOURCE_NAME) ?: ""
@@ -275,7 +283,25 @@ class ImportPipelineWorker(
         val providerId = inputData.getLong(KEY_PROVIDER_ID, -1L)
         val concurrency = inputData.getInt(KEY_CONCURRENCY, 4).coerceIn(1, 8)
         val ocrEngine = inputData.getString(KEY_OCR_ENGINE) ?: "rapidocr"
-        val requestedOcrConcurrency = inputData.getInt(KEY_OCR_CONCURRENCY, 1).coerceIn(1, 4)
+        val review = ReviewStore(applicationContext,jobId)
+        val tier = if (ocrEngine == "mlkit") com.examhelper.shua.data.ocr.OcrTier.PRECISE else review.tier
+        val cacheEngine = tier.cacheKey(ocrEngine)
+        val budget = DeviceBudget(applicationContext)
+        val began = android.os.SystemClock.elapsedRealtime()
+        val day = com.examhelper.shua.data.analytics.day(System.currentTimeMillis()).toString()
+        val measure = UsageTracker.performanceGrant
+        var samplePages = 0
+        var sampleLanes = 1
+        var overlapped = false
+        var resumed = false
+        var sampleMode = when {
+            parseMode == "offline" -> ImportSample.Mode.OFFLINE
+            review.overlapAi -> ImportSample.Mode.PIPELINE
+            else -> ImportSample.Mode.SERIAL
+        }
+        val requestedOcrConcurrency = inputData.getInt(KEY_OCR_CONCURRENCY, 1).coerceIn(0, 4).let {
+            if (it == 0) budget.level() else it
+        }
         val rapidOcrConcurrency = if (
             ocrEngine != "mlkit" &&
             requestedOcrConcurrency > 1 &&
@@ -291,18 +317,46 @@ class ImportPipelineWorker(
             requestedOcrConcurrency
         }
         val ocrFingerprint = inputData.getString(KEY_OCR_FINGERPRINT).orEmpty()
-        val reuseCachedOcr = inputData.getBoolean(KEY_REUSE_CACHED_OCR, false)
+        val reuseCachedOcr = review.mode==0 && inputData.getBoolean(KEY_REUSE_CACHED_OCR, false)
         val extractImages = inputData.getBoolean(KEY_EXTRACT_IMAGES, false)
         val dedupOnImport = inputData.getBoolean(KEY_DEDUP_ON_IMPORT, false)
         val pageStart = inputData.getInt(KEY_PAGE_START, 1).coerceAtLeast(1)
         val rawPageEnd = inputData.getInt(KEY_PAGE_END, -1)
         val pageEnd = if (rawPageEnd > 0) rawPageEnd else null
         val isSliced = pageStart > 1 || pageEnd != null
-        val cacheFingerprint = if (isSliced && ocrFingerprint.isNotBlank()) {
+        val cacheFingerprint = if (review.mode!=0) "" else if (isSliced && ocrFingerprint.isNotBlank()) {
             "${ocrFingerprint}_p${pageStart}-${pageEnd ?: "end"}"
         } else ocrFingerprint
         val stagedSourcePath = inputData.getString(KEY_STAGED_SOURCE_PATH)?.takeIf { it.isNotBlank() }
         var streamTailScope: CoroutineScope? = null
+        suspend fun providerForJob() = if (providerId > 0) container.database.providerDao().getById(providerId)
+            else container.database.providerDao().getPrimary()
+                ?: container.database.providerDao().observeAll().first().firstOrNull { it.enabled }
+        suspend fun currentPrompt() = container.settings.settings.first().customParsePrompt.ifBlank {
+            com.examhelper.shua.data.llm.Prompts.PARSE_DEFAULT
+        } +
+            if(dedupOnImport) com.examhelper.shua.data.parse.QuestionDeduplicator.DEDUP_PROMPT_SUFFIX else ""
+        fun prefetch(provider:com.examhelper.shua.data.db.LlmProvider,system:String): EarlyChunks {
+            val profile = listOf(provider.id,provider.model,provider.baseUrl,provider.requestParamsJson,system).joinToString("\n") +
+                if (review.hasTier && ocrEngine != "mlkit") "\nocr=${tier.receiptKey(ocrEngine)}" else ""
+            val key = OcrCache.fingerprint(profile.toByteArray())
+            check(!review.profile.exists() || review.profile.readText() == key) {
+                "模型、提示词或请求参数已变化，已停止派发。请恢复原配置，或新建导入任务（会重新计费）。"
+            }
+            if (!review.profile.exists()) review.profile.replaceTextAtomically(key)
+            return EarlyChunks(review.dir, profile, review.compact, review.grouped)
+        }
+        suspend fun reconcileUsage() {
+            val records = container.database.aiUsageDao().forImport("import:$jobId")
+            if (records.isNotEmpty()) updateJob(jobId) { job ->
+                job.copy(cacheHitTokens=maxOf(job.cacheHitTokens,records.sumOf { it.cacheHitTokens }),
+                    cacheMissTokens=maxOf(job.cacheMissTokens,records.sumOf { it.cacheMissTokens }),
+                    outputTokens=maxOf(job.outputTokens,records.sumOf { it.outputTokens }))
+            }
+        }
+        var activePrefetch:EarlyChunks? = null
+        var ocrPlan: List<ChunkPlanner.Chunk>? = null
+        var prefetchConfig:Pair<com.examhelper.shua.data.db.LlmProvider,String>? = null
 
         try {
             // 首次进入前台服务。失败通常意味着应用已经不在前台、系统拒绝拉起
@@ -328,7 +382,7 @@ class ImportPipelineWorker(
                     it.copy(stage = "INGEST", message = "正在识别文件内容", totalUnits = 0, doneUnits = 0)
                 }
                 val cachedText = if (!extractImages && reuseCachedOcr && cacheFingerprint.isNotBlank()) {
-                    OcrCache.read(applicationContext, cacheFingerprint, ocrEngine)
+                    OcrCache.read(applicationContext, cacheFingerprint, cacheEngine)
                 } else {
                     null
                 }
@@ -338,6 +392,11 @@ class ImportPipelineWorker(
                             message = "已复用 ${engineLabel(ocrEngine)} OCR 结果，跳过重复识别"
                         )
                     }
+                    if (review.options.exists()) {
+                        com.examhelper.shua.data.ocr.PageRules.split(cachedText).keys.forEach {
+                            review.note(it).writeText("|历史缓存 · $ocrEngine")
+                        }
+                    }
                     cachedText
                 } else {
                     val ocr = if (ocrEngine == "mlkit") {
@@ -345,7 +404,7 @@ class ImportPipelineWorker(
                     } else {
                         com.examhelper.shua.data.ocr.RapidOcrEngine(
                             applicationContext,
-                            rapidOcrConcurrency
+                            rapidOcrConcurrency, budget::limited, tier
                         )
                     }
                     val guardStarted = ocrEngine != "mlkit" && ocr.displayLanes > 1
@@ -357,7 +416,16 @@ class ImportPipelineWorker(
                     try {
                         // 增量追加写盘至 raw_*.part，仅完成后原子改名为 raw_*.txt；
                         // 修复旧版第 1 页就写 raw.txt 导致 !raw.exists() 断点续传成死代码的 Bug。
+                        LocalDiagnostics.record(DiagnosticEvent.OCR_START)
+                        val startTime = android.os.SystemClock.elapsedRealtime()
+                        var baseline = -1
+                        var baseTime = startTime
                         val ingestor = DocumentIngestor(applicationContext, ocr).apply {
+                            audit.mode = review.mode
+                            audit.enabled = review.options.exists()
+                            audit.throttle = budget::limited
+                            audit.saveRegions = review::saveRegions
+                            audit.save = { n,entry -> review.note(n).writeText(entry) }
                             this.extractImages = extractImages
                             this.pageStart = pageStart
                             this.pageEnd = pageEnd
@@ -369,47 +437,122 @@ class ImportPipelineWorker(
                         }
                         val progressFile = com.examhelper.shua.data.storage.AppStorage
                             .importOcrProgressFile(applicationContext, jobId)
-                        val donePages = runCatching {
-                            progressFile.readText().trim().toInt()
-                        }.getOrDefault(0)
-                        if (donePages >= pageStart && rawPart.exists()) {
-                            ingestor.resumeFrom = donePages + 1
-                            ingestor.resumePrefix = rawPart.readText(Charsets.UTF_8)
-                        } else if (rawPart.exists()) {
-                            rawPart.delete()
-                        }
-                        ingestor.onPageDelta = { page, delta ->
-                            runCatching {
-                                if (delta.isNotEmpty()) rawPart.appendText(delta, Charsets.UTF_8)
-                                progressFile.writeText(page.toString())
+                        val checkpoint = ImportCheckpoint(rawPart,progressFile,tier)
+                        val (nextPage,prefix) = checkpoint.restore(pageStart)
+                        if (prefix.isNotEmpty()) {
+                            resumed = true
+                            ingestor.resumeFrom = nextPage
+                            ingestor.resumePrefix = prefix
+                            for (n in pageStart until nextPage) {
+                                val note = review.note(n)
+                                if (note.exists()) ingestor.audit.notes[n] = note.readText().substringBefore('|')
                             }
                         }
-                        val ingestProgress: suspend (com.examhelper.shua.data.ingest.IngestProgress) -> Unit = { p ->
+                        fun severe() = ingestor.audit.notes.values.any(com.examhelper.shua.data.ocr.PageRules::pauseDispatch)
+                        ingestor.onPageDelta = { page, delta ->
+                            val bytes = checkpoint.commit(page,delta)
+                            activePrefetch?.publish(bytes,severe())
+                        }
+                        val ingestProgress: suspend (com.examhelper.shua.data.ingest.IngestProgress) -> Unit = { event ->
+                            val p = if(event.stage=="ocr" && event.total>0) {
+                                samplePages = event.total
+                                sampleLanes = ocr.displayLanes
+                                val now=android.os.SystemClock.elapsedRealtime()
+                                if(baseline<0){ baseline=event.current; baseTime=now }
+                                val elapsed=(now-baseTime)/1000.0
+                                val count=event.current-baseline
+                                val avg=elapsed/count.coerceAtLeast(1)
+                                val sec=(avg*(event.total-event.current)).toInt().coerceAtLeast(0)
+                                val eta=if(count<3) "正在估算" else "预计剩余 "+sec/60+"分"+sec%60+"秒"
+                                val improvements=ingestor.audit.notes.values.count { it.startsWith("+") }
+                                val details="$ocrEngine · "+(if (budget.limited()) 1 else ocr.displayLanes)+" 路 · "+budget.status+" · 已运行 "+(now-startTime)/1000+" 秒 · "+("%.1f".format(avg))+" 秒/页 · 自动优化 "+improvements+" 页"
+                                val earlyLabel = activePrefetch?.let { " · " + it.status(budget.limited()) }.orEmpty()
+                                event.copy(message="OCR "+event.current+"/"+event.total+" 页 · "+event.current*100/event.total+"% · "+eta+earlyLabel+"\n"+details)
+                            } else event
                             runCatching {
                                 updateJob(jobId) {
                                     it.copy(
                                         stage = "INGEST",
                                         message = p.message,
+                                        streamTail = activePrefetch?.preview(),
                                         totalUnits = p.total,
                                         doneUnits = p.current
                                     )
                                 }
                             }
                             runCatching {
-                                setForeground(foregroundInfo(p.message, p.current, p.total))
+                                setForeground(foregroundInfo(p.message.substringBefore('\n'), p.current, p.total))
                             }
                         }
-                        val freshText = if (imageBatchDir != null) {
-                            val files = File(imageBatchDir).listFiles()
-                                ?.filter { it.isFile }
-                                ?.sortedBy { it.name }
-                                .orEmpty()
+                        suspend fun readSource():String = if (imageBatchDir != null) {
+                            val files = File(imageBatchDir).listFiles()?.filter { it.isFile }?.sortedBy { it.name }.orEmpty()
                             ingestor.ingestImageBatch(files, ingestProgress)
-                        } else {
-                            ingestor.ingest(sourceUri!!, ingestProgress)
+                        } else ingestor.ingest(sourceUri!!, ingestProgress)
+
+                        val earlyProvider = if (review.overlapAi && parseMode=="ai" &&
+                            !parsedFile(jobId).exists()) providerForJob() else null
+                        val freshText = if (earlyProvider==null) readSource() else kotlinx.coroutines.coroutineScope {
+                            val system=currentPrompt()
+                            prefetchConfig = earlyProvider to system
+                            val early=prefetch(earlyProvider,system)
+                            activePrefetch=early
+                            val client=LlmQuestionParser(container.llmClient,system,usageTaskId="import:$jobId")
+                            if (!rawPart.exists()) rawPart.createNewFile()
+                            if (prefix.isNotEmpty()) early.publish(rawPart.length(),severe())
+                            val initial = jobDao().getById(jobId)
+                            val initialHit = initial?.cacheHitTokens ?: 0L
+                            val initialMiss = initial?.cacheMissTokens ?: 0L
+                            val initialOut = initial?.outputTokens ?: 0L
+                            val consumer = launch(Dispatchers.IO) {
+                                early.run(rawPart,LlmQuestionParser.CHUNK_SIZE,concurrency,budget::limited,finished = {
+                                    val u = client.snapshotUsage()
+                                    updateJob(jobId) { job ->
+                                        val draining = job.stage == "PARSE"
+                                        job.copy(
+                                            message = if (draining) early.waitingStatus() else job.message.withAiProgress(early.status(budget.limited())),
+                                            doneUnits = if (draining) early.completed else job.doneUnits,
+                                            parsedCount = if (draining) early.questions else job.parsedCount,
+                                            streamTail = early.preview(),
+                                            cacheHitTokens=initialHit+u.normalizedCacheHit(),
+                                            cacheMissTokens=initialMiss+u.cacheMissTokens,
+                                            outputTokens=initialOut+u.completionTokens)
+                                    }
+                                }) { index,input ->
+                                    parseChunkWithRetry(client,earlyProvider,input,onDelta={ early.delta(index,it) })
+                                }
+                            }
+                            val progress = launch(Dispatchers.IO) {
+                                while (true) {
+                                    kotlinx.coroutines.delay(600)
+                                    if (early.active.get() == 0) continue
+                                    val preview = early.preview()
+                                    val status = early.status(budget.limited())
+                                    updateJob(jobId) { job ->
+                                        job.copy(streamTail = preview, message = if (job.stage == "PARSE")
+                                            early.waitingStatus() else job.message.withAiProgress(status))
+                                    }
+                                }
+                            }
+                            val source = readSource()
+                            overlapped = early.completed > 0
+                            ocr.close()
+                            val reviewNeeded = review.reviewRequested
+                            if (!consumer.isCompleted && source.length <= MAX_RAW_TEXT_CHARS) {
+                                if (!reviewNeeded) ocrPlan = review.plan(source)
+                                val total = ocrPlan?.size ?: 0
+                                updateJob(jobId) { job ->
+                                    job.copy(stage = "PARSE", message = early.waitingStatus(),
+                                        totalUnits = total, doneUnits = early.completed, parsedCount = early.questions)
+                                }
+                                runCatching { setForeground(foregroundInfo(early.waitingStatus(), early.completed, total)) }
+                            }
+                            early.close(source.takeUnless { reviewNeeded }, ocrPlan)
+                            consumer.join()
+                            progress.cancelAndJoin()
+                            source
                         }
-                        if (ingestor.usedOcr && cacheFingerprint.isNotBlank()) {
-                            OcrCache.write(applicationContext, cacheFingerprint, ocrEngine, freshText)
+                        if (ingestor.usedOcr && cacheFingerprint.isNotBlank() && !extractImages && ingestor.audit.notes.values.all { it.isBlank() || it.startsWith("+") }) {
+                            OcrCache.write(applicationContext, cacheFingerprint, cacheEngine, freshText)
                         }
                         ocrSucceeded = true
                         freshText
@@ -424,22 +567,29 @@ class ImportPipelineWorker(
                 if (text.length > MAX_RAW_TEXT_CHARS) {
                     return fail(jobId, "文本过长（${text.length} 字符），请拆分后再导入")
                 }
-                rawPart.writeText(text, Charsets.UTF_8)
-                if (raw.exists()) raw.delete()
-                if (!rawPart.renameTo(raw)) {
-                    raw.writeText(text, Charsets.UTF_8)
-                    rawPart.delete()
-                }
-                stagedFile?.delete()
+                raw.replaceTextAtomically(text)
+                rawPart.delete()
+                reconcileUsage()
+                LocalDiagnostics.record(DiagnosticEvent.OCR_END)
+                if (!review.options.exists()) stagedFile?.delete()
             }
 
+            if(review.options.exists() && !review.ready.exists()) {
+                if(review.assess(raw.readText())) {
+                    LocalDiagnostics.record(DiagnosticEvent.OCR_REVIEW)
+                    updateJob(jobId) { it.copy(stage="REVIEW",streamTail=null,rawTextPath=raw.absolutePath,message="识别完成，请检查原文后继续解析") }
+                    notifyDone(jobId,bankName,-1)
+                    return Result.success()
+                }
+                review.ready.writeText("ok")
+            }
             // ---------- 阶段 2：解析 ----------
             val parsed = parsedFile(jobId)
-            val text = raw.readText()
+            val originalText = raw.readText()
 
             // 标准题库表头直出（.xlsx/.csv 命中表头时跳过 AI/正则，离线可用、零成本）
             val structuredFromSheet = com.examhelper.shua.data.ingest.SpreadsheetQuestionParser
-                .decodeStructuredPayload(text)
+                .decodeStructuredPayload(originalText)
             if (structuredFromSheet != null) {
                 var sheetLines = structuredFromSheet
                 var dedupRemoved = 0
@@ -473,17 +623,15 @@ class ImportPipelineWorker(
                 return Result.success()
             }
 
+            val text = com.examhelper.shua.data.parse.AnswerGrid.forBinding(originalText)
             if (parseMode == "offline") {
                 return runOfflineParse(jobId, bankName, text, raw, parsed)
             }
 
             // AI 并行分块解析：无可用模型时不报失败/0题，提示并自动回退到离线正则解析
-            val provider = runCatching {
-                if (providerId > 0) container.database.providerDao().getById(providerId)
-                else container.database.providerDao().getPrimary()
-                    ?: container.database.providerDao().observeAll().first().firstOrNull { it.enabled }
-            }.getOrNull()
+            val provider = prefetchConfig?.first ?: runCatching { providerForJob() }.getOrNull()
             if (provider == null) {
+                sampleMode = ImportSample.Mode.OFFLINE
                 return runOfflineParse(
                     jobId = jobId,
                     bankName = bankName,
@@ -494,14 +642,32 @@ class ImportPipelineWorker(
                 )
             }
 
-            val chunkList = ChunkPlanner.plan(text, LlmQuestionParser.CHUNK_SIZE)
+            val effectiveParsePrompt = prefetchConfig?.second ?: currentPrompt()
+            val prepared = activePrefetch ?: prefetch(provider,effectiveParsePrompt)
+            reconcileUsage()
+            val chunkList = ocrPlan ?: review.plan(originalText)
             val chunks = chunkList.map { it.text }
-            val doneChunks = if (parsed.exists()) {
-                JsonCodec.readParsedLines(parsed).map { it.chunkIndex }.toSet()
-            } else {
-                parsed.createNewFile(); emptySet()
+            // Only trust legacy JSONL for segments without a durable result. A killed append
+            // may have persisted just the first question of a segment.
+            val prior = if (parsed.exists()) JsonCodec.readParsedLines(parsed) else emptyList()
+            if (text != originalText) {
+                // A pre-upgrade receipt/reservation for unsafe input must not be consumed
+                // or automatically reissued under the sanitized text's new fingerprint.
+                val previousIndices = prior.mapTo(mutableSetOf()) { it.chunkIndex }
+                for (old in review.originalPlan(originalText)) {
+                    if (prepared.unsafeLegacyInput(old, chunks[old.index], old.index in previousIndices)) {
+                        return fail(jobId, "旧分段含未对齐的答案表，已保留进度并停止自动重发。请核对原文和已计费请求。")
+                    }
+                }
             }
-            val pending = chunks.indices.filter { it !in doneChunks }
+            val kept = prior.groupBy { it.chunkIndex }.filterKeys { index ->
+                index in chunks.indices && prepared.read(index,chunks[index]) == null
+            }
+            val doneChunks = kept.keys
+            parsed.replaceTextAtomically(JsonCodec.encodeParsedLines(kept.values.flatten()))
+            val selection = File(review.dir,"retry-selection")
+            val selected = if (selection.exists()) selection.readText().split(',').map { it.toInt() }.toSet() else null
+            val pending = chunks.indices.filter { it !in doneChunks && chunks[it].isNotBlank() }
 
             // 用量基数：断点续传时把**前几轮已经记下的**用量接过来。
             //
@@ -523,23 +689,20 @@ class ImportPipelineWorker(
                 )
             }
 
+            val earlyDone = activePrefetch?.completed ?: 0
+            val skippedEmpty = chunks.size - pending.size - doneChunks.size
+            val initialDone = maxOf(earlyDone, doneChunks.size) + skippedEmpty
             updateJob(jobId) {
                 it.copy(
-                    stage = "PARSE", message = "AI 解析（${provider.name}）",
-                    totalUnits = chunks.size, doneUnits = doneChunks.size,
+                    stage = "PARSE", message = if (earlyDone > 0) "正在整理已解析的分段" else "AI 解析（${provider.name}）",
+                    totalUnits = chunks.size, doneUnits = initialDone,
                     rawTextPath = raw.absolutePath, parsedPath = parsed.absolutePath,
                     streamTail = null
                 )
             }
-            runCatching { setForeground(foregroundInfo("AI 解析中 ${doneChunks.size}/${chunks.size}", doneChunks.size, chunks.size)) }
+            runCatching { setForeground(foregroundInfo("AI 解析中 $initialDone/${chunks.size}", initialDone, chunks.size)) }
 
-            val customParsePrompt = container.settings.settings.first().customParsePrompt
-            val baseParsePrompt = customParsePrompt.ifBlank { com.examhelper.shua.data.llm.Prompts.PARSE_DEFAULT }
-            val effectiveParsePrompt = if (dedupOnImport) {
-                baseParsePrompt + com.examhelper.shua.data.parse.QuestionDeduplicator.DEDUP_PROMPT_SUFFIX
-            } else {
-                baseParsePrompt
-            }
+
             val parser = LlmQuestionParser(
                 container.llmClient,
                 effectiveParsePrompt,
@@ -600,13 +763,6 @@ class ImportPipelineWorker(
                 }
             }
 
-            fun clearTail(index: Int) {
-                synchronized(tailLock) {
-                    tailByChunk[index].clear()
-                }
-                tailWrites.trySend(tailSnapshot())
-            }
-
             suspend fun drainTail() {
                 tailWrites.close()
                 tailWriter.join()
@@ -618,7 +774,7 @@ class ImportPipelineWorker(
                     if (active) activeChunks += index else activeChunks -= index
                     activeChunks.joinToString("、") { "第 ${it + 1} 段" }
                 }
-                if (activeLabel.isNotBlank()) {
+                if (activeLabel.isNotBlank() && active) {
                     tailScope.launch {
                         updateJob(jobId) {
                             it.copy(message = "AI 解析 ${provider.name}：正在生成 $activeLabel")
@@ -636,13 +792,11 @@ class ImportPipelineWorker(
                     if (isStopped) throw kotlinx.coroutines.CancellationException("导入已取消")
                     setChunkActive(index, true)
                     val parseResult = try {
-                        parseChunkWithRetry(
-                            parser,
-                            provider,
-                            chunks[index],
-                            onDelta = { delta -> pushTail(index, delta) },
-                            onStreamReset = { clearTail(index) }
-                        )
+                        if (selected != null && index !in selected && prepared.read(index,chunks[index]) == null)
+                            kotlin.Result.failure(IllegalStateException("本次未选择补发"))
+                        else prepared.request(index,chunks[index]) {
+                            parseChunkWithRetry(parser,provider,chunks[index],onDelta={ delta -> pushTail(index,delta) })
+                        }
                     } finally {
                         setChunkActive(index, false)
                         val snapshot = tailSnapshot()
@@ -694,9 +848,7 @@ class ImportPipelineWorker(
                         },
                         onFailure = { error ->
                             if (error is kotlinx.coroutines.CancellationException) throw error
-                            if (error is EmptyModelResultException ||
-                                error is IncompleteModelResponseException
-                            ) {
+                            if (error is EmptyModelResultException) {
                                 val offline = runCatching {
                                     TextQuestionParser.parse(chunks[index])
                                 }.getOrDefault(emptyList())
@@ -732,28 +884,31 @@ class ImportPipelineWorker(
                         parsedSoFar += lines.size
                         okCount++
                     }
-                    val completed = okCount + failCount
+
+                    val completed = okCount + failCount + skippedEmpty
                     updateJob(jobId) {
                         val u = parser.snapshotUsage()
                         it.copy(
-                            doneUnits = completed,
-                            parsedCount = parsedSoFar,
+                            doneUnits = maxOf(initialDone, completed),
+                            parsedCount = maxOf(activePrefetch?.questions ?: 0, parsedSoFar),
                             // base + 本轮增量：断点续传不会把之前累计的用量冲掉
                             cacheHitTokens = baseHit + u.normalizedCacheHit().toLong(),
                             cacheMissTokens = baseMiss + u.cacheMissTokens.toLong(),
                             outputTokens = baseOut + u.completionTokens.toLong(),
-                            message = "AI 解析 ${provider.name}：已处理 $completed/${chunks.size} 段" +
+                            message = if (completed < initialDone) "正在整理已解析的分段"
+                                else "AI 解析 ${provider.name}：已处理 $completed/${chunks.size} 段" +
                                 " · 成功 $okCount 段 · 失败 $failCount 段"
                         )
                     }
                     runCatching {
-                        setForeground(foregroundInfo("AI 解析已处理 $completed/${chunks.size} 段", completed, chunks.size))
+                        if (completed >= initialDone) setForeground(foregroundInfo("AI 解析已处理 $completed/${chunks.size} 段", completed, chunks.size))
                     }
                 }
             )
 
             if (isStopped) {
                 drainTail()
+                if(review.previous.exists()) return fail(jobId,"已取消")
                 updateJob(jobId) {
                     val u = parser.snapshotUsage()
                     it.copy(
@@ -771,7 +926,12 @@ class ImportPipelineWorker(
 
             // 跨块收口：同一道题被相邻分段重复解析的合并成一条；原文答案集中
             // 给在文末的，按题号回填到前面缺答案的题目上。
-            var finalLines = JsonCodec.readParsedLines(parsed)
+            selection.delete()
+            if(review.previous.exists() && failCount>0) return fail(jobId,"重解析有失败段")
+            var finalLines = JsonCodec.readParsedLines(parsed).sortedWith(compareBy({ it.chunkIndex }, { it.indexInChunk }))
+            check(finalLines.size == parsedSoFar) { "分段写入不完整，已保留原始结果，请继续导入" }
+            if(review.options.exists()) review.original.replaceTextAtomically(JsonCodec.encodeParsedLines(finalLines))
+            parsed.replaceTextAtomically(JsonCodec.encodeParsedLines(finalLines))
             var totalParsed = finalLines.size
             var dedupRemoved = 0
             var coverage = com.examhelper.shua.data.parse.AnswerCoverage.audit(
@@ -792,9 +952,7 @@ class ImportPipelineWorker(
                     dedupRemoved = removed
                 }
                 if (after.size != finalLines.size || after.indices.any { after[it] != finalLines[it] }) {
-                    runCatching {
-                        parsed.writeText(after.joinToString("\n") { JsonCodec.json.encodeToString(it) } + "\n")
-                    }
+                    parsed.replaceTextAtomically(JsonCodec.encodeParsedLines(after))
                     totalParsed = after.size
                 }
                 // finalizeLines 会丢掉空题干等无效行。后续校验必须看收口后的结果，
@@ -827,6 +985,7 @@ class ImportPipelineWorker(
                 return fail(jobId, "AI 解析全部失败（$detail）")
             }
             if (finalLines.isEmpty()) {
+                if(review.previous.exists()) return fail(jobId,"未识别到题目")
                 runCatching { parsed.writeText("") }
                 val report = ParseReportBuilder.build(chunkList, text, emptyList(), failedChunks)
                 drainTail()
@@ -859,8 +1018,8 @@ class ImportPipelineWorker(
             }
             val costYuan = runCatching {
                 val u = parser.snapshotUsage()
-                Cost.yuan(u.normalizedCacheHit().toLong(), u.cacheMissTokens.toLong(),
-                    u.completionTokens.toLong(), provider.model)
+                Cost.yuan(baseHit + u.normalizedCacheHit(), baseMiss + u.cacheMissTokens,
+                    baseOut + u.completionTokens, provider.model)
             }.getOrNull()
             // 收尾：停掉流式尾巴的落库协程，并把预览框的内容清空
             // （任务已 DONE，预览框要显示的是「已解析题目」，不是模型的原始 JSON）
@@ -884,72 +1043,66 @@ class ImportPipelineWorker(
                         costYuan?.let { " · 参考成本 ${Cost.format(it)} 元" }.orEmpty()
                 )
             }
+            review.finish()
             notifyDone(jobId, bankName, totalParsed)
             return Result.success()
         } catch (e: kotlinx.coroutines.CancellationException) {
             streamTailScope?.cancel()
-            updateJob(jobId) { it.copy(stage = "CANCELED", message = "已取消（进度已保存，可继续）") }
+            kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                runCatching { reconcileUsage() }
+                val restored=review.rollback()
+                updateJob(jobId) { if(restored) it.copy(stage="DONE",message="已恢复上次预览") else it.copy(stage = "CANCELED", message = "已取消（进度已保存，可继续）") }
+            }
             throw e
         } catch (e: Exception) {
             streamTailScope?.cancel()
             return fail(jobId, e.message ?: e.javaClass.simpleName)
+        } finally {
+            if (measure != null && samplePages > 0 && !resumed) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                runCatching {
+                    val job = jobDao().getById(jobId) ?: return@runCatching
+                    val outcome = when (job.stage) {
+                        "REVIEW" -> ImportSample.Outcome.REVIEW
+                        "CANCELED" -> ImportSample.Outcome.CANCEL
+                        "DONE" -> if (com.examhelper.shua.data.parse.ParseReport.decode(job.parseReportJson)
+                            .failedChunks.isEmpty()) ImportSample.Outcome.DONE else ImportSample.Outcome.PARTIAL
+                        else -> ImportSample.Outcome.FAILED
+                    }
+                    UsageTracker.imported(measure, day,ImportSample(sampleMode,ocrEngine=="mlkit",sampleLanes,samplePages,
+                        android.os.SystemClock.elapsedRealtime()-began,outcome,budget.wasLimited,overlapped))
+                }
+            }
         }
     }
 
-    private suspend fun fail(jobId: String, message: String): Result {
-        updateJob(jobId) { it.copy(stage = "FAILED", errorMessage = message) }
-        return Result.failure()
+    private fun String?.withAiProgress(status: String): String {
+        val message = orEmpty()
+        val first = message.substringBefore('\n')
+        return first.substringBefore(" · AI ") + " · " + status + message.drop(first.length)
     }
 
-    /**
-     * 单块解析重试。
-     *
-     * 后台是并发跑多个分块的：网关偶发 5xx / 连接重置 / 读超时都会让某一块抛异常。
-     * 这里只对异常做退避重试，配置/鉴权类错误立即放弃。模型正常返回空列表时说明
-     * 该块没有可用结构化结果，直接交给调用方做离线兜底，避免重复请求和无效等待。
-     */
+    private suspend fun fail(jobId: String, message: String): Result {
+        LocalDiagnostics.record(DiagnosticEvent.OCR_ERROR)
+        if (ReviewStore(applicationContext,jobId).rollback()) {
+            updateJob(jobId) { it.copy(stage="DONE",message="已恢复上次预览：$message",streamTail=null) }
+            return Result.success()
+        }
+        updateJob(jobId) { it.copy(stage = "FAILED", errorMessage = message) }
+        // 业务失败已写入 Room，避免 WorkManager 连带取消队列中的下一份文件。
+        return Result.success()
+    }
+
+    /** 网关明确限流才退避重试，超时或断流交由用户确认。 */
     private suspend fun parseChunkWithRetry(
         parser: LlmQuestionParser,
         provider: com.examhelper.shua.data.db.LlmProvider,
         chunk: String,
-        onDelta: ((String) -> Unit)? = null,
-        onStreamReset: (() -> Unit)? = null
-    ): kotlin.Result<List<LlmQuestionParser.QuestionDto>> {
-        val waits = longArrayOf(0L, 1200L, 3000L)
-        var lastError: Throwable? = null
-        for (wait in waits) {
+        onDelta: (String) -> Unit
+    ): kotlin.Result<Answers> {
+        return guardedParse {
             if (isStopped) throw kotlinx.coroutines.CancellationException("导入已取消")
-            if (wait > 0) kotlinx.coroutines.delay(wait)
-            // 只在第一次尝试时接流式预览：重试会把同样的内容再吐一遍，
-            // 预览框里会出现「同一段话重复两次」的观感。
-            val r = runCatching {
-                parser.parseChunkText(provider, chunk, if (wait == 0L) onDelta else null)
-            }
-            val list = r.getOrNull()
-            if (!list.isNullOrEmpty()) {
-                return kotlin.Result.success(list)
-            }
-            if (list != null) {
-                // 部分中转的流式模式只回空数组，给非流式请求一次机会；
-                // 非流式仍为空时不再重复烧请求，直接交给离线兜底。
-                if (onDelta != null && wait == 0L) {
-                    onStreamReset?.invoke()
-                    lastError = EmptyModelResultException()
-                    continue
-                }
-                return kotlin.Result.failure(EmptyModelResultException())
-            } else {
-                val error = r.exceptionOrNull() ?: IllegalStateException("模型未返回题目")
-                if (error is kotlinx.coroutines.CancellationException) throw error
-                lastError = error
-            }
-            val msg = lastError?.message.orEmpty()
-            if (msg.contains("HTTP 401") || msg.contains("HTTP 403") ||
-                msg.contains("HTTP 400") || msg.contains("Insufficient Balance") ||
-                msg.contains("Unauthorized") || msg.contains("Authentication")
-            ) return kotlin.Result.failure(lastError ?: IllegalStateException("模型未返回题目"))
+            parser.parseChunkText(provider,chunk,onDelta)
         }
-        return kotlin.Result.failure(lastError ?: IllegalStateException("模型未返回题目"))
     }
 
     private fun offlineLines(
@@ -1025,6 +1178,7 @@ class ImportPipelineWorker(
         }
         val questions = offlineParsed
         if (questions.isEmpty()) {
+            if(ReviewStore(applicationContext,jobId).previous.exists()) return fail(jobId,"未识别到题目")
             parsed.writeText("")
             updateJob(jobId) {
                 it.copy(
@@ -1075,6 +1229,7 @@ class ImportPipelineWorker(
                 }
             )
         }
+        ReviewStore(applicationContext,jobId).finish()
         notifyDone(jobId, bankName, questions.size)
         return Result.success()
     }
@@ -1139,10 +1294,11 @@ class ImportPipelineWorker(
                 NotificationChannel(CHANNEL_ID, "题库导入", NotificationManager.IMPORTANCE_LOW)
             )
             nm.notify(
-                NOTIFICATION_ID + 1,
+                if(count<0) jobId.hashCode() else NOTIFICATION_ID + 1,
                 Notification.Builder(applicationContext, CHANNEL_ID)
-                    .setContentTitle("解析完成：${count}题")
-                    .setContentText("《$bankName》已就绪，点击回到应用确认导入")
+                    .setContentIntent(android.app.PendingIntent.getActivity(applicationContext,jobId.hashCode(),android.content.Intent(applicationContext,com.examhelper.shua.MainActivity::class.java).putExtra("reviewJob",jobId).addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP),android.app.PendingIntent.FLAG_IMMUTABLE))
+                    .setContentTitle(if(count<0) "识别结果待检查" else "解析完成：${count}题")
+                    .setContentText(if(count<0) "《$bankName》请复核后继续" else "《$bankName》已就绪，点击回到应用确认导入")
                     .setSmallIcon(R.drawable.ic_launcher_foreground)
                     .setAutoCancel(true)
                     .build()

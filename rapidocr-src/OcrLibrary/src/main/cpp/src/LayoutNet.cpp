@@ -90,11 +90,10 @@ std::vector<LayoutBox> LayoutNet::detect(cv::Mat &src, float scoreThresh) {
     int newW = (std::max)(1, (int) (srcW * s));
     int newH = (std::max)(1, (int) (srcH * s));
 
-    cv::Mat resized;
-    cv::resize(src, resized, cv::Size(newW, newH), 0, 0, cv::INTER_LINEAR);
-
-    cv::Mat canvas(INPUT_SIZE, INPUT_SIZE, src.type(), cv::Scalar(255, 255, 255));
-    resized.copyTo(canvas(cv::Rect(0, 0, newW, newH)));
+    canvas.create(INPUT_SIZE, INPUT_SIZE, src.type());
+    canvas.setTo(cv::Scalar(255, 255, 255));
+    cv::Mat resized = canvas(cv::Rect(0, 0, newW, newH));
+    cv::resize(src, resized, resized.size(), 0, 0, cv::INTER_LINEAR);
 
     // HWC uint8 BGR -> CHW float32 RGB，ImageNet 归一化（查表快路径，省去 cvtColor + convertTo）
     static float lutR[256], lutG[256], lutB[256];
@@ -107,7 +106,7 @@ std::vector<LayoutBox> LayoutNet::detect(cv::Mat &src, float scoreThresh) {
             lutB[v] = (f - MEAN[2]) / STD[2];
         }
     });
-    std::vector<float> inputValues(3 * INPUT_SIZE * INPUT_SIZE);
+    inputValues.resize(3 * INPUT_SIZE * INPUT_SIZE);
     const int plane = INPUT_SIZE * INPUT_SIZE;
     float *outR = inputValues.data();
     float *outG = outR + plane;

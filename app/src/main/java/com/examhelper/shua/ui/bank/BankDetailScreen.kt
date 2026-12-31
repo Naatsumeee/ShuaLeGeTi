@@ -54,6 +54,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -394,6 +395,27 @@ fun BankDetailScreen(
                                 },
                                 onClick = { showShuffleDialog = true }
                             )
+                            Divider()
+                            val autoKill = bankId in settings.autoKillBanks
+                            Row(
+                                Modifier.fillMaxWidth().toggleable(
+                                    value = autoKill,
+                                    role = androidx.compose.ui.semantics.Role.Switch,
+                                    onValueChange = { vm.setAutoKill(bankId, it) }
+                                ).padding(horizontal = 14.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text("首次答对自动斩题", style = MaterialTheme.typography.titleSmall)
+                                    Text(
+                                        "仅标准、速刷、随机。测试和背题自评也计入首次作答。",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(checked = autoKill, onCheckedChange = null)
+                            }
                         }
                     }
                 }

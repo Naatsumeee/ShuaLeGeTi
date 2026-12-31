@@ -75,14 +75,108 @@ object ChunkPlanner {
      * @param size 目标分块字符数（软上限，允许为保住章节/题目完整性而超出）
      * @param overlapLines 块首衔接窗口行数（0 = 关闭重叠）
      */
-    fun plan(text: String, size: Int, overlapLines: Int = DEFAULT_OVERLAP_LINES): List<Chunk> {
+    fun plan(text: String, size: Int, overlapLines: Int = DEFAULT_OVERLAP_LINES): List<Chunk> =
+        planInternal(text,size,overlapLines,false)
+
+    /** 新导入缩短章节优先窗口。旧任务和其他调用方保留原切点。 */
+    internal fun importPlan(text: String, size: Int, compact: Boolean, grouped: Boolean = false) =
+        planInternal(text, size, DEFAULT_OVERLAP_LINES, false, compact = compact, grouped = grouped)
+
+    /** Only boundaries that no later page can move. Never submit a partial last question. */
+    internal fun stablePrefix(text: String, size: Int): List<Chunk> =
+        planInternal(text,size,DEFAULT_OVERLAP_LINES,true)
+
+    // Stable cuts are always on a boundary, so the only state crossing a cut is its heading.
+    internal class Cursor(private val size: Int, private val compact: Boolean = false, private val grouped: Boolean = false) {
+        private val tail = StringBuilder()
+        private var offset = 0
+        private var count = 0
+        private var heading: String? = null
+        private var lastSection: String? = null
+        private var threshold = size
+
+        fun append(delta: String): List<Chunk> {
+            tail.append(delta)
+            if (tail.length < threshold) return emptyList()
+            val source = tail.toString()
+            val parts = planInternal(source, size, DEFAULT_OVERLAP_LINES, true, heading, compact, grouped, lastSection)
+            if (parts.isEmpty()) {
+                threshold = tail.length + if (compact) 1 else size / 3
+                return emptyList()
+            }
+            val result = parts.map { it.copy(index = count++, startLine = it.startLine + offset,
+                endLine = it.endLine + offset) }
+            val consumed = parts.last().endLine + 1
+            val lines = source.lines()
+            heading = sectionOf(lines, consumed - 1, heading)
+            if (grouped) {
+                val last = (consumed - 1 downTo 0).firstOrNull { isSectionStart(lines[it]) }
+                if (last != null) lastSection = lines[last].trim()
+            }
+            offset += consumed
+            tail.clear()
+            tail.append(lines.subList(consumed, lines.size).joinToString("\n"))
+            threshold = if (compact) size else tail.length + size / 3
+            return result
+        }
+    }
+
+    private val sharedRange = Regex(
+        """^\s*[（(【\[]?\s*第?\s*(\d{1,4})\s*[-~～—–至]\s*(\d{1,4})\s*题?\s*[）)】\]]?\s*(?:共用|共享|共答|共用下列)(?:以下|下列)?(?:题干|病例|材料|备选答案|选项|备选项|答案)"""
+    )
+    private val pageLine = Regex("""\[\[PG:\d+]]""")
+
+    // Only forward evidence: a later page must never change an already dispatched cut.
+    private fun protectGroups(lines: List<String>, bound: BooleanArray, sections: BooleanArray, inherited: String?) {
+        var range = IntRange.EMPTY
+        var heading = inherited.orEmpty()
+        var pageTop = false
+        for ((i, line) in lines.withIndex()) {
+            val text = line.trim()
+            if (text.isEmpty()) continue
+            if (pageLine.matches(text)) {
+                pageTop = true
+                continue
+            }
+            val repeated = pageTop && sections[i] && text == heading
+            pageTop = false
+            if (repeated) {
+                sections[i] = false
+                bound[i] = false
+                continue
+            }
+            if (sections[i]) {
+                heading = text
+                range = IntRange.EMPTY
+            }
+            val group = sharedRange.find(text)
+            if (group != null) {
+                val first = group.groupValues[1].toInt()
+                val last = group.groupValues[2].toInt()
+                if (first > 0 && last - first in 1..49) {
+                    range = first..last
+                    bound[i] = true
+                }
+            } else if (!range.isEmpty() && bound[i]) {
+                val id = questionStartRe.find(text)?.groupValues?.drop(1)?.firstNotNullOfOrNull { it.toIntOrNull() }
+                if (id != null && id in range) bound[i] = false else range = IntRange.EMPTY
+            }
+        }
+    }
+
+    private fun planInternal(
+        text: String, size: Int, overlapLines: Int, partial: Boolean,
+        inherited: String? = null, compact: Boolean = false,
+        grouped: Boolean = false, lastSection: String? = null
+    ): List<Chunk> {
         if (text.isBlank()) return emptyList()
-        if (text.length <= size) return listOf(Chunk(0, text, 0, 0, sectionOf(text.lines())))
+        if (text.length <= size) return if (partial) emptyList() else listOf(Chunk(0, text, 0, 0, sectionOf(text.lines())))
 
         val lines = text.lines()
         val n = lines.size
         val bound = BooleanArray(n) { isBoundary(lines[it]) }
         val sectionLine = BooleanArray(n) { isSectionStart(lines[it]) }
+        if (grouped) protectGroups(lines, bound, sectionLine, lastSection)
 
         val chunks = mutableListOf<Chunk>()
         var start = 0
@@ -98,8 +192,10 @@ object ChunkPlanner {
                 if (len >= size) break
             }
 
+            if (partial && end >= n-1) break
             // 单行本身就超长（OCR 没换行的整段文字）：只能按字符硬切
             if (end == start + 1 && lines[start].length > hardCap) {
+                if (partial) break
                 val line = lines[start]
                 var from = 0
                 // 无换行的超长文本也必须重叠，否则切点处的题干/答案无法被下一块抢救。
@@ -126,9 +222,9 @@ object ChunkPlanner {
             }
 
             if (end < n) {
+                var extra = 0
                 val hardLimit = run {
                     var probe = end
-                    var extra = 0
                     while (probe < n && extra < hardCap) {
                         extra += lines[probe].length + 1
                         probe++
@@ -136,8 +232,18 @@ object ChunkPlanner {
                     probe
                 }
 
-                // 先找下一个章节标题：整章成块，避免同一章的题被切到两块里
-                val nextSection = (end until hardLimit).firstOrNull { sectionLine[it] }
+                // 新任务只优先等待约 400 字内的章节，之后在首个完整题号处切。
+                // 前缀和全文必须看到同一个窗口；没有题号仍沿用原来的硬上限。
+                var sectionLimit = hardLimit
+                if (compact) {
+                    sectionLimit = end
+                    var chars = 0
+                    while (sectionLimit < hardLimit && chars < minOf(400, size / 10)) {
+                        chars += lines[sectionLimit++].length + 1
+                    }
+                }
+                val nextSection = (end until sectionLimit).firstOrNull { sectionLine[it] }
+                if (partial && nextSection == null && sectionLimit >= n) break
                 end = if (nextSection != null) {
                     nextSection
                 } else {
@@ -151,14 +257,15 @@ object ChunkPlanner {
                         }
                         probe++
                     }
-                    if (found > start) found else end
+                    if (found > start) found else if (grouped && hardLimit == n && extra < hardCap) n else end
                 }
             }
 
+            if (partial && (end>=n-1 || !bound[end])) break
             if (end <= start) end = start + 1 // 兜底，防死循环
             val body = lines.subList(start, end).joinToString("\n")
             if (body.isNotBlank()) {
-                val sec = sectionOf(lines, start)
+                val sec = sectionOf(lines, start, inherited)
                 // 章节标题在上一块里 → 补到本块开头，否则这一块的题会丢章节归属。
                 // 判断「本块自己就带标题」：起始行是章节行，或首行就是该标题文字。
                 val selfTitled = sec == null ||
@@ -202,7 +309,7 @@ object ChunkPlanner {
      * 落库后章节名里就带着「（一）名词解释」—— 用户报了很多次的那个 bug。
      * 现在与 [TextQuestionParser] 共用 [HeadingClassifier] 的判定。
      */
-    private fun sectionOf(lines: List<String>, from: Int = 0): String? {
+    private fun sectionOf(lines: List<String>, from: Int = 0, inherited: String? = null): String? {
         var i = from.coerceAtLeast(0)
         var ordinalFallback: String? = null
         while (i >= 0) {
@@ -213,7 +320,8 @@ object ChunkPlanner {
             }
             i--
         }
-        return ordinalFallback
+        if (inherited != null && (HeadingClassifier.hasChapterNumber(inherited) || inherited.startsWith("#"))) return inherited
+        return ordinalFallback ?: inherited
     }
 
     /** 去重键：去掉空白与标点后的小写题干（跨块重复的题只保留第一次出现的） */

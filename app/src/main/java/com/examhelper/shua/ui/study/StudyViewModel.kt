@@ -226,8 +226,7 @@ class StudyViewModel(
     private val activeAskQuestions = ConcurrentHashMap.newKeySet<Long>()
     private var openingAsk = false
 
-    private data class PersistNavTask(val roundId: String, val targetIndex: Int, val finished: Boolean)
-    private val navChannel = Channel<PersistNavTask>(Channel.UNLIMITED)
+    private val navChannel = Channel<suspend () -> Unit>(Channel.UNLIMITED)
 
     /** 本轮做错的题号集合（完成页「刷本轮错题」用；开始新一轮即清空） */
     private var roundWrongIds: MutableSet<Long> = mutableSetOf()
@@ -269,14 +268,7 @@ class StudyViewModel(
             for (task in navChannel) {
                 runCatching {
                     answerWriteJob?.join()
-                    studyRepo.seek(bankId, mode, task.targetIndex)
-                    if (task.finished && sessionQueue.isNotEmpty()) {
-                        if (isWrongRebrushRound) {
-                            val masteredIds = roundAnswers.filterValues { it.correct == true }.keys.toList()
-                            runCatching { studyRepo.finalizeRoundMastered(masteredIds) }
-                        }
-                        runCatching { studyRepo.clearRound(bankId, mode) }
-                    }
+                    task()
                 }.onFailure { LocalDiagnostics.record(DiagnosticEvent.STUDY_WRITE_FAILED) }
             }
         }
@@ -410,6 +402,7 @@ class StudyViewModel(
         val s = _state.value
         val q = s.session?.question ?: return
         if (s.answered) return
+        com.examhelper.shua.data.analytics.UsageTracker.feature(mode.name, study = true)
         val answerStr = selected.sorted().joinToString("")
         val hasAnswer = !q.answer.isNullOrBlank()
         val correct = if (hasAnswer) studyRepo.judge(q, answerStr) else null
@@ -460,8 +453,15 @@ class StudyViewModel(
                     runId = s.session?.roundId,
                     durationMs = duration,
                     deferMastered = isWrongRebrushRound,
-                    isRebrush = isWrongRebrushRound
+                    isRebrush = isWrongRebrushRound,
+                    autoKill = bankId in appSettings.autoKillBanks
                 )
+                if (correct == true && bankId in appSettings.autoKillBanks) {
+                    val killed = studyRepo.isKilled(q.id)
+                    if (_state.value.session?.question?.id == q.id) {
+                        _state.value = _state.value.copy(killed = killed)
+                    }
+                }
                 // 作答即刷新进度时间戳：即便用户直接杀进程，下次也能看到准确时间
                 studyRepo.touchProgress(bankId, mode)
             }.onSuccess { LocalDiagnostics.record(DiagnosticEvent.STUDY_ANSWER_SAVED) }
@@ -477,6 +477,7 @@ class StudyViewModel(
     fun revealReference() {
         val s = _state.value
         if (s.session?.question == null || s.revealed) return
+        com.examhelper.shua.data.analytics.UsageTracker.feature(mode.name, study = true)
         LocalDiagnostics.record(DiagnosticEvent.STUDY_REVEALED)
         _state.value = s.copy(revealed = true)
     }
@@ -486,6 +487,7 @@ class StudyViewModel(
         val q = s.session?.question ?: return
         if (s.answered) return
         val duration = elapsedMs()
+        com.examhelper.shua.data.analytics.UsageTracker.feature(mode.name, study = true)
         _state.value = s.copy(answered = true, correct = correct, revealed = true)
         roundAnswers[q.id] = RoundAnswer(s.textInput.trim().take(2000), correct, System.currentTimeMillis(), 0L)
         if (!correct) roundWrongIds.add(q.id)
@@ -535,6 +537,7 @@ class StudyViewModel(
     fun next() {
         val s = _state.value
         if (s.session?.finished == true) return
+        if (mode == StudyMode.RECITE && s.session?.question != null) com.examhelper.shua.data.analytics.UsageTracker.feature(mode.name, study = true)
         val allowFinish = s.answered || s.revealed || mode == StudyMode.RECITE
         val target = stepQueueIndex(currentCursor, +1, sessionQueue.size, allowFinish)
         navigateToCursor(target)
@@ -553,8 +556,8 @@ class StudyViewModel(
         navigateToCursor(target)
     }
 
-    private fun navigateToCursor(target: Int) {
-        if (target == currentCursor) return
+    private fun navigateToCursor(target: Int, queueChanged: Boolean = false) {
+        if (!queueChanged && (target == currentCursor || _state.value.loading)) return
         val event = when {
             target >= sessionQueue.size -> DiagnosticEvent.STUDY_FINISHED
             target == currentCursor + 1 -> DiagnosticEvent.STUDY_NEXT
@@ -582,6 +585,11 @@ class StudyViewModel(
         val restored = restoreStudyAnswer(newQ?.type, roundAns)
         _state.value = _state.value.copy(
             session = nextSession,
+            loading = false,
+            favorite = false,
+            killed = false,
+            queueQuestionIds = if (queueChanged) sessionQueue.map { it.id } else _state.value.queueQuestionIds,
+            answeredQuestionIds = if (queueChanged) roundAnswers.keys.toSet() else _state.value.answeredQuestionIds,
             answered = restored.answered,
             correct = restored.correct,
             selected = restored.selected,
@@ -600,9 +608,18 @@ class StudyViewModel(
             roundWrongCount = roundWrongIds.size,
             streakMilestone = null
         )
-        navChannel.trySend(PersistNavTask(curSession.roundId, target, finished))
+        navChannel.trySend {
+            studyRepo.seek(bankId, mode, target)
+            if (finished && sessionQueue.isNotEmpty()) {
+                if (isWrongRebrushRound) {
+                    val masteredIds = roundAnswers.filterValues { it.correct == true }.keys.toList()
+                    runCatching { studyRepo.finalizeRoundMastered(masteredIds) }
+                }
+                studyRepo.clearRound(bankId, mode)
+            }
+        }
         if (newQ != null) {
-            viewModelScope.launch {
+            navChannel.trySend {
                 val fav = studyRepo.isFavorite(newQ.id)
                 val killed = studyRepo.isKilled(newQ.id)
                 if (_state.value.session?.question?.id == newQ.id) {
@@ -673,18 +690,46 @@ class StudyViewModel(
 
     fun toggleFavorite() {
         val q = _state.value.session?.question ?: return
-        viewModelScope.launch {
+        navChannel.trySend {
             val fav = studyRepo.toggleFavorite(q)
-            _state.value = _state.value.copy(favorite = fav)
+            if (_state.value.session?.question?.id == q.id) _state.value = _state.value.copy(favorite = fav)
         }
     }
 
     /** 斩题：默认不再出现在"未斩"筛选里 */
     fun toggleKill() {
         val q = _state.value.session?.question ?: return
-        viewModelScope.launch {
+        navChannel.trySend {
             val killed = studyRepo.toggleKill(q)
-            _state.value = _state.value.copy(killed = killed)
+            if (_state.value.session?.question?.id == q.id) _state.value = _state.value.copy(killed = killed)
+        }
+    }
+
+    fun deleteCurrentQuestion(q: Question, onEmpty: () -> Unit) {
+        val state = _state.value
+        if (state.loading || state.session?.question?.id != q.id) return
+        _state.value = state.copy(loading = true)
+        navChannel.trySend {
+            if (!runCatching { bankRepo.deleteQuestion(q.bankId, q.id) }.getOrDefault(false)) {
+                _state.value = _state.value.copy(loading = false, toast = "删除失败，请重试")
+                return@trySend
+            }
+            askRevisions.invalidate(q.id)
+            roundAnswers.remove(q.id)
+            roundWrongIds.remove(q.id)
+            roundWrongFilter = roundWrongFilter?.minus(q.id)
+            mainRoundTotal = (mainRoundTotal - 1).coerceAtLeast(0)
+            fun compact(items: List<Question>) = items.mapNotNull {
+                when {
+                    it.id == q.id -> null
+                    it.bankId == q.bankId && it.orderInBank > q.orderInBank -> it.copy(orderInBank = it.orderInBank - 1)
+                    else -> it
+                }
+            }
+            questions = compact(questions)
+            sessionQueue = compact(sessionQueue)
+            if (sessionQueue.isEmpty()) onEmpty()
+            else navigateToCursor(currentCursor.coerceAtMost(sessionQueue.lastIndex), queueChanged = true)
         }
     }
 

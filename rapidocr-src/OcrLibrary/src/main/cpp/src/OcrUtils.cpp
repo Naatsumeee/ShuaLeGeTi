@@ -282,7 +282,7 @@ cv::RotatedRect unClip(std::vector<cv::Point2f> box, float unClipRatio) {
     std::vector<cv::Point2f> points;
 
     for (int j = 0; j < soln.size(); j++) {
-        for (int i = 0; i < soln[soln.size() - 1].size(); i++) {
+        for (int i = 0; i < soln[j].size(); i++) {
             points.emplace_back(soln[j][i].X, soln[j][i].Y);
         }
     }
@@ -296,8 +296,14 @@ cv::RotatedRect unClip(std::vector<cv::Point2f> box, float unClipRatio) {
 }
 
 std::vector<float> substractMeanNormalize(cv::Mat &src, const float *meanVals, const float *normVals) {
-    auto inputTensorSize = src.cols * src.rows * src.channels();
-    std::vector<float> inputTensorValues(inputTensorSize);
+    std::vector<float> values;
+    normalizeInto(src, meanVals, normVals, values);
+    return values;
+}
+
+void normalizeInto(cv::Mat &src, const float *meanVals, const float *normVals,
+                   std::vector<float> &inputTensorValues) {
+    inputTensorValues.resize(src.total() * src.channels());
     size_t numChannels = src.channels();
     size_t imageSize = static_cast<size_t>(src.cols) * static_cast<size_t>(src.rows);
 
@@ -331,7 +337,7 @@ std::vector<float> substractMeanNormalize(cv::Mat &src, const float *meanVals, c
                 }
             }
         }
-        return inputTensorValues;
+        return;
     }
 
     for (size_t pid = 0; pid < imageSize; pid++) {
@@ -340,7 +346,6 @@ std::vector<float> substractMeanNormalize(cv::Mat &src, const float *meanVals, c
             inputTensorValues[ch * imageSize + pid] = data;
         }
     }
-    return inputTensorValues;
 }
 
 std::vector<int> getAngleIndexes(std::vector<Angle> &angles) {

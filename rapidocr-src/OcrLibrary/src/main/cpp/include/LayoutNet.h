@@ -54,6 +54,9 @@ private:
     int numThread = 0;
     bool xnnpackEnabled = false;
     std::mutex runMutex;
+    // Fixed-size buffers are private to the session and protected by runMutex.
+    cv::Mat canvas;
+    std::vector<float> inputValues;
 
     std::vector<Ort::AllocatedStringPtr> inputNamesPtr;
     std::vector<Ort::AllocatedStringPtr> outputNamesPtr;

@@ -102,6 +102,7 @@ import com.examhelper.shua.data.db.QuestionBank
 import com.examhelper.shua.ui.sound.Haptics
 import com.examhelper.shua.ui.theme.ChipTone
 import com.examhelper.shua.ui.theme.CompactTopBar
+import com.examhelper.shua.ui.theme.GlassIconButton
 import com.examhelper.shua.ui.theme.GlassSurface
 import com.examhelper.shua.ui.theme.MonoText
 import com.examhelper.shua.ui.theme.PaperCard
@@ -124,7 +125,7 @@ fun BankListScreen(
     onSearch: () -> Unit,
     onOpenKnowledge: () -> Unit = {},
     onOpenAiFolder: () -> Unit = {},
-    showKnowledgeButton: Boolean = true,
+    showKnowledgeButton: Boolean = false,
     contentPadding: PaddingValues = PaddingValues(0.dp)
 ) {
     val vm: BankListViewModel = viewModel()
@@ -187,97 +188,82 @@ fun BankListScreen(
                 .fillMaxSize()
                 .padding(top = contentPadding.calculateTopPadding() + 4.dp)
         ) {
-            CompactTopBar(title = "刷题") {
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val count = 3 + (if (allBanks.isNotEmpty()) 1 else 0) + (if (showKnowledgeButton) 1 else 0)
+                val titleSpace = with(LocalDensity.current) { 48.sp.toDp() } + 76.dp
+                val available = maxWidth - titleSpace
+                val overflow = available < (count * 42).dp
+                val showImportLabel = available >= (count * 42 + 44).dp
+                val pinKnowledge = showKnowledgeButton && (!overflow || available >= 168.dp)
                 val pomodoroCtrl = remember { com.examhelper.shua.ShuaApp.instance.container.pomodoroController }
                 val pomodoroState by pomodoroCtrl.state.collectAsState()
-                val compactBar = com.examhelper.shua.ui.theme.isCompactWidth()
-                val iconGap = if (compactBar) 4.dp else 6.dp
-                com.examhelper.shua.ui.theme.GlassIconButton(
-                    icon = Icons.Filled.Timer,
-                    contentDescription = "番茄钟",
-                    tint = if (pomodoroState.phase.isActive) extra.terracottaDeep else MaterialTheme.colorScheme.onSurfaceVariant,
-                    containerColor = if (pomodoroState.phase.isActive) extra.terracottaSoft else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                    onClick = {
-                        Haptics.tap()
-                        pomodoroCtrl.openPanel()
-                    }
-                )
-                Spacer(Modifier.width(iconGap))
-                if (allBanks.isNotEmpty()) {
-                    com.examhelper.shua.ui.theme.GlassIconButton(
-                        icon = Icons.Filled.Edit,
-                        contentDescription = if (editMode) "退出编辑" else "编辑题库",
-                        tint = if (editMode) extra.terracottaDeep else MaterialTheme.colorScheme.onSurfaceVariant,
-                        containerColor = if (editMode) extra.terracottaSoft else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        onClick = {
+                val toggleEdit = {
+                    Haptics.tap()
+                    editMode = !editMode
+                    if (!editMode) selected.clear()
+                }
+                CompactTopBar(title = "刷题") {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (overflow) {
+                            var menu by remember { mutableStateOf(false) }
+                            Box {
+                                GlassIconButton(Icons.Filled.MoreVert, "更多操作", { menu = true })
+                                DropdownMenu(menu, { menu = false }) {
+                                    DropdownMenuItem({ Text("番茄钟") }, { menu = false; pomodoroCtrl.openPanel() })
+                                    if (allBanks.isNotEmpty()) DropdownMenuItem(
+                                        { Text(if (editMode) "退出编辑" else "编辑题库") }, { menu = false; toggleEdit() })
+                                    if (showKnowledgeButton && !pinKnowledge) DropdownMenuItem({ Text("知识库") }, { menu = false; onOpenKnowledge() })
+                                }
+                            }
+                        } else {
+                            GlassIconButton(Icons.Filled.Timer, "番茄钟", { Haptics.tap(); pomodoroCtrl.openPanel() },
+                                tint = if (pomodoroState.phase.isActive) extra.terracottaDeep else MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (allBanks.isNotEmpty()) GlassIconButton(Icons.Filled.Edit,
+                                if (editMode) "退出编辑" else "编辑题库", toggleEdit,
+                                tint = if (editMode) extra.terracottaDeep else MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (pinKnowledge) GlassIconButton(Icons.Filled.Hub, "知识库", onOpenKnowledge)
+                        GlassIconButton(Icons.Filled.AutoAwesome, "问 AI", {
                             Haptics.tap()
-                            editMode = !editMode
-                            if (!editMode) selected.clear()
-                        }
-                    )
-                    Spacer(Modifier.width(iconGap))
-                }
-                if (showKnowledgeButton) {
-                    com.examhelper.shua.ui.theme.GlassIconButton(
-                        icon = Icons.Filled.Hub,
-                        contentDescription = "知识库",
-                        onClick = onOpenKnowledge
-                    )
-                    Spacer(Modifier.width(iconGap))
-                }
-                com.examhelper.shua.ui.theme.GlassIconButton(
-                    icon = Icons.Filled.Search,
-                    contentDescription = "搜索",
-                    onClick = onSearch
-                )
-                Spacer(Modifier.width(iconGap))
-                // 问 AI：与刷题页同一套按钮与面板，只是没有「当前题目」上下文
-                com.examhelper.shua.ui.study.AskAiButton(
-                    compact = true,
-                    active = askOpen,
-                    onClick = {
-                        if (askOpen) askVm.close() else askVm.toggle()
-                    }
-                )
-                Spacer(Modifier.width(iconGap))
-                // 导入入口放标题栏，紧挨搜索键右边 —— 原来右下角的悬浮按钮
-                // 会挡住列表最后一张卡片，而且不够显眼。
-                Box {
-                    Box(
-                        Modifier
-                            .clip(RoundedCornerShape(18.dp))
-                            .background(MaterialTheme.colorScheme.primary)
-                            .clickable { importMenuOpen = true }
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                Icons.Filled.Add,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(17.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                "导入",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
+                            if (askOpen) askVm.close() else askVm.toggle()
+                        }, tint = if (askOpen) MaterialTheme.colorScheme.onPrimary else extra.terracotta,
+                            containerColor = if (askOpen) extra.terracotta else extra.terracottaSoft)
+                        Box {
+                            Row(Modifier.height(36.dp).clip(RoundedCornerShape(18.dp))
+                                .background(MaterialTheme.colorScheme.primary).clickable { importMenuOpen = true }
+                                .padding(horizontal = if (showImportLabel) 12.dp else 8.dp),
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Filled.Add, if (showImportLabel) null else "导入",
+                                    tint = MaterialTheme.colorScheme.onPrimary, modifier = Modifier.size(20.dp))
+                                if (showImportLabel) {
+                                    Spacer(Modifier.width(4.dp))
+                                    Text("导入", style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                                        color = MaterialTheme.colorScheme.onPrimary)
+                                }
+                            }
+                            DropdownMenu(expanded = importMenuOpen, onDismissRequest = { importMenuOpen = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("文件 / 拍照 / 扫描 PDF（OCR）") },
+                                    onClick = { importMenuOpen = false; onImportFile(null) }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("粘贴题目文本") },
+                                    onClick = { importMenuOpen = false; onImportText() }
+                                )
+                            }
                         }
                     }
-                    DropdownMenu(expanded = importMenuOpen, onDismissRequest = { importMenuOpen = false }) {
-                        DropdownMenuItem(
-                            text = { Text("文件 / 拍照 / 扫描 PDF（OCR）") },
-                            onClick = { importMenuOpen = false; onImportFile(null) }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("粘贴题目文本") },
-                            onClick = { importMenuOpen = false; onImportText() }
-                        )
-                    }
                 }
+            }
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp)
+                    .clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                    .clickable(onClick = onSearch).heightIn(min = 38.dp).padding(horizontal = 14.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(Icons.Filled.Search, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("搜索题干、选项或解析", style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             }
 
             if (allBanks.isEmpty() && activeJobs.isEmpty() && !showAiFolder) {
@@ -465,7 +451,7 @@ fun BankListScreen(
                                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             SemanticChip(
-                                                if (job.stage == "DONE") "待确认" else "进行中",
+                                                if (job.stage == "DONE") "待确认" else if(job.stage=="REVIEW") "待复核" else "进行中",
                                                 if (job.stage == "DONE") ChipTone.Brand else ChipTone.Amber
                                             )
                                             Spacer(Modifier.width(8.dp))
@@ -1005,12 +991,11 @@ private fun BankCard(
                 }
                 Spacer(Modifier.height(5.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    MonoText("${bank.questionCount} 题")
-                    Text(" · ", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
                     Text(
-                        fmt.format(Date(bank.createdAt)),
+                        "${bank.questionCount} 题 · ${fmt.format(Date(bank.createdAt))}",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.outline
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
                     )
                     if (bank.archived) {
                         Spacer(Modifier.width(6.dp))
