@@ -34,6 +34,7 @@ class ImportWorkerIntegrationTest {
     @Test(timeout = 60000)
     fun savedOcrThroughWorkerAndLoopback() = runBlocking(Dispatchers.IO) {
         val app = RuntimeEnvironment.getApplication() as ShuaApp
+        app.agreements.load()
         val db = app.container.database
         val calls = CopyOnWriteArrayList<String>()
         val server = ServerSocket(0, 8, java.net.InetAddress.getByName("127.0.0.1"))
@@ -91,6 +92,12 @@ class ImportWorkerIntegrationTest {
                     return requireNotNull(db.importJobDao().getById(id))
                 }
                 val before = calls.size
+                if (option == 0) {
+                    assertFalse(app.agreements.valid)
+                    assertEquals("INGEST", runWorker().stage)
+                    assertEquals(before, calls.size)
+                    app.agreements.accept(true)
+                }
                 if (review) {
                     assertEquals("REVIEW", runWorker().stage)
                     assertEquals(before, calls.size)

@@ -49,6 +49,20 @@ class ShuaBackupRestoreTest {
         repo = LocalDataRepository(db)
     }
 
+    @Test
+    fun exportBeforeAcceptanceExcludesInstallationReceipts() = runBlocking {
+        val app = RuntimeEnvironment.getApplication() as ShuaApp
+        app.agreements.load()
+        assertFalse(app.agreements.valid)
+        db.bankDao().insert(QuestionBank(name = "已有题库"))
+        val (bytes, summary) = repo.exportShuaPackageBytes(app)
+        assertEquals(1, summary.banks)
+        assertFalse(app.agreements.valid)
+        val entries = ShuaArchive.read(bytes)
+        assertTrue(entries.keys.none { "acceptance" in it || "analytics" in it })
+        assertTrue(entries.values.none { "termsHash" in it.decodeToString() || "transferHash" in it.decodeToString() })
+    }
+
     @After
     fun tearDown() {
         db.close()

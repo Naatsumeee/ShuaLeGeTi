@@ -25,7 +25,8 @@ internal data class UsageState(
     val choice: Boolean? = null, val details: Boolean = false,
     val floor: Long = 0, val id: String? = null, val deleting: Boolean = false,
     val performance: Boolean = false,
-    val days: List<UsageDay> = emptyList(), val sent: Map<String, Long> = emptyMap()
+    val days: List<UsageDay> = emptyList(), val sent: Map<String, Long> = emptyMap(),
+    val permission: UsagePermission? = null
 ) {
     fun record(now: Long, version: String, code: Int, start: Boolean = false,
                seconds: Int = 0, feature: String? = null, study: Boolean = false): UsageState {

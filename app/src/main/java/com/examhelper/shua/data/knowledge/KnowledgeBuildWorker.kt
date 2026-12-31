@@ -155,6 +155,7 @@ class KnowledgeBuildWorker(
     private val writeLock = Mutex()
 
     override suspend fun doWork(): Result {
+        if (!com.examhelper.shua.ShuaApp.instance.agreements.allowed()) return Result.retry()
         val kbId = inputData.getLong(KEY_KB_ID, -1L)
         if (kbId <= 0L) return Result.failure()
 

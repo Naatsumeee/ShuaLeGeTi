@@ -1,7 +1,12 @@
 package com.examhelper.shua.ui.settings
 
+import android.app.Activity
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts.CreateDocument
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -12,85 +17,215 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.*
 import androidx.compose.ui.unit.dp
-import com.examhelper.shua.data.analytics.UsageTracker
+import androidx.compose.ui.window.DialogProperties
+import com.examhelper.shua.ShuaApp
+import com.examhelper.shua.data.analytics.*
+import kotlinx.coroutines.launch
+import java.text.DateFormat
+import java.util.Date
+
+private const val AGE = "我确认已年满14周岁，同意"
+private const val TRANSFER = "个人信息出境说明"
 
 @Composable
-internal fun UsagePrivacy(first: Boolean = false, close: () -> Unit = {}) {
-    val snapshot by UsageTracker.state.collectAsState()
-    val error by UsageTracker.error.collectAsState()
-    val state = snapshot ?: return
-    if (first && state.choice != null) return
+internal fun AgreementDialog(activity: Activity, store: AgreementStore) {
     var document by rememberSaveable { mutableStateOf<String?>(null) }
-    var agreed by rememberSaveable { mutableStateOf(false) }
-    document?.let {
-        UsageDocument(it) { document = null }
-        return
+    var agreed by remember(Agreements.TERMS, Agreements.PRIVACY) { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    val scope = rememberCoroutineScope()
+    val old = store.record.value
+    val existing = old != null || ShuaApp.instance.existingInstall
+    val repo = ShuaApp.instance.container.localDataRepo
+    val export = rememberLauncherForActivityResult(CreateDocument("application/octet-stream")) { uri ->
+        if (uri != null) scope.launch {
+            busy = true
+            runCatching { repo.exportShuaPackage(activity, uri) }
+                .onSuccess { Toast.makeText(activity, "学习数据已导出", Toast.LENGTH_LONG).show() }
+                .onFailure { error = "导出失败，请检查存储空间和文件权限后重试" }
+            busy = false
+        }
     }
-    if (first) {
-        AlertDialog(
-            onDismissRequest = { UsageTracker.choose(false, false) },
-            title = { Text("欢迎使用刷了个题") },
-            text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("愿意分享部分使用数据和学习数据，帮助我们改进体验吗？数据收集承诺不包含题库、AI对话内容和API Key等隐私信息，可随时关闭。感谢您的支持！")
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(agreed, { agreed = it }, Modifier.semantics {
-                            contentDescription = "同意用户协议和隐私政策"
-                        })
-                        DocumentLinks("同意", "和") { document = it }
-                    }
-                    if (error.isNotEmpty()) Text(error)
-                }
-            },
-            confirmButton = {
-                Button(enabled = agreed, onClick = { UsageTracker.choose(true, details = true, performance = true) }) { Text("参与全部统计") }
-            },
-            dismissButton = {
-                TextButton(onClick = { UsageTracker.choose(false, false) }) { Text("暂不参与") }
-            }
-        )
-        return
-    }
-    var details by remember(state.details) { mutableStateOf(state.details) }
-    var performance by remember(state.performance) { mutableStateOf(state.performance) }
-    var deleting by remember { mutableStateOf(false) }
-    AlertDialog(onDismissRequest = close,
-        title = { Text(if (deleting) "删除统计记录？" else "隐私与使用统计") },
+    document?.let { UsageDocument(it) { document = null }; return }
+    AlertDialog(
+        properties = DialogProperties(dismissOnClickOutside = false),
+        onDismissRequest = { if (!busy) activity.finishAndRemoveTask() },
+        title = { Text(if (existing) "用户协议与隐私政策更新" else "欢迎使用刷了个题") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                when {
-                    deleting -> Text("停止统计，清空本机队列，并联网删除服务器上与本次安装关联的明细。已汇总的历史数字会保留。")
-                    state.deleting -> Text("已停止统计。正在等待联网删除，完成前请保留应用数据。")
-                    else -> {
-                        DocumentLinks("", " · ") { document = it }
-                        Text("基础统计包括随机安装标识、日期、版本、前台次数与时长、当天是否学习。关闭不影响使用。")
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Checkbox(details, { details = it })
-                            Text("同时分享当天使用过的功能")
-                        }
-                        Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                            Checkbox(performance, { performance = it })
-                            Text("分享 OCR 导入性能统计")
-                        }
-                        Text("按区间汇总页数、耗时、引擎、路数、解析方式、是否提前完成分段、限速与任务结果。不含文件名或识别原文。")
-                        if (state.id != null) TextButton(onClick = { deleting = true }) { Text("删除已关联的统计数据") }
-                    }
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (existing) {
+                    Text("请单独确认使用规则与年龄声明。原有题库和学习记录会保留，退出前也可仅导出备份。")
+                    if (old != null) Text("用户协议 " + old.termsVersion + " → " + Agreements.TERMS +
+                        "，隐私政策 " + old.privacyVersion + " → " + Agreements.PRIVACY)
                 }
-                if (error.isNotEmpty()) Text(error)
+                Section("版权与使用规范", "请在合法授权范围内使用题库资料，尊重他人知识产权和隐私。")
+                Section("数据与隐私", "题库和学习记录主要保存在本机，OCR 在设备上完成。请妥善保管备份及 API Key。确认后可联网检查更新、查询模型余额和恢复任务。此处不授权使用统计。")
+                Section("AI 服务", "使用 AI 会向您配置的服务商发送相关内容，可能产生费用。请核对识别结果和答案。")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Checkbox(agreed, { agreed = it }, enabled = !busy, modifier = Modifier.semantics {
+                        contentDescription = AGE + "《用户协议》并已阅读《隐私政策》"
+                    })
+                    DocumentLinks(AGE, "并已阅读") { document = it }
+                }
+                if (existing) {
+                    TextButton({ export.launch(repo.suggestedFileName()) }, enabled = !busy) { Text("仅导出已有学习数据") }
+                    Text("备份可能含笔记和对话，请选择安全的保存位置。", style = MaterialTheme.typography.bodySmall)
+                }
+                TextButton({ document = TRANSFER }) { Text("《$TRANSFER》") }
+                if (busy) LinearProgressIndicator()
+                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
             }
         },
         confirmButton = {
-            TextButton(onClick = {
-                if (!state.deleting) UsageTracker.choose(!deleting, details, deleting, performance)
-                close()
-            }) { Text(when { state.deleting -> "知道了"; deleting -> "确认删除"; state.choice == true -> "保存"; else -> "允许统计" }) }
+            Button({
+                busy = true
+                scope.launch {
+                    runCatching { store.accept(agreed) }.onFailure {
+                        error = "未能保存协议记录，请检查存储空间后重试"
+                        busy = false
+                    }
+                }
+            }, enabled = agreed && !busy) { Text("同意并继续") }
+        },
+        dismissButton = { TextButton({ activity.finishAndRemoveTask() }, enabled = !busy) { Text("不同意并退出") } }
+    )
+}
+
+private fun stamp(time: Long) = DateFormat.getDateTimeInstance().format(Date(time))
+
+@Composable
+internal fun UsagePrivacy(first: Boolean = false, close: () -> Unit = {}) {
+    val tracker = UsageTracker
+    val policy = tracker.policy
+    val snapshot by tracker.state.collectAsState()
+    val error by tracker.error.collectAsState()
+    val state = snapshot ?: UsageState()
+    if (first && (!policy.available || snapshot == null || state.choice != null)) return
+    var document by rememberSaveable { mutableStateOf<String?>(null) }
+    var joining by rememberSaveable { mutableStateOf(first) }
+    var deleting by rememberSaveable { mutableStateOf(false) }
+    var showRecord by rememberSaveable { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
+    var opted by remember { mutableStateOf(false) }
+    var transfer by remember { mutableStateOf(false) }
+    var details by remember(state.details) { mutableStateOf(state.details) }
+    var performance by remember(state.performance) { mutableStateOf(state.performance) }
+    val scope = rememberCoroutineScope()
+    val active = policy.permits(state, ShuaApp.instance.agreements.valid)
+    val transferOnly = policy.accepts(state.permission) && !policy.transferValid(state.permission)
+    val participate = opted || transferOnly
+    val canJoin = policy.available && snapshot != null && !state.deleting && !active
+    fun choose(allow: Boolean, delete: Boolean = false) {
+        if (busy || (allow && !active && (!canJoin || !participate || (policy.overseas && !transfer)))) return
+        busy = true
+        scope.launch {
+            val saved = tracker.choose(allow,
+                if (!joining) details else !transferOnly || state.permission?.shareDetails == true, delete,
+                if (!joining) performance else !transferOnly || state.permission?.sharePerformance == true, transfer)
+            busy = false
+            if (saved) { joining = false; close() }
+        }
+    }
+    document?.let { UsageDocument(it) { document = null }; return }
+    val heading = when {
+        deleting -> "删除统计记录？"
+        joining -> "使用体验改进计划"
+        else -> "隐私与使用统计"
+    }
+    AlertDialog(
+        onDismissRequest = { if (!busy) { if (first) choose(false) else close() } },
+        title = { Text(heading) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                when {
+                    deleting -> Text("停止统计，清空待发数据，并向原服务联网提交本次安装的删除凭据。删除完成前请勿卸载或清除应用数据。")
+                    joining && canJoin -> {
+                        Text(policy.introduction)
+                        Text(policy.summary)
+                        Text(policy.boundary)
+                        if (state.id != null) Text("本机有历史关联记录。不再参与将请求删除，联网完成前请保留应用数据。")
+                        TextButton({ document = "隐私政策" }) { Text("查看隐私政策") }
+                        if (transferOnly) Text("接收方或出境范围有变化，重新确认前统计暂停。")
+                        else CheckLine(policy.declaration, opted) {
+                            opted = it
+                            if (!it) transfer = false
+                        }
+                        if (policy.overseas && participate) {
+                            Section("境外数据处理", "仅涉及上述统计。拒绝将关闭统计，不影响正常使用。")
+                            policy.notice?.sections?.forEach { (key, value) -> Section(key, value) }
+                            TextButton({ document = TRANSFER }) { Text("《$TRANSFER》") }
+                            CheckLine(requireNotNull(policy.notice).declaration, transfer) { transfer = it }
+                        }
+                    }
+                    else -> {
+                        DocumentLinks("", " · ") { document = it }
+                        TextButton({ document = TRANSFER }) { Text("《$TRANSFER》") }
+                        TextButton({ showRecord = !showRecord }) { Text(if (showRecord) "收起确认记录" else "协议确认记录") }
+                        if (showRecord) ConsentRecord(state, active)
+                        if (!policy.available) Text("使用体验改进计划暂未启用。不会采集或上传使用统计。")
+                        if (state.deleting) Text("已停止统计，等待联网删除。完成前请保留应用数据。")
+                        if (active) {
+                            Text("基础统计包括安装标识、日期、应用版本、前台次数与时长、当天是否学习。")
+                            CheckLine("同时分享当天使用过的功能", details) { details = it }
+                            CheckLine("分享 OCR 导入性能统计", performance) { performance = it }
+                            TextButton({ choose(false) }, enabled = !busy) { Text(if (policy.overseas) "撤回统计及出境授权并请求删除" else "撤回统计并请求删除") }
+                        } else if (canJoin) {
+                            TextButton({ joining = true }, enabled = !busy) { Text("了解并参与使用体验改进计划") }
+                        }
+                        if (!active && !state.deleting && state.id != null && state.choice != false)
+                            TextButton({ choose(false) }, enabled = !busy) { Text("撤回历史授权并请求删除") }
+                        if (state.id != null && !state.deleting)
+                            TextButton({ deleting = true }, enabled = !busy) { Text("删除已关联的统计数据") }
+                    }
+                }
+                if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
+            }
+        },
+        confirmButton = {
+            when {
+                deleting -> TextButton({ choose(false, true) }, enabled = !busy) { Text("确认删除") }
+                joining && canJoin -> Button({ choose(true) },
+                    enabled = !busy && participate && (!policy.overseas || transfer)) { Text("同意并参与") }
+                active -> TextButton({ choose(true) }, enabled = !busy) { Text("保存") }
+                else -> TextButton(close, enabled = !busy) { Text("知道了") }
+            }
         },
         dismissButton = {
-            if (!state.deleting) TextButton(onClick = {
-                if (deleting) deleting = false
-                else { UsageTracker.choose(false, false); close() }
-            }) { Text(if (deleting) "返回" else if (state.choice == true) "关闭统计" else "不参与") }
-        })
+            if (deleting) TextButton({ deleting = false }, enabled = !busy) { Text("返回") }
+            else if (joining && canJoin) TextButton({ choose(false) }, enabled = !busy) { Text("暂不参与") }
+        }
+    )
+}
+
+@Composable
+private fun ConsentRecord(state: UsageState, active: Boolean) {
+    ShuaApp.instance.agreements.record.value?.let {
+        Text("用户协议 " + it.termsVersion + " · 隐私政策 " + it.privacyVersion +
+            "\n已声明年满14周岁\n" + stamp(it.time) + " · v" + it.app + " (" + it.code + ")")
+    }
+    state.permission?.let {
+        Text("统计 " + it.version + " · 范围 " + it.scope)
+        if (it.acceptedAt > 0) Text("统计同意于 " + stamp(it.acceptedAt))
+        it.transferAt?.let { time -> Text("出境同意于 " + stamp(time) +
+            "\n接收方 " + it.recipient + " · 范围 " + it.transferScope) }
+        it.invalidatedAt?.let { time -> Text("已失效 " + stamp(time)) }
+        it.revokedAt?.let { time -> Text("已拒绝或撤回 " + stamp(time)) }
+    }
+    Text(when {
+        state.deleting -> "等待删除"
+        active -> "当前参与统计"
+        state.choice == false -> "不参与统计"
+        state.id != null -> "历史授权已暂停"
+        else -> "未参与统计"
+    })
+}
+
+@Composable
+private fun CheckLine(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(checked, change, Modifier.semantics { contentDescription = label })
+        Text(label)
+    }
 }
 
 @Composable
@@ -102,36 +237,38 @@ private fun DocumentLinks(prefix: String, separator: String, open: (String) -> U
             if (index > 0) append(separator)
             withLink(LinkAnnotation.Clickable(name, style) { open(name) }) { append("《$name》") }
         }
-    }, style = MaterialTheme.typography.bodySmall)
+    }, style = MaterialTheme.typography.bodyMedium)
+}
+
+@Composable
+private fun Section(heading: String, body: String) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(heading, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+        SelectionContainer { Text(body, style = MaterialTheme.typography.bodyMedium) }
+    }
 }
 
 @Composable
 private fun UsageDocument(name: String, back: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = back,
-        title = { Text(name) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (name == "用户协议") {
-                    Text("刷了个题提供本地题库管理、文字识别、练习和学习统计。首次选择「参与全部统计」将授权基础统计、功能使用明细和 OCR 性能统计，具体范围见《隐私政策》。你可以不参与，全部功能照常可用。")
-                    Text("请只导入和分享有权使用的内容。向第三方 AI 发送资料前，请确认有权提供这些内容，并移除不必要的个人信息。")
-                    Text("AI 功能使用你配置的服务，费用及额度由服务商决定。边识别边解析会在识别结束前发送分段。取消、超时或补发时，服务商可能已计费。")
-                    Text("文字识别和 AI 结果可能有误。请核对题干、选项和答案，尤其是数字、单位和否定词。重要资料请及时导出备份。")
-                } else {
-                    Text("本地数据", style = MaterialTheme.typography.titleSmall)
-                    Text("题库、学习记录、笔记和模型配置保存在本机。拍照或选取文件用于导入，OCR 在本机运行。请妥善保管自行导出的文件。")
-                    Text("联网功能", style = MaterialTheme.typography.titleSmall)
-                    Text("使用 AI 时，应用会按功能将相关原文、题目、作答或对话发送给你配置的模型服务，并使用对应密钥鉴权。检查更新需要访问更新源。联网服务会接收到 IP 地址等连接信息。")
-                    Text("可选使用统计", style = MaterialTheme.typography.titleSmall)
-                    Text("选择参与后，应用按北京时间向 naatsumeee.top（Cloudflare）发送随机安装标识、日期、应用版本、前台次数与时长、当天是否学习，用于统计活跃和留存。统计不含题库内容、答案、文件名、图片、对话或密钥。")
-                    Text("首次选择「参与全部统计」即同时开启基础统计、功能使用明细和 OCR 性能统计。选择「暂不参与」则全部关闭，不影响正常使用。可在设置中分别调整以下两项。功能统计记录当天用过的功能类别，如刷题、测试、导入和番茄钟。OCR 性能统计按类别汇总引擎、并发路数、页数与耗时区间、解析方式、是否提前完成分段、限速及任务结果。")
-                    Text("保存与删除", style = MaterialTheme.typography.titleSmall)
-                    Text("离线最多补报最近 7 天。服务器保留 45 天明细，连续 90 天未活跃后清理安装索引。汇总数字长期保留。")
-                    Text("在「设置 → 关于 → 隐私与使用统计」可关闭统计并清空待发数据。本机保留随机标识，方便请求删除关联明细。删除需要联网，完成前请保留应用数据。服务器保留 8 天防重放标记。")
-                }
-                Text("有疑问可通过「设置 → 关于 → 反馈邮箱」联系开发者。")
+    val policy = UsageTracker.policy
+    val sections = when (name) {
+        "用户协议" -> terms
+        "隐私政策" -> privacy
+        else -> policy.notice?.sections ?: listOf(
+            "统计服务暂未启用" to "计划使用 Cloudflare Workers 和 D1。拟用数据库的区域为亚太，未限定具体国家。全球边缘处理、实际接收主体、分包、访问地点及日志和备份期限仍待核实。当前不采集或上传使用统计。",
+            "单独选择" to "如需向境外提供统计数据，启用前将列明接收方和处理范围并单独征求同意。拒绝不影响正常使用。授权不涵盖第三方 AI、SDK 或更新服务。",
+            "历史数据" to "已申请的删除请求仍可联网处理，提交本次安装的删除凭据，网络服务会处理 IP 等连接信息。如需帮助，请联系上方邮箱，不要发送凭据或题库。"
+        )
+    }
+    AlertDialog(onDismissRequest = back, title = { Text(name) }, text = {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            val version = when (name) {
+                "用户协议" -> Agreements.TERMS
+                "隐私政策" -> Agreements.PRIVACY
+                else -> policy.notice?.recipientVersion ?: "待核实"
             }
-        },
-        confirmButton = { TextButton(onClick = back) { Text("返回") } }
-    )
+            Text("刷了个题 · $version\n$PROCESSOR")
+            sections.forEach { (key, body) -> Section(key, body) }
+        }
+    }, confirmButton = { TextButton(onClick = back) { Text("返回") } })
 }

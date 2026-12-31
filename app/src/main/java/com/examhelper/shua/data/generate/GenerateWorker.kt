@@ -135,6 +135,7 @@ class GenerateWorker(
     private val container by lazy { ShuaApp.instance.container }
 
     override suspend fun doWork(): Result {
+        if (!com.examhelper.shua.ShuaApp.instance.agreements.allowed()) return Result.retry()
         val bankId = inputData.getLong(KEY_BANK_ID, -1L)
         if (bankId <= 0) return Result.failure()
         val forceAll = inputData.getBoolean(KEY_FORCE_ALL, false)

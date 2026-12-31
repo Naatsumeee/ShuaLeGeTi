@@ -152,6 +152,7 @@ class AiPracticeGenerateWorker(
     private val container by lazy { ShuaApp.instance.container }
 
     override suspend fun doWork(): Result {
+        if (!com.examhelper.shua.ShuaApp.instance.agreements.allowed()) return Result.retry()
         val sessionId = inputData.getString(KEY_SESSION_ID) ?: return Result.failure()
         val dao = container.database.aiPracticeDao()
         val bankDao = container.database.bankDao()

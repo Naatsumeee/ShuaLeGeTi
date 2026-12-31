@@ -30,6 +30,8 @@ import java.util.concurrent.TimeUnit
  * ```
  */
 object AppStorage {
+    fun agreementFile(context: Context) = File(context.noBackupFilesDir, "legal/acceptance.json")
+
     fun usageFile(context: Context) = File(context.noBackupFilesDir, "analytics/daily.json")
 
     private const val DIR_IMPORT = "import"

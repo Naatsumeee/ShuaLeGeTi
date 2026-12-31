@@ -21,7 +21,11 @@ android {
     namespace = "com.examhelper.shua"
     compileSdk = 35
 
+    // Only the owner's explicitly provisioned test build connects to the pilot.
+    val pilotCode = providers.environmentVariable("SHUA_STATS_PILOT").orNull.orEmpty()
+    require(pilotCode.isEmpty() || pilotCode.matches(Regex("[a-f0-9]{64}")))
     defaultConfig {
+        buildConfigField("String", "STATS_PILOT", "\"$pilotCode\"")
         applicationId = "com.examhelper.shua"
         minSdk = 26
         targetSdk = 35

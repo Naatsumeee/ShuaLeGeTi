@@ -275,6 +275,7 @@ class ImportPipelineWorker(
     private val jobWriteLock = Mutex()
 
     override suspend fun doWork(): Result {
+        if (!com.examhelper.shua.ShuaApp.instance.agreements.allowed()) return Result.retry()
         val jobId = inputData.getString(KEY_JOB_ID) ?: return Result.failure()
         val bankName = inputData.getString(KEY_BANK_NAME) ?: ""
         val sourceName = inputData.getString(KEY_SOURCE_NAME) ?: ""
@@ -288,7 +289,7 @@ class ImportPipelineWorker(
         val budget = DeviceBudget(applicationContext)
         val began = android.os.SystemClock.elapsedRealtime()
         val day = com.examhelper.shua.data.analytics.day(System.currentTimeMillis()).toString()
-        val measure = UsageTracker.state.value?.performance == true
+        val measure = UsageTracker.performanceGrant
         var samplePages = 0
         var sampleLanes = 1
         var overlapped = false
@@ -1057,7 +1058,7 @@ class ImportPipelineWorker(
             streamTailScope?.cancel()
             return fail(jobId, e.message ?: e.javaClass.simpleName)
         } finally {
-            if (measure && samplePages > 0 && !resumed) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+            if (measure != null && samplePages > 0 && !resumed) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                 runCatching {
                     val job = jobDao().getById(jobId) ?: return@runCatching
                     val outcome = when (job.stage) {
@@ -1067,7 +1068,7 @@ class ImportPipelineWorker(
                             .failedChunks.isEmpty()) ImportSample.Outcome.DONE else ImportSample.Outcome.PARTIAL
                         else -> ImportSample.Outcome.FAILED
                     }
-                    UsageTracker.imported(day,ImportSample(sampleMode,ocrEngine=="mlkit",sampleLanes,samplePages,
+                    UsageTracker.imported(measure, day,ImportSample(sampleMode,ocrEngine=="mlkit",sampleLanes,samplePages,
                         android.os.SystemClock.elapsedRealtime()-began,outcome,budget.wasLimited,overlapped))
                 }
             }

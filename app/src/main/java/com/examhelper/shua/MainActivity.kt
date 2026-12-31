@@ -35,28 +35,19 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         review.value=intent.getStringExtra("reviewJob")
     }
+    override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("pendingReview", review.value)
+        super.onSaveInstanceState(outState)
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if(savedInstanceState==null) review.value=intent.getStringExtra("reviewJob")
+        review.value = if (savedInstanceState == null) intent.getStringExtra("reviewJob") else savedInstanceState.getString("pendingReview")
         enableEdgeToEdge()
         setContent {
             val settings by remember { ShuaApp.instance.container.settings.settings }
                 .collectAsState(initial = com.examhelper.shua.data.settings.AppSettings())
             var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
             val uriHandler = LocalUriHandler.current
-            LaunchedEffect(Unit) {
-                runCatching { withContext(Dispatchers.IO) { UpdateChecker.latest() } }
-                    .getOrNull()
-                    ?.takeIf {
-                        UpdateChecker.isUpdateAvailable(
-                            currentVersion = BuildConfig.VERSION_NAME,
-                            currentCode = BuildConfig.VERSION_CODE,
-                            latestVersion = it.version,
-                            latestCode = it.versionCode
-                        )
-                    }
-                    ?.let { updateInfo = it }
-            }
             // 震动总开关跟设置同步（做题页在判分时同步读取）
             Haptics.setEnabled(settings.hapticEnabled)
             Haptics.setStrength(settings.hapticStrength)
@@ -72,8 +63,35 @@ class MainActivity : ComponentActivity() {
                 uiStyle = settings.uiStyle,
                 customTheme = if (settings.customThemeEnabled) settings.customTheme else null
             ) {
+                val gate = ShuaApp.instance.agreements
+                val loaded by gate.loaded.collectAsState()
+                val accepted by gate.record.collectAsState()
+                if (!loaded) return@ShuaTheme
+                if (!com.examhelper.shua.data.analytics.Agreements.valid(accepted)) {
+                    com.examhelper.shua.ui.settings.AgreementDialog(this@MainActivity, gate)
+                    return@ShuaTheme
+                }
+                val tracker = com.examhelper.shua.data.analytics.UsageTracker
+                val usage by tracker.state.collectAsState()
+                val failure by tracker.error.collectAsState()
+                if (tracker.policy.available && failure.isEmpty() && usage?.choice == null) {
+                    if (usage != null) com.examhelper.shua.ui.settings.UsagePrivacy(first = true)
+                    return@ShuaTheme
+                }
+                LaunchedEffect(Unit) {
+                    runCatching { withContext(Dispatchers.IO) { UpdateChecker.latest() } }
+                        .getOrNull()
+                        ?.takeIf {
+                            UpdateChecker.isUpdateAvailable(
+                                currentVersion = BuildConfig.VERSION_NAME,
+                                currentCode = BuildConfig.VERSION_CODE,
+                                latestVersion = it.version,
+                                latestCode = it.versionCode
+                            )
+                        }
+                        ?.let { updateInfo = it }
+                }
                 AppRoot(fontScale = settings.fontScale, uiScale = settings.uiScale,reviewId=review.value,onReviewed={review.value=null})
-                if (updateInfo == null && review.value == null) com.examhelper.shua.ui.settings.UsagePrivacy(first = true)
                 updateInfo?.let { info ->
                     UpdateAvailableDialog(
                         info = info,

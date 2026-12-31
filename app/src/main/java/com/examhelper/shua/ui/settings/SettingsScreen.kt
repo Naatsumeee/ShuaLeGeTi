@@ -1525,6 +1525,7 @@ private fun AboutCard(
             val usage by com.examhelper.shua.data.analytics.UsageTracker.state.collectAsState()
             AboutLine("隐私与使用统计", when {
                 usage?.deleting == true -> "等待删除"
+                !com.examhelper.shua.data.analytics.UsageTracker.policy.available -> "统计暂未启用"
                 usage?.choice == true -> "已开启"
                 else -> "未开启"
             }) { usageOpen = true }
