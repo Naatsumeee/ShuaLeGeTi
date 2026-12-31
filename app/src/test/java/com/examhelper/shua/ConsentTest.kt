@@ -22,6 +22,20 @@ import java.util.concurrent.CopyOnWriteArrayList
 @RunWith(RobolectricTestRunner::class)
 @Config(application = android.app.Application::class)
 class ConsentTest {
+    @Test fun publicScopeRequiresFreshConsent() {
+        val public = releaseUsagePolicy()
+        assertTrue(public.available)
+        assertEquals(public.reviewedDigest, public.reviewDigest)
+        assertTrue(public.permits(UsageState(choice = true, id = "new",
+            permission = public.grant(true,true,true,1)), true))
+        val old = ownerPilotPolicy().grant(true,true,true,1)
+        val state = UsageState(choice=true,id="pilot",permission=old)
+        assertFalse(public.permits(state,true))
+        assertNull(public.clean(state,true,2).choice)
+        assertEquals(false,public.clean(state.copy(choice=false),true,2).choice)
+        assertTrue(runCatching { public.grant(true,true,false,3) }.isFailure)
+    }
+
     @Test fun ownerNoticeIsPinned() {
         assertEquals(ownerPilotPolicy().reviewedDigest, ownerPilotPolicy().reviewDigest)
     }
@@ -123,7 +137,7 @@ class ConsentTest {
         assertFalse(policy.copy(notice = notice.copy(introduction = "new")).available)
         assertFalse(policy.copy(notice = notice.copy(contact = "")).reviewedForTest().available)
         assertFalse(UsagePolicy().available)
-        assertEquals(BuildConfig.STATS_PILOT.isNotEmpty(), UsageTracker.policy.available)
+        assertTrue(UsageTracker.policy.available)
         assertTrue(runCatching { policy.grant(true,false,true,1) }.isFailure)
         assertTrue(runCatching { policy.grant(true,true,false,1) }.isFailure)
         assertTrue(runCatching { policy.grant(false,true,true,1) }.isFailure)

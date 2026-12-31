@@ -108,7 +108,9 @@ internal data class UsagePolicy(
     val notice: TransferNotice? = null, val version: String = "1.2", val scope: String = "1.0",
     val reviewedDigest: String? = null
 ) {
-    val introduction = "仅供开发者本人实机测试。管理员可看到活跃安装数，单人测试时可推知您是否使用了应用。暂不参与不影响正常使用，可以随时在设置中关闭。"
+    val introduction = if (scope == "public-1")
+        "自愿分享使用和学习数据，帮助改善刷题与导入体验。拒绝不影响使用，可随时在设置中撤回。"
+    else "仅供开发者本人实机测试。管理员可看到活跃安装数，单人测试时可推知您是否使用了应用。暂不参与不影响正常使用，可以随时在设置中关闭。"
     val boundary = "统计不含题库、个人答案、图片、AI 对话或 API Key。撤回后停止统计并联网请求删除本次安装的关联明细。"
     val declaration = "我同意参与使用体验改进计划"
     val summary = "参与后向 stats.naatsumeee.top（由 naatsumeee.top 后台处理） 分享随机安装标识、日期、应用版本、记录修订号、前台次数与时长、当天是否学习、使用过的功能类别和 OCR 性能汇总，用于分析活跃情况及改善体验。"

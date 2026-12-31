@@ -18,9 +18,8 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 
 internal val UsageTracker = UsageService(
-    if (BuildConfig.STATS_PILOT.isEmpty()) UsagePolicy() else ownerPilotPolicy(),
-    endpoint = if (BuildConfig.STATS_PILOT.isEmpty()) "https://naatsumeee.top/api/app/"
-        else "https://stats.naatsumeee.top/api/app/",
+    if (BuildConfig.STATS_PILOT.isEmpty()) releaseUsagePolicy() else ownerPilotPolicy(),
+    endpoint = "https://stats.naatsumeee.top/api/app/",
     pilot = BuildConfig.STATS_PILOT
 )
 
@@ -256,7 +255,10 @@ internal class UsageService(
             val path = if (s.deleting) "v1/delete" else "v2/activity"
             val body = if (s.deleting) "{}" else usageBody(rows)
             val request = Request.Builder().url(endpoint + path)
-                .apply { if (!deletion && pilot.isNotEmpty()) header("X-Shua-Pilot", pilot) }
+                .apply {
+                    if (!deletion && pilot.isNotEmpty()) header("X-Shua-Pilot", pilot)
+                    if (!deletion && policy.scope == "public-1") header("X-Shua-Consent", policy.scope)
+                }
                 .header("Authorization","Bearer $id")
                 .post(body.toRequestBody("application/json".toMediaType())).build()
             Triple(s, rows, client.newCall(request).also { active = it; syncing.value = true })
