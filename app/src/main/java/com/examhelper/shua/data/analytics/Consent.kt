@@ -111,17 +111,23 @@ internal data class UsagePolicy(
     val introduction = "仅供开发者本人实机测试。管理员可看到活跃安装数，单人测试时可推知您是否使用了应用。暂不参与不影响正常使用，可以随时在设置中关闭。"
     val boundary = "统计不含题库、个人答案、图片、AI 对话或 API Key。撤回后停止统计并联网请求删除本次安装的关联明细。"
     val declaration = "我同意参与使用体验改进计划"
-    val summary = "参与后向 shua-activity.xu-tianhao.workers.dev（由 naatsumeee.top 后台处理） 分享随机安装标识、日期、应用版本、记录修订号、前台次数与时长、当天是否学习、使用过的功能类别和 OCR 性能汇总，用于分析活跃情况及改善体验。"
+    val summary = "参与后向 stats.naatsumeee.top（由 naatsumeee.top 后台处理） 分享随机安装标识、日期、应用版本、记录修订号、前台次数与时长、当天是否学习、使用过的功能类别和 OCR 性能汇总，用于分析活跃情况及改善体验。"
     val hash = Json.encodeToString(listOf(PROCESSOR, version, scope, introduction, summary, boundary, declaration) +
         privacy.flatMap { listOf(it.first, it.second) }).digest()
     // Pin the approved text outside the preview. Never derive the production approval from a draft.
     val reviewDigest = "$hash|$overseas|${notice?.hash}".digest()
     val available = enabled && reviewedDigest == reviewDigest && (!overseas || notice?.complete == true)
+    // Same Worker, processor and scope. Preserve the signed-off pair of notices
+    // only across the 1251 hostname move. Never rewrite the original receipt.
+    private fun priorHost(p: UsagePermission) =
+        reviewDigest == OWNER_STATS_DOMAIN_PIN && p.transferHash != null &&
+            "${p.noticeHash}|true|${p.transferHash}".digest() == OWNER_1251_PIN
+
     fun accepts(p: UsagePermission?) = p != null && p.acceptedAt > 0 && p.revokedAt == null &&
-        p.invalidatedAt == null && p.version == version && p.scope == scope && p.noticeHash == hash
+        p.invalidatedAt == null && p.version == version && p.scope == scope && (p.noticeHash == hash || priorHost(p))
     fun transferValid(p: UsagePermission?) = !overseas || (notice?.complete == true && p != null &&
         p.recipient == notice.recipientVersion && p.transferScope == notice.scopeVersion &&
-        p.transferHash == notice.hash && (p.transferAt ?: 0) > 0)
+        (p.transferHash == notice.hash || priorHost(p)) && (p.transferAt ?: 0) > 0)
 
     fun permits(s: UsageState?, basic: Boolean) = basic && available && s != null &&
         !s.deleting && s.choice == true && accepts(s.permission) && transferValid(s.permission)

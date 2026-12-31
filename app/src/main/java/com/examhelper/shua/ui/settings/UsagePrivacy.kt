@@ -164,6 +164,23 @@ internal fun UsagePrivacy(first: Boolean = false, close: () -> Unit = {}) {
                         if (showRecord) ConsentRecord(state, active)
                         if (!policy.available) Text("使用体验改进计划暂未启用。不会采集或上传使用统计。")
                         if (state.deleting) Text("已停止统计，等待联网删除。完成前请保留应用数据。")
+                        if (active || state.deleting) {
+                            val sending by tracker.syncing.collectAsState()
+                            val pending = state.deleting || state.pending(System.currentTimeMillis()).isNotEmpty()
+                            val status = when {
+                                sending -> if (state.deleting) "正在删除" else "正在同步"
+                                pending && state.syncFailed -> "上次未成功，将自动重试"
+                                pending -> "等待联网或系统调度"
+                                state.lastSyncedAt > 0 -> "已完成"
+                                else -> "暂无待发送数据"
+                            }
+                            Section(if (state.deleting) "删除状态" else "数据同步", status)
+                            if (!state.deleting && state.lastSyncedAt > 0)
+                                Text("最近同步 " + stamp(state.lastSyncedAt), style = MaterialTheme.typography.bodySmall)
+                            if (pending) TextButton({ tracker.retryNow() }, enabled = !busy && !sending) {
+                                Text(if (state.deleting) "重试删除" else if (state.syncFailed) "重新同步" else "立即同步")
+                            }
+                        }
                         if (active) {
                             Text("基础统计包括安装标识、日期、应用版本、前台次数与时长、当天是否学习。")
                             CheckLine("同时分享当天使用过的功能", details) { details = it }

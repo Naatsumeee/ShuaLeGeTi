@@ -26,6 +26,8 @@ internal data class UsageState(
     val floor: Long = 0, val id: String? = null, val deleting: Boolean = false,
     val performance: Boolean = false,
     val days: List<UsageDay> = emptyList(), val sent: Map<String, Long> = emptyMap(),
+    val lastSyncedAt: Long = 0, val syncFailed: Boolean = false,
+    val scheduleVersion: Int = 0,
     val permission: UsagePermission? = null
 ) {
     fun record(now: Long, version: String, code: Int, start: Boolean = false,

@@ -48,6 +48,43 @@ class ConsentTest {
         return service
     }
 
+    @Test fun hostMoveKeepsOnlyTheExactDualReceiptAndRetriesPendingRows() = runBlocking {
+        val current = ownerPilotPolicy()
+        val target = requireNotNull(current.notice)
+        fun String.legacy() = replace("stats.naatsumeee.top", "shua-activity.xu-tianhao.workers.dev")
+        val oldHash = Json.encodeToString(listOf(PROCESSOR, current.version, current.scope,
+            current.introduction, current.summary, current.boundary, current.declaration) +
+            privacy.flatMap { listOf(it.first, it.second) }).legacy().digest()
+        val receipt = current.grant(true,true,true,1).copy(noticeHash = oldHash,
+            transferHash = target.copy(purposeAndMethod = target.purposeAndMethod.legacy()).hash)
+        val original = UsageState(choice = true, id = "fixture", permission = receipt)
+            .record(System.currentTimeMillis(),"1.10.0",1251,start=true,study=true)
+        assertTrue(current.permits(original,true))
+        for (bad in listOf(receipt.copy(transferHash=null), receipt.copy(transferAt=null),
+            receipt.copy(recipient="other"), receipt.copy(revokedAt=5),receipt.copy(noticeHash=current.hash)))
+            assertFalse(current.permits(original.copy(permission=bad),true))
+        val gate = AgreementStore(file("legal"))
+        gate.load()
+        gate.accept(true)
+        file("usage").writeText(Json.encodeToString(original))
+        val failed = start(current,gate,OkHttpClient.Builder().addInterceptor {
+            throw java.io.IOException("offline")
+        }.build())
+        assertTrue(runCatching { failed.upload() }.isFailure)
+        assertFalse(failed.syncing.value)
+        assertTrue(failed.state.value!!.syncFailed)
+        val resumed = start(current, gate)
+        assertEquals(receipt,resumed.state.value!!.permission)
+        assertTrue(resumed.upload())
+        val saved = resumed.state.value!!
+        assertFalse(saved.syncFailed)
+        assertTrue(saved.lastSyncedAt > 0)
+        assertTrue(saved.pending(System.currentTimeMillis()).isEmpty())
+        assertTrue(resumed.upload())
+        assertEquals(1,requests.size)
+        assertFalse(requests.single().contains("lastSyncedAt"))
+    }
+
     @Test fun mandatoryReceiptSurvivesRestartButNotCorruption() = runBlocking {
         val gate = AgreementStore(file("legal"))
         gate.load()

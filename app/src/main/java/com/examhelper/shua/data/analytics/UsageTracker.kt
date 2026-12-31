@@ -20,7 +20,7 @@ import java.util.concurrent.TimeUnit
 internal val UsageTracker = UsageService(
     if (BuildConfig.STATS_PILOT.isEmpty()) UsagePolicy() else ownerPilotPolicy(),
     endpoint = if (BuildConfig.STATS_PILOT.isEmpty()) "https://naatsumeee.top/api/app/"
-        else "https://shua-activity.xu-tianhao.workers.dev/api/app/",
+        else "https://stats.naatsumeee.top/api/app/",
     pilot = BuildConfig.STATS_PILOT
 )
 
@@ -43,6 +43,7 @@ internal class UsageService(
                 chain.proceed(request)
             }.build()
     }
+    val syncing = MutableStateFlow(false)
     private val activityJob = "usage-summary"
     private val deletionJob = "usage-deletion"
     private lateinit var agreements: AgreementStore
@@ -77,7 +78,10 @@ internal class UsageService(
                 val safe = policy.clean(old, store.valid, System.currentTimeMillis())
                 if (!allowed(safe)) work?.cancelUniqueWork(activityJob)
                 if (safe != old) save(safe) else state.value = safe
-                if (safe.deleting) schedule(0, keep = true)
+                if (safe.deleting || allowed(safe) && safe.pending(System.currentTimeMillis()).isNotEmpty()) {
+                    // Replace a 1251 job once to discard its 15-minute backoff.
+                    schedule(0, keep = safe.scheduleVersion >= 1)
+                }
             } catch (_: Exception) {
                 error.value = "统计记录读取失败，已停用统计。可通过反馈邮箱联系开发者。"
             } finally { ready.complete(Unit) }
@@ -109,6 +113,7 @@ internal class UsageService(
                     else policy.grant(agreements.valid, allow, transfer, now, old.permission)
                 active?.cancel()
                 active = null
+                syncing.value = false
                 work?.cancelUniqueWork(activityJob)
                 timer?.cancel()
                 error.value = ""
@@ -213,15 +218,25 @@ internal class UsageService(
         else if (next != old || start) schedule(360)
     }
 
+    fun retryNow() = dispatch {
+        val current = state.value ?: return@dispatch
+        if (active != null || (!current.deleting && !allowed(current))) return@dispatch
+        if (!current.deleting && foreground) checkpoint()
+        if (current.deleting || state.value!!.pending(System.currentTimeMillis()).isNotEmpty()) {
+            schedule(0)
+        }
+    }
+
     private fun schedule(minutes: Long, append: Boolean = false, keep: Boolean = false) {
         val deleting = state.value?.deleting == true
         if (!deleting && !allowed()) return
         if (work == null) return
+        if (state.value?.scheduleVersion == 0) save(state.value!!.copy(scheduleVersion = 1))
         val request = OneTimeWorkRequestBuilder<UsageUploadWorker>()
             .setInputData(workDataOf("delete" to deleting))
             .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
             .setInitialDelay(minutes, TimeUnit.MINUTES)
-            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 15, TimeUnit.MINUTES).build()
+            .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS).build()
         work?.enqueueUniqueWork(if (deleting) deletionJob else activityJob, when {
             append -> ExistingWorkPolicy.APPEND_OR_REPLACE
             minutes == 0L && !keep -> ExistingWorkPolicy.REPLACE
@@ -244,7 +259,7 @@ internal class UsageService(
                 .apply { if (!deletion && pilot.isNotEmpty()) header("X-Shua-Pilot", pilot) }
                 .header("Authorization","Bearer $id")
                 .post(body.toRequestBody("application/json".toMediaType())).build()
-            Triple(s, rows, client.newCall(request).also { active = it })
+            Triple(s, rows, client.newCall(request).also { active = it; syncing.value = true })
         } ?: return true
         val (before, rows, call) = pendingCall
         val ok = try {
@@ -253,17 +268,28 @@ internal class UsageService(
                 call.execute().use { it.code == 204 }
             }
         } catch (failure: Exception) {
-            withContext(NonCancellable + serial) { if (active === call) active = null }
+            withContext(NonCancellable + serial) {
+                if (active === call) {
+                    active = null
+                    syncing.value = false
+                    if (failure !is CancellationException) state.value?.let { save(it.copy(syncFailed = true)) }
+                }
+            }
             throw failure
         }
-        return withContext(serial) {
+        return withContext(NonCancellable + serial) {
             if (active !== call) return@withContext true
             active = null
+            syncing.value = false
             val current = state.value ?: return@withContext true
-            if (!ok) return@withContext false
+            if (!ok) {
+                save(current.copy(syncFailed = true))
+                return@withContext false
+            }
             if (before.deleting) save(UsageState(false, permission = current.permission))
             else {
-                val updated = current.copy(sent = current.sent + rows.associate { it.date to it.revision })
+                val updated = current.copy(lastSyncedAt = System.currentTimeMillis(), syncFailed = false,
+                    sent = current.sent + rows.associate { it.date to it.revision })
                 save(updated)
                 if (updated.pending(System.currentTimeMillis()).isNotEmpty()) schedule(360, append = true)
             }
