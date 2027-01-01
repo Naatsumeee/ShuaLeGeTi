@@ -1,20 +1,23 @@
-﻿{
-    "schema":  1,
-    "versionName":  "1.9.1",
-    "versionCode":  1220,
-    "publishedAt":  1798203233,
-    "notes":  [
-                  "新增｜本机诊断日志，支持异常报告、10 分钟记录与导出。",
-                  "优化｜公式字号和变量字体，改善与中文混排的可读性。",
-                  "优化｜上次进度按钮左右排列，护盾提示更简洁。",
-                  "修复｜连对进度条可能引发的闪退，以及切题和解析展开时的画面跳动。",
-                  "修复｜LaTeX 横线、帽号、上下标错位及部分符号显示源码的问题。",
-                  "修复｜知识库空态错位，改善窄屏、平板横屏和大字号布局。"
-              ],
-    "downloads":  [
-                      "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.9.1/Shualegeti-arm64-v8a-1.9.1.apk",
-                      "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.9.1/Shualegeti-arm64-v8a-1.9.1.apk"
-                  ],
-    "releaseUrl":  "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.9.1",
-    "sha256":  "08FFB6BEF783FB278E017025BD48D1BED3F52BC2241E302ED77EE36396F82734"
+{
+  "schema": 1,
+  "versionName": "1.10.0",
+  "versionCode": 1254,
+  "publishedAt": 1798742852,
+  "notes": [
+    "🎉 新年快乐！感谢大家过去一年的陪伴与支持。新的一年，愿你刷过的每一道题，都能成为考场上的底气。祝大家所学有成，逢考必过！",
+    "新增 | 本次针对OCR模块进行深度打磨优化，有效改善漏字、答案匹配错误等问题",
+    "新增｜长卷支持「边识别边解析」，扫描后续页面时，AI 可先解析前面的题目。提前发送可能产生费用。",
+    "新增｜RapidOCR 提供快速、均衡、精准三档，默认精准，可根据设备内存和温度自动调整并发。",
+    "新增｜在导入高级选项中开启 OCR 复核，可对照原图改字、局部重识别或批量重读。",
+    "新增｜刷题设置可按题库开启「首次答对自动斩题」，也能在刷题页编辑时删除当前题目。",
+    "优化｜改善双栏试卷、跨页题目、答案表和数学公式识别，减少无效核对提醒。",
+    "优化｜完善导入进度与断点恢复，降低中断后重复请求 AI 的风险。",
+    "优化｜首页常驻搜索栏，调整知识库入口和小屏布局，精简设置说明。"
+  ],
+  "downloads": [
+    "https://gitee.com/Naatsumeee/ShuaLeGeTi-release/releases/download/v1.10.0/Shualegeti-arm64-v8a-1.10.0.apk",
+    "https://github.com/Naatsumeee/ShuaLeGeTi/releases/download/v1.10.0/Shualegeti-arm64-v8a-1.10.0.apk"
+  ],
+  "releaseUrl": "https://github.com/Naatsumeee/ShuaLeGeTi/releases/tag/v1.10.0",
+  "sha256": "5888963B17D5EC0CBDC62FDF4260A699AC46D8AA01E2862B6B06BC4DB424729C"
 }
